@@ -82,6 +82,11 @@ def test_list_face_registered_flag(client, create_blogger, monkeypatch):
     row2 = next(b for b in items2 if b["id"] == blogger["id"])
     assert row2["face_registered"] is True
 
+    # 详情页回归：get 需预加载 face_embedding，否则已注册人脸的详情仍显示「未注册」
+    detail = client.get(f"/api/bloggers/{blogger['id']}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["face_registered"] is True
+
 
 def test_blogger_detail_with_style_profile(client, create_blogger, upload):
     """详情含素材数 + 风格画像（标签聚合）。"""

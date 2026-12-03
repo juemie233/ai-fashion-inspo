@@ -532,9 +532,19 @@ class PersonServiceBase:
         return folded[start : start + size], total
 
     async def get(self, db: AsyncSession, person_id: int) -> Blogger | Model:
-        """按 ID 获取主体，不存在抛 PersonNotFoundError。"""
+        """按 ID 获取主体，不存在抛 PersonNotFoundError。
+
+        预加载 ``face_embedding``：详情页 ``_to_dict`` 要同步序列化
+        ``face_registered``；只 ``db.get`` 时 relationship 未加载，
+        ``__dict__.get`` 会得到 None，导致已注册人脸的详情误显示「未注册」。
+        """
         assert self.model is not None
-        person = await db.get(self.model, person_id)
+        result = await db.execute(
+            select(self.model)
+            .options(selectinload(self.model.face_embedding))
+            .where(self.model.id == person_id)
+        )
+        person = result.scalar_one_or_none()
         if not person:
             raise PersonNotFoundError(f"{self.label}未找到")
         return person
