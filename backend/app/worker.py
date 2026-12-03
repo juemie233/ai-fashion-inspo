@@ -964,7 +964,6 @@ async def _retry_ollama_vector_backfills() -> None:
                     TaskQueue.status == "failed",
                 )
                 .order_by(TaskQueue.id.desc())
-                .limit(20)
             )
         ).scalars().all()
         candidates = [
