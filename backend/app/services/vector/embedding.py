@@ -178,7 +178,10 @@ async def generate_text_embedding(text: str) -> list[float] | None:
         logger.debug("Ollama 连接不可达（熔断冷却中），跳过文本嵌入: %s", text[:50])
         return None
     # 逐级截断重试：None=全文，超长报 context 错误时依次减半
-    for limit in (None, 1024, 512, 256):
+    # 中文标签串的 token 密度远高于英文：256 字符仍可能超过 all-minilm 的
+    # context（实测 283~370 字的标签串在 256 档仍返回 500）；补 128/64 两档
+    # 兜底，宁可有损截断也不能让整条素材永久没有文本向量。
+    for limit in (None, 1024, 512, 256, 128, 64):
         payload = text if limit is None else text[:limit]
         for attempt in range(1, _TEXT_ATTEMPTS + 1):
             try:

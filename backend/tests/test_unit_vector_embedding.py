@@ -131,6 +131,35 @@ async def test_text_embedding_truncates_on_context_error(ollama):
     assert len(ollama["client"].requests[1]["prompt"]) == 1024
 
 
+async def test_text_embedding_truncates_below_256_for_chinese_tags(ollama):
+    """中文标签串 256 字符仍可能超 context；必须继续降到 128/64 才能拿到向量。
+
+    2026-12-03 任务 #950：8 条 283~370 字的标签串在 256 档仍 500，旧截断阶梯
+    到 256 就停了，导致文本全失败、图像编码被快路径跳过，任务报「图像向量失败」。
+    """
+    class _ContextLimited:
+        def __init__(self):
+            self.requests: list[dict] = []
+
+        async def post(self, url, json=None):
+            prompt = (json or {}).get("prompt") or ""
+            self.requests.append(json or {})
+            if len(prompt) > 128:
+                return _Resp(
+                    status=500,
+                    text="the input length exceeds the context length",
+                )
+            return _Resp(payload={"embedding": [0.8]})
+
+    client = _ContextLimited()
+    ollama["client"] = client
+
+    out = await emb.generate_text_embedding("标签、" * 100)
+
+    assert out == [0.8]
+    assert len(client.requests[-1]["prompt"]) <= 128
+
+
 async def test_text_embedding_retries_transient_failure(ollama):
     """5xx 属瞬时故障：重试一次应能成功（Ollama 被 VLM 抢占时会这样）。"""
     ollama["client"] = _FakeOllama([

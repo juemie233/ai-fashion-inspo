@@ -751,7 +751,14 @@ async def execute_vector_backfill(db: AsyncSession, task: TaskQueue) -> None:
     # 再抛异常」在进程崩溃时残留假完成。
     # 判据用**本轮**计数（不是累计）：恢复后的剩余批全失败同样是系统性故障，
     # 不能因为「前面几轮成功过」就放过。
-    if not text_only and stats.image_done == 0 and stats.image_failed > 0:
+    if (
+        not text_only
+        and stats.image_done == 0
+        and stats.image_failed > 0
+        # 文本全部失败时图像编码被快路径刻意跳过，image_failed 只是次生现象；
+        # 优先让下面的文本分支给出真正原因（Ollama/内容超长），不要把用户引到 CLIP。
+        and not (stats.text_failed > 0 and stats.text_done == 0)
+    ):
         detail = (
             f"向量回填失败：{stats.image_failed} 个图片素材的图像向量全部生成失败"
             f"（本轮成功 {stats.image_done}）。常见原因：CLIP 模型不可用、LanceDB 未安装、"
