@@ -143,16 +143,48 @@ function close() {
 
 <template>
   <a-modal :visible="visible" :title="title" :footer="false" :width="960" @cancel="close">
-    <a-table
-      :columns="columns"
-      :data="runs"
-      :loading="loading"
-      :bordered="false"
-      :pagination="false"
-    >
-      <template #empty>
-        <a-empty description="暂无执行记录（worker 重启后才有台账）" />
-      </template>
-    </a-table>
+    <div class="run-history-table">
+      <a-table
+        :columns="columns"
+        :data="runs"
+        :loading="loading"
+        :bordered="false"
+        :pagination="false"
+      >
+        <template #empty>
+          <a-empty description="暂无执行记录（worker 重启后才有台账）" />
+        </template>
+      </a-table>
+    </div>
   </a-modal>
 </template>
+
+<style scoped>
+/* 运行记录表在弹层内独立锁死浅色文字/背景。
+ * 某些浏览器/扩展/旧深色主题会注入 .arco-table-td { color: #fff }，导致弹层里
+ * 表头和单元格文字与纸面同色（用户截图「字看不到」）。这里用更高的选择器
+ * 特异性 + !important 兜底，不依赖全局主题变量是否被外部样式覆盖。 */
+.run-history-table :deep(.arco-table) {
+  color: #1c201e;
+  background: #faf9f4;
+}
+
+.run-history-table :deep(.arco-table-th) {
+  color: #4f534d !important;
+  background: #f4f2ea !important;
+  font-weight: 500;
+}
+
+.run-history-table :deep(.arco-table-td) {
+  color: #1c201e !important;
+  background: #faf9f4 !important;
+}
+
+.run-history-table :deep(.arco-table-td .arco-table-cell) {
+  color: inherit;
+}
+
+.run-history-table :deep(.arco-table-tr:hover .arco-table-td) {
+  background: #f6f4ed !important;
+}
+</style>
