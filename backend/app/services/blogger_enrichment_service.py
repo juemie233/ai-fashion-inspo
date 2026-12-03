@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import re
+from difflib import SequenceMatcher
 
 from sqlalchemy import and_, case, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -597,8 +598,48 @@ async def _apply_resolved_profile(
     )
 
 
+def _is_likely_rename(old_name: str, new_name: str) -> bool:
+    """判断 f2 反查到的昵称是否像「同一账号改名」而非另一个无关账号。
+
+    安全策略：旧名/新名归一化后互相包含，或相似度 >= 0.55 才允许自动改名；
+    `冯秋瑜_ → Ponypanpan_`、`Cecce_ → ______` 这类完全不同的名字不自动改，
+    避免把素材绑到错误的人身上。
+    """
+    old = _normalize_name(old_name or "")
+    new = _normalize_name(new_name or "")
+    if not old or not new:
+        return False
+    if old in new or new in old:
+        return True
+    return SequenceMatcher(None, old, new).ratio() >= 0.55
+
+
+async def _rename_blogger_if_safe(db: AsyncSession, blogger: Blogger, new_name: str) -> bool:
+    """把博主改成 f2 反查到的新昵称；目标昵称已被同平台其他博主占用时拒绝。"""
+    clean = (new_name or "").strip()
+    if not clean or _normalize_name(clean) == _normalize_name(blogger.name or ""):
+        return True
+    taken = (
+        await db.execute(
+            select(Blogger.id).where(
+                Blogger.platform == blogger.platform,
+                Blogger.name == clean,
+                Blogger.id != blogger.id,
+            )
+        )
+    ).first()
+    if taken is not None:
+        return False
+    blogger.name = clean
+    return True
+
+
 async def resolve_douyin_profile(
-    db: AsyncSession, blogger: Blogger, max_works: int = 2, fill_ip: bool = False
+    db: AsyncSession,
+    blogger: Blogger,
+    max_works: int = 2,
+    fill_ip: bool = False,
+    rename_on_mismatch: bool = False,
 ) -> dict:
     """按需解析一个抖音博主的主页标识（``sec_user_id`` + 主页链接）。
 
@@ -628,6 +669,8 @@ async def resolve_douyin_profile(
             长时间挂着，而**前端超时后重试通常会秒回**（第一次的解析结果已写库）。
         fill_ip: 已有 ID/链接但缺 IP 时，是否继续走联网反查补 IP。默认 False
             保留「详情页下载作品」的本地快速路径；批量深度补全传 True。
+        rename_on_mismatch: f2 反查到的昵称与博主名不一致、且看起来是同一账号改名
+            （相似/包含）时，是否先把博主名改成 f2 昵称再补全。默认 False。
 
     Returns:
         ``{"ok", "blogger_id", "name", "profile_url", "platform_user_id",
@@ -751,12 +794,18 @@ async def resolve_douyin_profile(
         if not result.get("ok") or not sec_user_id:
             continue
         if f2.normalize_author(f2_nickname) != key:
-            # 反查到的作者 ≠ 这位博主：不写库（见 docstring 的交叉验证说明）
-            attempts[-1]["reason"] = (
-                f"反查到的作者是「{f2_nickname}」，与博主名「{blogger.name}」不一致，"
-                "已放弃写入（宁可不填，也不把别人的账号绑到 TA 头上）"
-            )
-            continue
+            # 反查到的作者 ≠ 这位博主：默认不写库（见 docstring 的交叉验证说明）。
+            # 显式开启 rename_on_mismatch 且名字看起来是同一账号改名时，先改名再补全。
+            if not (
+                rename_on_mismatch
+                and _is_likely_rename(blogger.name or "", f2_nickname)
+                and await _rename_blogger_if_safe(db, blogger, f2_nickname)
+            ):
+                attempts[-1]["reason"] = (
+                    f"反查到的作者是「{f2_nickname}」，与博主名「{blogger.name}」不一致，"
+                    "已放弃写入（宁可不填，也不把别人的账号绑到 TA 头上）"
+                )
+                continue
         if uid and sec_user_id != uid:
             attempts[-1]["reason"] = (
                 "反查到的作者 sec_user_id 与博主已登记值不一致，"

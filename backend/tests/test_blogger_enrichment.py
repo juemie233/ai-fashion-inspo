@@ -683,7 +683,7 @@ async def test_douyin_deep_fallback_fills_when_offline_missing(
         lambda: {},
     )
 
-    async def _fake_resolve(db, blogger_obj, max_works=1, fill_ip=False):
+    async def _fake_resolve(db, blogger_obj, max_works=1, fill_ip=False, rename_on_mismatch=False):
         blogger_obj.platform_user_id = "MS4x_deep"
         blogger_obj.profile_url = "https://www.douyin.com/user/MS4x_deep"
         blogger_obj.ip_location = "浙江"
@@ -918,6 +918,45 @@ async def test_resolve_douyin_profile_refuses_nickname_mismatch(
     row = await _blogger_row(blogger["id"])
     assert row.platform_user_id is None  # 宁可不填，也不绑错人
     assert row.profile_url is None
+
+
+async def test_resolve_douyin_profile_renames_when_likely_same_account(
+    client, upload, tmp_path, monkeypatch
+):
+    """显式开启 rename_on_mismatch：昵称明显是同一账号改名时，先改名再补 ID/链接。"""
+    from app.services.blogger_enrichment_service import resolve_douyin_profile
+
+    patch_f2(monkeypatch, "DEFAULT_F2_DIR", tmp_path / "无f2库")
+    aweme = "7624898240707091963"
+
+    def fake_resolve(f2_dir, aweme_id, work_url=None, **kwargs):
+        return {
+            "ok": True,
+            "sec_user_id": "MS4wLy_renamed",
+            "nickname": "林sir摄影__被人恶意举报_暂缓更新",
+            "ip_location": "浙江",
+            "detected": "user_info_new",
+            "rc": 1,
+            "cmd": [],
+            "reason": "",
+        }
+
+    patch_f2(monkeypatch, "resolve_f2_author_by_aweme", fake_resolve)
+    blogger = _create_douyin_blogger(client, "林sir摄影_")
+    await _attach_douyin_work(client, upload, blogger["id"], f"f2:{aweme}#image1", None)
+
+    async with async_session() as db:
+        row = await db.get(Blogger, blogger["id"])
+        result = await resolve_douyin_profile(
+            db, row, max_works=1, rename_on_mismatch=True
+        )
+
+    assert result["ok"] is True
+    saved = await _blogger_row(blogger["id"])
+    assert saved.name == "林sir摄影__被人恶意举报_暂缓更新"
+    assert saved.platform_user_id == "MS4wLy_renamed"
+    assert saved.profile_url == "https://www.douyin.com/user/MS4wLy_renamed"
+    assert saved.ip_location == "浙江"
 
 
 async def test_resolve_douyin_profile_refuses_id_taken_by_another_blogger(

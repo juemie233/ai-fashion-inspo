@@ -42,6 +42,8 @@ from app.models.person import Blogger, InspirationBlogger  # noqa: E402
 from app.models.task import TaskQueue  # noqa: E402
 from app.services.blogger_enrichment_service import (  # noqa: E402
     _DOUYIN_PROFILE_URL,
+    _is_likely_rename,
+    _rename_blogger_if_safe,
     find_blogger_awemes,
     resolve_douyin_profile,
 )
@@ -54,6 +56,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=0, help="最多处理多少位（0=全部）")
     parser.add_argument("--interval", type=float, default=3.0, help="每位之间的间隔秒数（默认 3）")
     parser.add_argument("--dry-run", action="store_true", help="只列出目标博主，不联网、不写库")
+    parser.add_argument(
+        "--rename-on-mismatch",
+        action="store_true",
+        help="f2 反查昵称与博主名不一致且看起来是改名时，先改博主名再写 ID/链接/IP",
+    )
     parser.add_argument(
         "--no-wait-f2",
         action="store_true",
@@ -115,7 +122,9 @@ async def _f2_task_active(db: AsyncSession) -> bool:
     return bool(total or 0)
 
 
-async def _reverse_with_existing_id(db: AsyncSession, blogger: Blogger) -> dict:
+async def _reverse_with_existing_id(
+    db: AsyncSession, blogger: Blogger, rename_on_mismatch: bool = False
+) -> dict:
     """已有 ``sec_user_id`` 但缺主页链接/IP 属地：直接按作品 ID 反查并**只补空缺**。
 
     ``resolve_douyin_profile`` 对「ID + 链接齐全」的博主会直接返回「无需解析」，
@@ -147,10 +156,15 @@ async def _reverse_with_existing_id(db: AsyncSession, blogger: Blogger) -> dict:
             "reason": f"反查到的作者（{nickname or sec_user_id}）与已登记 sec_user_id 不一致，已放弃",
         }
     if f2.normalize_author(nickname) != f2.normalize_author(blogger.name or ""):
-        return {
-            "status": "failed",
-            "reason": f"反查到的作者是「{nickname}」，与博主名「{blogger.name}」不一致，已放弃写入",
-        }
+        if not (
+            rename_on_mismatch
+            and _is_likely_rename(blogger.name or "", nickname)
+            and await _rename_blogger_if_safe(db, blogger, nickname)
+        ):
+            return {
+                "status": "failed",
+                "reason": f"反查到的作者是「{nickname}」，与博主名「{blogger.name}」不一致，已放弃写入",
+            }
 
     changed: list[str] = []
     if not (blogger.profile_url or "").strip():
@@ -166,7 +180,9 @@ async def _reverse_with_existing_id(db: AsyncSession, blogger: Blogger) -> dict:
     return {"status": "updated", "detail": "、".join(changed)}
 
 
-async def _enrich_one(db: AsyncSession, blogger: Blogger) -> dict:
+async def _enrich_one(
+    db: AsyncSession, blogger: Blogger, rename_on_mismatch: bool = False
+) -> dict:
     """补全单个博主：无 ID 走「本地→昵称→作品反查」，已有 ID 走「作品反查补空缺」。
 
     Args:
@@ -177,14 +193,16 @@ async def _enrich_one(db: AsyncSession, blogger: Blogger) -> dict:
         ``{"status", "detail"|"reason"}``；status ∈ updated / failed。
     """
     if not (blogger.platform_user_id or "").strip():
-        result = await resolve_douyin_profile(db, blogger, max_works=1)
+        result = await resolve_douyin_profile(
+            db, blogger, max_works=1, rename_on_mismatch=rename_on_mismatch
+        )
         if result.get("ok"):
             return {
                 "status": "updated",
                 "detail": f"来源 {result.get('source')}（ID + 主页链接）",
             }
         return {"status": "failed", "reason": str(result.get("reason") or "")}
-    return await _reverse_with_existing_id(db, blogger)
+    return await _reverse_with_existing_id(db, blogger, rename_on_mismatch)
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -213,7 +231,9 @@ async def _run(args: argparse.Namespace) -> int:
                 await asyncio.sleep(30)
             began = time.time()
             try:
-                result = await _enrich_one(db, blogger)
+                result = await _enrich_one(
+                    db, blogger, rename_on_mismatch=args.rename_on_mismatch
+                )
             except Exception as exc:  # noqa: BLE001 —— 单博主失败不中断整批
                 await db.rollback()
                 result = {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}

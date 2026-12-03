@@ -204,7 +204,11 @@ async def execute_enrich_blogger_profile(db: AsyncSession, task: TaskQueue) -> N
                     if deep_attempted < DEEP_ENRICH_MAX_PER_TASK:
                         deep_attempted += 1
                         deep_result = await resolve_douyin_profile(
-                            db, blogger, max_works=1, fill_ip=True
+                            db,
+                            blogger,
+                            max_works=1,
+                            fill_ip=True,
+                            rename_on_mismatch=True,
                         )
                         if deep_result.get("ok"):
                             deep_updated += 1
