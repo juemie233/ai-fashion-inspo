@@ -672,6 +672,54 @@ async def test_douyin_id_backfilled_by_unique_nickname_then_ip(
     assert row.ip_location == "浙江"
 
 
+async def test_douyin_deep_fallback_fills_when_offline_missing(
+    client, monkeypatch
+):
+    """深度补全：离线 f2 库没有数据时，按作品 ID 走一次 f2 联网反查并写回。"""
+    blogger = _create_douyin_blogger(client, "深度反查博")
+
+    monkeypatch.setattr(
+        "app.services.task_runners.enrich_blogger_profile.load_f2_profile_map",
+        lambda: {},
+    )
+
+    async def _fake_resolve(db, blogger_obj, max_works=1, fill_ip=False):
+        blogger_obj.platform_user_id = "MS4x_deep"
+        blogger_obj.profile_url = "https://www.douyin.com/user/MS4x_deep"
+        blogger_obj.ip_location = "浙江"
+        await db.commit()
+        return {
+            "ok": True,
+            "source": "f2_aweme",
+            "reason": "",
+            "profile_url": blogger_obj.profile_url,
+            "platform_user_id": "MS4x_deep",
+            "ip_location": "浙江",
+        }
+
+    monkeypatch.setattr(
+        "app.services.task_runners.enrich_blogger_profile.resolve_douyin_profile",
+        _fake_resolve,
+    )
+
+    async with async_session() as db:
+        task, total = await create_enrich_blogger_profile_task(
+            db, [blogger["id"]], deep=True
+        )
+        assert total == 1
+        await execute_enrich_blogger_profile(db, task)
+        await db.refresh(task)
+
+    assert task.result["deep_enabled"] is True
+    assert task.result["deep_attempted"] == 1
+    assert task.result["deep_updated"] == 1
+    assert task.result["updated"] == 1
+    row = await _blogger_row(blogger["id"])
+    assert row.platform_user_id == "MS4x_deep"
+    assert row.profile_url == "https://www.douyin.com/user/MS4x_deep"
+    assert row.ip_location == "浙江"
+
+
 async def test_douyin_id_backfill_refuses_ambiguous_or_occupied(client):
     """宁可少填也不写错：两侧重名、以及会抢别人 ID 的情况一律跳过并写明原因。
 

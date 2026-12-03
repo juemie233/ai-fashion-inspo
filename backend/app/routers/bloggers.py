@@ -181,10 +181,15 @@ async def enrich_missing_profile(
 ) -> dict:
     """创建「博主资料补全」异步任务（人物管理页一键补全）。
 
-    body: {"blogger_ids": [1, 2]}（可选；缺省 = 全部有缺口的博主）
-    缺口定义：小红书缺 profile_url / platform_user_id；抖音缺 ip_location。
+    body:
+        - ``blogger_ids``: [1, 2]（可选；缺省 = 全部有缺口的博主）
+        - ``deep``: 是否对仍缺资料的抖音博主走 f2 联网深度解析（默认 true；
+          每任务最多 30 位，约 3~5 秒/位；false 则只做离线 f2 用户库匹配）
+    缺口定义：小红书缺 profile_url / platform_user_id；抖音缺 sec_user_id /
+    profile_url / ip_location 任一。
     任务执行：小红书拉一次「关注列表」按昵称解析 uid（其余走本地 URL↔ID 互推）；
-    抖音走 f2 用户库**离线**回填 IP 属地（按 sec_user_id 精确匹配、只补空缺）。
+    抖音先离线读 f2 用户库，仍缺时按作品 ID 跑 f2 -M one 反查作者并补
+    sec_user_id / 主页链接 / IP 属地。
     返回 task_id；进度/明细通过任务接口轮询。
     """
     blogger_ids = body.get("blogger_ids")
@@ -192,11 +197,16 @@ async def enrich_missing_profile(
         not isinstance(blogger_ids, list) or not all(isinstance(i, int) for i in blogger_ids)
     ):
         raise HTTPException(status_code=422, detail="blogger_ids 必须为整数数组")
+    deep = body.get("deep", True)
+    if not isinstance(deep, bool):
+        raise HTTPException(status_code=422, detail="deep 必须为布尔值")
     from app.services.task_runners.enrich_blogger_profile import (
         create_enrich_blogger_profile_task,
     )
 
-    task, total = await create_enrich_blogger_profile_task(db, blogger_ids)
+    task, total = await create_enrich_blogger_profile_task(
+        db, blogger_ids, deep=deep
+    )
     if task is None:
         raise HTTPException(status_code=400, detail="没有资料有缺口的博主可补全")
     return {

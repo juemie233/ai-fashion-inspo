@@ -253,11 +253,12 @@ async def backfill_douyin_ids_from_f2(
 async def list_missing_profile_bloggers(
     db: AsyncSession, blogger_ids: list[int] | None = None
 ) -> list[Blogger]:
-    """查询「资料有缺口」的博主：小红书缺主页信息、抖音缺 IP 属地。
+    """查询「资料有缺口」的博主：小红书/抖音缺主页信息或 IP 属地。
 
     缺口定义：
     - 小红书：``profile_url`` 或 ``platform_user_id`` 为空（在线搜索补全）
-    - 抖音：``ip_location`` 为空（从 f2 用户库离线回填）
+    - 抖音：``platform_user_id`` 或 ``ip_location`` 为空
+      （先离线查 f2 用户库；仍缺时由任务执行器按作品 ID 联网深度解析）
 
     排除已被「跳过」的博主（确定性无法补全，避免每次重复失败）；
     临时性问题（Cookie 等）不跳过，仍在列表中供重试。
@@ -277,6 +278,8 @@ async def list_missing_profile_bloggers(
             and_(
                 Blogger.platform == "douyin",
                 or_(
+                    Blogger.platform_user_id.is_(None),
+                    Blogger.platform_user_id == "",
                     Blogger.ip_location.is_(None),
                     Blogger.ip_location == "",
                 ),
@@ -595,7 +598,7 @@ async def _apply_resolved_profile(
 
 
 async def resolve_douyin_profile(
-    db: AsyncSession, blogger: Blogger, max_works: int = 2
+    db: AsyncSession, blogger: Blogger, max_works: int = 2, fill_ip: bool = False
 ) -> dict:
     """按需解析一个抖音博主的主页标识（``sec_user_id`` + 主页链接）。
 
@@ -623,6 +626,8 @@ async def resolve_douyin_profile(
         max_works: 联网反查最多尝试几个作品。默认 2：每次 f2 运行上限 90 秒
             （``f2_fetch.RESOLVE_RUN_TIMEOUT_S``），两次即 180 秒——再多就会让 HTTP 请求
             长时间挂着，而**前端超时后重试通常会秒回**（第一次的解析结果已写库）。
+        fill_ip: 已有 ID/链接但缺 IP 时，是否继续走联网反查补 IP。默认 False
+            保留「详情页下载作品」的本地快速路径；批量深度补全传 True。
 
     Returns:
         ``{"ok", "blogger_id", "name", "profile_url", "platform_user_id",
@@ -656,24 +661,35 @@ async def resolve_douyin_profile(
     # ── 1. 本地互推：有 ID 缺链接，直接拼（零网络）──
     if uid and not url:
         await _apply_resolved_profile(db, blogger, uid)
+        if blogger.ip_location or not fill_ip:
+            return {
+                **detail,
+                "ok": True,
+                "profile_url": blogger.profile_url or "",
+                "platform_user_id": uid,
+                "ip_location": blogger.ip_location or "",
+                "source": "local",
+                "reason": "",
+            }
+        # ID/链接已补齐但 IP 仍缺：继续走第 3 步，用作品反查让 f2 补一次作者资料。
+        url = (blogger.profile_url or "").strip()
+        detail.update(
+            profile_url=blogger.profile_url or "",
+            platform_user_id=uid,
+            ip_location=blogger.ip_location or "",
+        )
+    if uid and url and (blogger.ip_location or not fill_ip):
         return {
             **detail,
             "ok": True,
-            "profile_url": blogger.profile_url or "",
-            "platform_user_id": uid,
             "source": "local",
-            "reason": "",
-        }
-    if uid and url:
-        return {
-            **detail,
-            "ok": True,
-            "source": "local",
-            "reason": "该博主已有主页链接，无需解析",
+            "reason": "该博主主页与 IP 属地已齐全，无需解析",
         }
 
     # ── 2. f2 用户库按昵称唯一命中（离线）──
-    if key:
+    # 已有 ID 时不走昵称匹配，避免把一个按昵称猜出的不同 ID 覆盖到已有身份上；
+    # 已有 ID 只缺 IP 的情况直接去第 3 步按作品反查。
+    if not uid and key:
         profiles = await asyncio.to_thread(load_f2_profile_map)
         matches = [
             sec
@@ -739,6 +755,12 @@ async def resolve_douyin_profile(
             attempts[-1]["reason"] = (
                 f"反查到的作者是「{f2_nickname}」，与博主名「{blogger.name}」不一致，"
                 "已放弃写入（宁可不填，也不把别人的账号绑到 TA 头上）"
+            )
+            continue
+        if uid and sec_user_id != uid:
+            attempts[-1]["reason"] = (
+                "反查到的作者 sec_user_id 与博主已登记值不一致，"
+                "已放弃写入（宁可不填，也不覆盖已有身份）"
             )
             continue
         if await _sec_id_taken(db, sec_user_id, blogger.id):

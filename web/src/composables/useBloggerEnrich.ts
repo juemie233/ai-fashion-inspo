@@ -146,6 +146,13 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
   const enrichDouyinUpdated = computed(
     () => (enrichTask.value?.result as { douyin_updated?: number } | null)?.douyin_updated ?? 0,
   )
+  /** 本次 f2 联网深度解析成功数 / 因单任务上限未处理数 */
+  const enrichDeepUpdated = computed(
+    () => (enrichTask.value?.result as { deep_updated?: number } | null)?.deep_updated ?? 0,
+  )
+  const enrichDeepRemaining = computed(
+    () => (enrichTask.value?.result as { deep_remaining?: number } | null)?.deep_remaining ?? 0,
+  )
   /** 临时性失败（可重试）；确定性失败已自动跳过 */
   const enrichFailedItems = computed(() => enrichResults.value.filter((r) => r.status === 'failed'))
   /** 本次自动跳过的（确定性无法获取，展示原因） */
@@ -221,6 +228,8 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
     enrichSkipped,
     enrichFailed,
     enrichDouyinUpdated,
+    enrichDeepUpdated,
+    enrichDeepRemaining,
     enrichFailedItems,
     enrichSkippedItems,
     skipManageOpen,

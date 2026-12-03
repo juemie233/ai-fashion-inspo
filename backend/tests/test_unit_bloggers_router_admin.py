@@ -86,7 +86,7 @@ class TestEnrichmentEndpoints:
 
         import app.services.task_runners.enrich_blogger_profile as module
 
-        async def _no_task(_db, _ids):
+        async def _no_task(_db, _ids, deep=False):
             return None, 0
 
         monkeypatch.setattr(module, "create_enrich_blogger_profile_task", _no_task)
@@ -94,7 +94,7 @@ class TestEnrichmentEndpoints:
             await bloggers_router.enrich_missing_profile({"blogger_ids": None}, db=None)
         assert exc_info.value.status_code == 400
 
-        async def _ok(_db, _ids):
+        async def _ok(_db, _ids, deep=False):
             return SimpleNamespace(id=7), 5
 
         monkeypatch.setattr(module, "create_enrich_blogger_profile_task", _ok)

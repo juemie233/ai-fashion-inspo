@@ -66,8 +66,9 @@ function closeSkipManage() {
     <template v-if="!enrich.enrichTask">
       <p class="enrich-tip">
         按平台分流补全：<b>小红书</b>缺主页链接 / 平台用户 ID 的走本地互推 + 按「我的关注列表」
-        昵称匹配解析用户 ID（只发一次请求，无数量上限）；<b>抖音</b>缺 IP 属地的直接读 f2 用户库
-        <b>离线回填</b>（按 sec_user_id 精确匹配、只补空缺、不联网）。完成后失败博主可单独重试。
+        昵称匹配解析用户 ID（只发一次请求，无数量上限）；<b>抖音</b>先读 f2 用户库离线回填， 仍缺
+        sec_user_id / IP 属地时再按作品 ID 让 f2 联网反查作者（每任务最多 30 位，约 3~5 秒/位）。
+        完成后失败博主可单独重试。
       </p>
       <div class="enrich-list">
         <div v-for="b in enrich.missingItems" :key="b.id" class="enrich-row">
@@ -135,6 +136,12 @@ function closeSkipManage() {
             `补全完成：成功 ${enrich.enrichUpdated} 位` +
             (enrich.enrichDouyinUpdated > 0
               ? `（其中抖音 IP 属地 ${enrich.enrichDouyinUpdated} 位）`
+              : '') +
+            (enrich.enrichDeepUpdated > 0
+              ? `（f2 联网深度解析 ${enrich.enrichDeepUpdated} 位）`
+              : '') +
+            (enrich.enrichDeepRemaining > 0
+              ? `；${enrich.enrichDeepRemaining} 位因单次上限未联网解析，可再次补全`
               : '') +
             (enrich.enrichSkipped > 0
               ? `，跳过 ${enrich.enrichSkipped} 位（确定性无法获取）`
