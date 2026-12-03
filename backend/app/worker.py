@@ -45,7 +45,7 @@ from app.logging_config import (
     task_id_var,
 )
 from app.models.service_heartbeat import ServiceHeartbeat
-from app.models.task import TaskQueue
+from app.models.task import PendingVectorBackfill, TaskQueue
 from app.models.task_run_log import TaskRunLog
 from app.services.task_runner import (
     GPU_EXCLUSIVE_TASK_TYPES,
@@ -93,6 +93,10 @@ _ACTIVE_TASKS: dict[asyncio.Task, int] = {}
 # 检查，新 worker 不认领 running 任务 → 任务永久卡死。运行期持续清扫，
 # 心跳一过期即被重置回 pending 重新执行。
 _STALE_SWEEP_INTERVAL = 30.0
+
+# Ollama 恢复重试检查间隔（秒）：向量回填因 Ollama 未启动而失败后，周期探测
+# Ollama 是否已上线；上线即把待回填素材重新建成批量任务。低频探测避免占主循环。
+_OLLAMA_RETRY_INTERVAL = 60.0
 
 # 重负载任务互斥组由 app.services.task_runner.TASK_REGISTRY 的
 # gpu_exclusive 标记派生，worker 不再维护第二份名单；新增任务类型只在
@@ -875,6 +879,7 @@ async def _worker_loop(worker_id: str) -> None:
     running: dict[asyncio.Task, int] = {}
     last_stale_sweep = 0.0  # 启动后首轮即清扫（main 启动清扫后的兜底补位）
     last_stall_check = 0.0
+    last_ollama_retry = 0.0
     while True:
         try:
             # 周期性清扫心跳超时的遗留 running 任务（修复：仅启动时清扫一次，
@@ -884,6 +889,13 @@ async def _worker_loop(worker_id: str) -> None:
                 await _reset_stale_tasks(exclude_worker=worker_id)
                 # 重置后的任务台账也要收尾，否则运行记录会留下永久“进行中”
                 await _finalize_orphan_run_logs()
+            # Ollama 恢复后的向量回填重试：低频探测，避免主循环每轮都打 /api/version。
+            if time.monotonic() - last_ollama_retry >= _OLLAMA_RETRY_INTERVAL:
+                last_ollama_retry = time.monotonic()
+                try:
+                    await _retry_ollama_vector_backfills()
+                except Exception:  # noqa: BLE001 —— 恢复检查失败不能停主循环
+                    logger.exception("Ollama 向量回填恢复检查失败（下一轮再试）")
             # 任务看门狗：本 worker 认领的任务长时间没进度 → cancel + 写 failed。
             # 低频（30s）执行，查询只涉及本 worker 的少数 running 行。
             stall_seconds = int(settings.task_stall_timeout_seconds or 0)
@@ -927,6 +939,77 @@ async def _worker_loop(worker_id: str) -> None:
         except Exception as e:
             logger.exception(f"worker 主循环异常: {e}")
             await asyncio.sleep(_POLL_INTERVAL)
+
+
+async def _retry_ollama_vector_backfills() -> None:
+    """Ollama 上线后自动重试因「Ollama 未启动」失败的向量回填。
+
+    失败执行器会把 ``task.result["failure_reason"]`` 记为 ``ollama_unavailable``
+    并把素材重新登记到 pending_vector_backfills；本函数周期检查 failed 任务，
+    只有确认 Ollama 已能响应 ``/api/version`` 时才 force flush 出新的回填任务。
+    旧失败任务写入 ``ollama_retry_task_id``，避免同一任务每轮重复触发。
+
+    只在有明确 Ollama 失败标记时动作，普通 pending 仍保持攒批语义（不因 Ollama
+    在线就把每一条未满 100 的素材单独建成小任务）。
+    """
+    from app.services.ollama_utils import is_ollama_running
+    from app.services.task_runners.vector_backfill import flush_pending_vector_backfills
+
+    async with async_session() as db:
+        rows = (
+            await db.execute(
+                select(TaskQueue)
+                .where(
+                    TaskQueue.type == "vector_backfill",
+                    TaskQueue.status == "failed",
+                )
+                .order_by(TaskQueue.id.desc())
+                .limit(20)
+            )
+        ).scalars().all()
+        candidates = [
+            row
+            for row in rows
+            if isinstance(row.result, dict)
+            and row.result.get("failure_reason") == "ollama_unavailable"
+            and not row.result.get("ollama_retry_task_id")
+        ]
+        if not candidates:
+            return
+        pending = (
+            await db.execute(
+                select(PendingVectorBackfill.inspiration_id).limit(1)
+            )
+        ).first()
+        if pending is None:
+            return
+        if not await is_ollama_running():
+            logger.debug("Ollama 仍未上线，等待下一轮重试检查")
+            return
+        task = await flush_pending_vector_backfills(db, force=True)
+        if task is None:
+            return
+        # flush 内部 commit 会 expire 对象；异步会话下未刷新就访问 total 会触发
+        # MissingGreenlet，必须先 refresh 再读/写。
+        await db.refresh(task)
+        for old in candidates:
+            await db.refresh(old)
+            old.result = {
+                **(old.result or {}),
+                "ollama_retry_task_id": task.id,
+            }
+            old.error = (
+                f"{old.error or 'Ollama 未启动，已登记待回填'}；"
+                f"Ollama 已上线，已自动创建重试任务 #{task.id}"
+            )
+            old.updated_at = utcnow()
+        await db.commit()
+        logger.info(
+            "Ollama 已上线：已为 %s 个失败回填任务创建重试任务 #%s（%s 个素材）",
+            len(candidates),
+            task.id,
+            task.total,
+        )
 
 
 async def _flush_pending_backfills_on_startup() -> None:

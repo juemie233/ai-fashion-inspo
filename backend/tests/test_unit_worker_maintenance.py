@@ -13,10 +13,11 @@ import os
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 
 from app import worker as wk
 from app.database import async_session
-from app.models.task import TaskQueue
+from app.models.task import PendingVectorBackfill, TaskQueue
 from app.models.task_run_log import TaskRunLog
 from app.utils.time import utcnow
 
@@ -379,3 +380,92 @@ class TestWorkerMain:
         # 刚 cancel 时状态是 cancelling（main 不 await 它），因此断言 cancelling()。
         assert created, "未创建心跳任务"
         assert created[0].cancelling() > 0
+
+class TestRetryOllamaVectorBackfills:
+    """Ollama 上线后，失败的回填任务应自动创建重试任务。"""
+
+    async def _make_failed_task(self, upload, *, reason: str = "ollama_unavailable"):
+        inspiration_id = upload().json()["id"]
+        async with async_session() as db:
+            # 上传本身已通过 enqueue_vector_backfills 写入 pending 行；不要重复插入。
+            old = TaskQueue(
+                type="vector_backfill",
+                status="failed",
+                total=1,
+                done=1,
+                progress=100,
+                max_retries=2,
+                error="向量回填失败：Ollama 未启动",
+                result={
+                    "inspiration_ids": [inspiration_id],
+                    "failure_reason": reason,
+                    "ollama_retry_pending": True,
+                },
+            )
+            db.add(old)
+            await db.commit()
+            await db.refresh(old)
+            return inspiration_id, old.id
+
+    async def test_creates_retry_task_when_ollama_online(self, client, upload, monkeypatch):
+        inspiration_id, old_id = await self._make_failed_task(upload)
+
+        async def _online() -> bool:
+            return True
+
+        monkeypatch.setattr("app.services.ollama_utils.is_ollama_running", _online)
+        await wk._retry_ollama_vector_backfills()
+
+        async with async_session() as db:
+            rows = (
+                await db.execute(
+                    select(TaskQueue)
+                    .where(
+                        TaskQueue.type == "vector_backfill",
+                        TaskQueue.status == "pending",
+                    )
+                    .order_by(TaskQueue.id.desc())
+                )
+            ).scalars().all()
+            assert rows, "Ollama 上线后应创建新的回填任务"
+            retry = rows[0]
+            assert retry.result["inspiration_ids"] == [inspiration_id]
+
+            old = await db.get(TaskQueue, old_id)
+            assert old is not None
+            assert old.result["ollama_retry_task_id"] == retry.id
+            assert "自动创建重试任务" in (old.error or "")
+
+            pending = (
+                await db.execute(
+                    select(PendingVectorBackfill.inspiration_id).where(
+                        PendingVectorBackfill.inspiration_id == inspiration_id
+                    )
+                )
+            ).scalar_one_or_none()
+            assert pending is None  # flush 后待回填行已清空
+
+    async def test_does_not_retry_when_ollama_still_offline(
+        self, client, upload, monkeypatch
+    ):
+        _inspiration_id, old_id = await self._make_failed_task(upload)
+
+        async def _offline() -> bool:
+            return False
+
+        monkeypatch.setattr("app.services.ollama_utils.is_ollama_running", _offline)
+        await wk._retry_ollama_vector_backfills()
+
+        async with async_session() as db:
+            retry = (
+                await db.execute(
+                    select(TaskQueue).where(
+                        TaskQueue.type == "vector_backfill",
+                        TaskQueue.status == "pending",
+                    )
+                )
+            ).scalars().all()
+            assert retry == []
+            old = await db.get(TaskQueue, old_id)
+            assert old is not None
+            assert "ollama_retry_task_id" not in (old.result or {})

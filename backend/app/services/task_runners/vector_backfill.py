@@ -763,12 +763,32 @@ async def execute_vector_backfill(db: AsyncSession, task: TaskQueue) -> None:
     # 文本侧同口径：有内容要嵌入却一条都没成功（典型是 Ollama 被 VLM / 人脸任务
     # 抢占、请求整体超时），同样不能冒充完成——否则用户看到「成功」而文本向量缺一片。
     if stats.text_failed > 0 and stats.text_done == 0:
-        detail = (
-            f"向量回填失败：{stats.text_failed} 个素材的文本向量全部生成失败"
-            f"（本轮成功 0）。常见原因：Ollama 未启动、嵌入模型缺失，"
-            f"或被其它 AI 任务抢占导致请求超时"
-        )
+        # 区分「Ollama 没启动/连不上」与「模型缺失/内容异常」：前者是环境问题，
+        # 不能只让用户看一条泛化错误；同时给 worker 留下 failure_reason，
+        # 等 Ollama 上线后由后台周期任务自动创建重试任务（见 app/worker.py）。
+        from app.services.vector.embedding import ollama_unreachable_recent
+
+        if ollama_unreachable_recent():
+            detail = (
+                f"向量回填等待重试：Ollama 未启动或连接不可达，"
+                f"{stats.text_failed} 个素材的文本向量未生成（本轮成功 0）。"
+                f"素材已重新登记到待回填队列，Ollama 上线后系统会自动重试"
+            )
+            task.result = {
+                **(task.result or {}),
+                "failure_reason": "ollama_unavailable",
+                "ollama_retry_pending": True,
+            }
+        else:
+            detail = (
+                f"向量回填失败：{stats.text_failed} 个素材的文本向量全部生成失败"
+                f"（本轮成功 0）。常见原因：Ollama 未启动、嵌入模型缺失，"
+                f"或被其它 AI 任务抢占导致请求超时"
+            )
         await _recover_failed_ids(db, stats.failed_text_ids)
+        # 失败原因与重新登记一起落库：worker 标记 failed 后仍保留 result，
+        # 周期任务据此识别「等待 Ollama 上线」的任务。
+        await db.commit()
         raise PermanentTaskError(detail)
 
     # 非系统性的零散文本失败：重新登记回待回填队列。旧实现是「一次超时就永久缺一条

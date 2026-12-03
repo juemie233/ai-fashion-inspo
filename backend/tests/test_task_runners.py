@@ -265,6 +265,40 @@ async def test_vector_backfill_all_image_failed_raises(client, upload, monkeypat
         assert task.result["text_done"] == 0
 
 
+async def test_vector_backfill_ollama_unavailable_marks_retry_reason(
+    client, upload, monkeypatch
+):
+    """Ollama 未启动导致文本全失败：任务结果必须带 failure_reason，供 worker 自动重试。"""
+    a = upload().json()["id"]
+
+    fake = _FakeRebuildVectors()
+    fake.text_fail_ids = {a}  # 图片正常，仅文本失败 → 命中文本侧全失败分支
+    _patch_backfill_fakes(monkeypatch, fake)
+    monkeypatch.setattr(
+        "app.services.vector.embedding.ollama_unreachable_recent",
+        lambda: True,
+    )
+
+    async with async_session() as db:
+        task = await _make_backfill_task(db, [a])
+        with pytest.raises(PermanentTaskError) as exc:
+            await vb_module.execute_vector_backfill(db, task)
+
+        await db.refresh(task)
+        assert task.result["failure_reason"] == "ollama_unavailable"
+        assert task.result["ollama_retry_pending"] is True
+        assert "Ollama 未启动" in str(exc.value)
+        assert "自动重试" in str(exc.value)
+        pending = (
+            await db.execute(
+                select(PendingVectorBackfill.inspiration_id).where(
+                    PendingVectorBackfill.inspiration_id == a
+                )
+            )
+        ).scalar_one_or_none()
+        assert pending == a
+
+
 async def test_vector_backfill_partial_success(client, upload, monkeypatch):
     """向量回填：部分素材成功时任务正常完成，result 单列失败数（不误导为全成功）。"""
     a = upload().json()["id"]
