@@ -18,16 +18,28 @@ import { activeFilterKey, FILTER_OPTIONS, sortLabel } from '../constants/labels'
 import { useStyles, useTheme } from '../hooks/useTheme'
 import type { Theme } from '../constants/theme'
 import type { ListFilter, SortKey } from '../services/api'
+import { RATING_FILTERS, type RatingFilterKey } from '../utils/rating'
 
 interface Props {
   filter: ListFilter
   sort: SortKey
+  /** 评分筛选（与基础胶囊正交，可叠加） */
+  ratingFilter: RatingFilterKey
   onFilter: (filter: ListFilter) => void
+  /** 切换评分筛选；再点一次当前项 = 取消（'all'） */
+  onRating: (key: RatingFilterKey) => void
   /** 打开排序弹层 */
   onOpenSort: () => void
 }
 
-export default function FilterBar({ filter, sort, onFilter, onOpenSort }: Props) {
+export default function FilterBar({
+  filter,
+  sort,
+  ratingFilter,
+  onFilter,
+  onRating,
+  onOpenSort,
+}: Props) {
   const theme = useTheme()
   const styles = useStyles(makeStyles)
   const active = activeFilterKey(filter)
@@ -47,6 +59,18 @@ export default function FilterBar({ filter, sort, onFilter, onOpenSort }: Props)
             label={option.label}
             selected={option.key === active}
             onPress={() => onFilter(option.filter)}
+          />
+        ))}
+
+        {/* 评分筛选与基础胶囊「可叠加」：收藏 + ≥3 星是常见组合，所以单独一组 */}
+        <View style={styles.groupDivider} />
+        {RATING_FILTERS.map((option) => (
+          <Chip
+            key={option.key}
+            testID={`rating-filter-${option.key}`}
+            label={option.label}
+            selected={option.key === ratingFilter}
+            onPress={() => onRating(option.key === ratingFilter ? 'all' : option.key)}
           />
         ))}
       </ScrollView>
@@ -82,6 +106,12 @@ const makeStyles = (t: Theme) =>
     },
     chipsScroll: { flex: 1 },
     chips: { gap: t.space.sm, alignItems: 'center', paddingRight: t.space.xs },
+    groupDivider: {
+      width: StyleSheet.hairlineWidth * 2,
+      height: 18,
+      backgroundColor: t.color.divider,
+      marginHorizontal: t.space.xs,
+    },
     // 排序入口给足 44 高的触控区（P0-5）
     sortBtn: {
       flexDirection: 'row',

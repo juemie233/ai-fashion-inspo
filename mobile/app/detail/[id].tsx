@@ -46,6 +46,8 @@ import { useInspirationStore } from '../../hooks/useInspirations'
 import { useStyles, useTheme } from '../../hooks/useTheme'
 import { useAspectRatio } from '../../hooks/useAspectRatio'
 import { detailImageHeight } from '../../utils/imageAspect'
+import StarRating from '../../components/ui/StarRating'
+import { ratingLabel } from '../../utils/rating'
 import { sourceLabel } from '../../utils/sourceLabel'
 import { dominantColor } from '../../utils/dominantColor'
 import { tagCategoryLabel } from '../../constants/labels'
@@ -84,7 +86,7 @@ export default function DetailScreen() {
   const router = useRouter()
   const theme = useTheme()
   const styles = useStyles(makeStyles)
-  const { apiBaseUrl, toggleFavorite, fetchInspirations } = useInspirationStore()
+  const { apiBaseUrl, toggleFavorite, fetchInspirations, rateItem } = useInspirationStore()
 
   /** 全屏图片查看器开关（点大图打开） */
   const [viewerOpen, setViewerOpen] = useState(false)
@@ -152,6 +154,21 @@ export default function DetailScreen() {
     } catch {
       // 失败时保持原状态并提示，避免 UI 与服务端不一致
       Alert.alert('操作失败', '收藏状态更新失败，请稍后重试')
+    }
+  }
+
+  /** 打分：点星即提交（乐观更新，失败回滚到原值并提示） */
+  const handleRate = async (rating: number) => {
+    if (!detail) return
+    const before = detail.rating ?? 0
+    if (rating === before) return
+    setDetail((prev) => (prev ? { ...prev, rating } : prev))
+    try {
+      await rateItem(String(id), rating)
+      successFeedback()
+    } catch {
+      setDetail((prev) => (prev ? { ...prev, rating: before } : prev))
+      Alert.alert('打星失败', '评分没有更新成功，请检查网络后重试')
     }
   }
 
@@ -290,6 +307,22 @@ export default function DetailScreen() {
             onOpen={() => setViewerOpen(true)}
           />
         )}
+
+        {/* 评分：单用户 0–5 星，点星即提交（与 Web 同一份数据） */}
+        <View style={styles.ratingRow}>
+          <AppText variant="bodySm" color="textSecondary">
+            评分
+          </AppText>
+          <StarRating
+            value={detail.rating ?? 0}
+            onChange={(next) => void handleRate(next)}
+            size={26}
+            testID="detail-stars"
+          />
+          <AppText variant="caption" color="textTertiary">
+            {ratingLabel(detail.rating)}
+          </AppText>
+        </View>
 
         {/* 操作栏：删除收进「更多」（P2-9） */}
         <View style={styles.actions}>
@@ -527,6 +560,13 @@ const makeStyles = (t: Theme) =>
       paddingVertical: 3,
       borderRadius: t.radius.badge,
       backgroundColor: t.color.scrim,
+    },
+    ratingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: t.space.sm,
+      paddingHorizontal: t.space.lg,
+      paddingVertical: t.space.xs,
     },
     actions: {
       flexDirection: 'row',

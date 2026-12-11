@@ -30,6 +30,7 @@ import FilterBar from '../../components/FilterBar'
 import SelectionBar from '../../components/SelectionBar'
 import CollectionPicker from '../../components/CollectionPicker'
 import SortSheet from '../../components/SortSheet'
+import RatingSheet from '../../components/RatingSheet'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
 import Snackbar from '../../components/ui/Snackbar'
@@ -37,7 +38,8 @@ import { SkeletonGrid } from '../../components/ui/Skeleton'
 import AppText from '../../components/ui/AppText'
 import { useInspirationStore, type Inspiration } from '../../hooks/useInspirations'
 import { useStyles, useTheme } from '../../hooks/useTheme'
-import { selectionFeedback, successFeedback } from '../../utils/haptics'
+import { selectionFeedback, successFeedback, warningFeedback } from '../../utils/haptics'
+import { summarizeRateResult } from '../../utils/rating'
 import {
   addToCollection,
   createCollection,
@@ -88,6 +90,9 @@ export default function GalleryScreen() {
     toggleFavorite,
     setFilter,
     setSort,
+    ratingFilter,
+    setRatingFilter,
+    rateItem,
     batchFavorite,
     batchTrash,
   } = useInspirationStore()
@@ -101,6 +106,8 @@ export default function GalleryScreen() {
   const [selected, setSelected] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [sortOpen, setSortOpen] = useState(false)
+  /** 批量打星弹层 */
+  const [ratingSheetOpen, setRatingSheetOpen] = useState(false)
   const [snackbar, setSnackbar] = useState('')
   const [snackbarVisible, setSnackbarVisible] = useState(false)
   /** 离线时读到的首页缓存（只在接口失败且列表为空时使用） */
@@ -170,6 +177,34 @@ export default function GalleryScreen() {
     const pick = pool[Math.floor(Math.random() * pool.length)]
     selectionFeedback()
     router.push(`/detail/${pick.id}`)
+  }
+
+  /** 批量打星：串行逐条提交（后端无批量接口），失败只记数不中断 */
+  const handleBatchRate = async (rating: number) => {
+    if (busy || selected.length === 0) return
+    setBusy(true)
+    let ok = 0
+    let failed = 0
+    try {
+      for (const id of selected) {
+        try {
+          await rateItem(id, rating)
+          ok += 1
+        } catch {
+          failed += 1
+        }
+      }
+      const summary = summarizeRateResult(selected.length, ok, failed)
+      if (failed > 0) warningFeedback()
+      else successFeedback()
+      Alert.alert(summary.title, summary.message)
+      setRatingSheetOpen(false)
+      exitSelection()
+      // 评分排序下顺序会变，重新拉一页保证列表与服务端一致
+      if (sort === 'rating' && failed === 0) void fetchInspirations()
+    } finally {
+      setBusy(false)
+    }
   }
 
   const showSnack = (message: string) => {
@@ -394,7 +429,9 @@ export default function GalleryScreen() {
       <FilterBar
         filter={filter}
         sort={sort}
+        ratingFilter={ratingFilter}
         onFilter={(next) => void setFilter(next)}
+        onRating={(key) => void setRatingFilter(key)}
         onOpenSort={() => setSortOpen(true)}
       />
 
@@ -466,6 +503,7 @@ export default function GalleryScreen() {
           busy={busy}
           onToggleFavorite={handleBatchFavorite}
           onAddToCollection={() => void openPicker()}
+          onRate={() => setRatingSheetOpen(true)}
           onTrash={handleBatchTrash}
           onCancel={exitSelection}
         />
@@ -480,6 +518,14 @@ export default function GalleryScreen() {
         onClose={() => setPickerOpen(false)}
         onPick={handlePickCollection}
         onCreate={handleCreateCollection}
+      />
+
+      <RatingSheet
+        visible={ratingSheetOpen}
+        count={selected.length}
+        busy={busy}
+        onClose={() => setRatingSheetOpen(false)}
+        onSubmit={(rating) => void handleBatchRate(rating)}
       />
 
       {/* 排序：底部弹层单选（P1-7） */}

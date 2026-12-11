@@ -208,6 +208,8 @@ export interface Inspiration {
   analysis_status?: AnalysisStatus | null
   /** 软删除时间（进垃圾桶后非空；后端列表/详情都会返回） */
   deleted_at?: string | null
+  /** 用户评分 0–5（0 = 未评分）。只参与排序/筛选/智能合集，与 AI 质量分无关 */
+  rating?: number | null
 }
 
 /** 素材上带置信度的标签关联（后端独有结构，shared 未定义） */
@@ -438,6 +440,10 @@ export interface ListFilter {
   tag_status?: 'tagged' | 'untagged'
   /** 来源类型（source_type） */
   source_type?: string
+  /** 评分下限（rating >= 该值；不传 = 不限） */
+  rating_min?: number
+  /** 只看未评分（rating 为空或 0） */
+  unrated?: boolean
 }
 
 /** 排序键（后端 sort 支持的子集，其余留给 Web） */
@@ -454,6 +460,12 @@ export async function fetchInspirationPage(
     params: { page, size, sort, ...filter },
   })
   return data
+}
+
+/** 给单条素材打分（0 = 清除评分）；后端 `PATCH /inspirations/{id}` 只改 rating 字段 */
+export async function rateInspiration(id: string, rating: number): Promise<void> {
+  const value = Math.min(5, Math.max(0, Math.round(rating)))
+  await apiClient.patch(`/inspirations/${id}`, { rating: value })
 }
 
 /** 批量收藏 / 取消收藏 */

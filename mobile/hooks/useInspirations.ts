@@ -7,6 +7,7 @@ import {
   batchTrash as apiBatchTrash,
   fetchInspirationPage,
   getApiBaseUrl,
+  rateInspiration,
   loadApiBaseUrl,
   loadApiKey,
   uploadInspirationImage,
@@ -14,6 +15,7 @@ import {
   type ListFilter,
   type SortKey,
 } from '../services/api'
+import { mergeRatingFilter, type RatingFilterKey } from '../utils/rating'
 import { logger } from '../utils/logger'
 
 interface InspirationState {
@@ -35,10 +37,16 @@ interface InspirationState {
   filter: ListFilter
   /** 当前排序 */
   sort: SortKey
+  /** 评分筛选（与基础筛选正交，可叠加；'all' = 不限） */
+  ratingFilter: RatingFilterKey
   /** 修改筛选（整体替换条件，自动重新拉第一页） */
   setFilter: (filter: ListFilter) => Promise<void>
   /** 修改排序（自动重新拉第一页） */
   setSort: (sort: SortKey) => Promise<void>
+  /** 切换评分筛选（自动重新拉第一页） */
+  setRatingFilter: (key: RatingFilterKey) => Promise<void>
+  /** 单条打分：乐观更新 + 失败回滚（rating 0 = 清除评分） */
+  rateItem: (id: string, rating: number) => Promise<void>
   /** 批量收藏 / 取消收藏 */
   batchFavorite: (ids: string[], isFavorite: boolean) => Promise<void>
   /** 批量移入垃圾桶（本地同步移除） */
@@ -55,6 +63,9 @@ let listRequestSeq = 0
 /** 收藏请求中的素材 ID：快速连点只发一次请求（2026-11-12 收藏审查 P2） */
 const pendingFavoriteIds = new Set<string>()
 
+/** 打分请求中的素材 ID：连点只发一次，避免同一条素材的评分互相覆盖 */
+const pendingRateIds = new Set<string>()
+
 export const useInspirationStore = create<InspirationState>((set, get) => ({
   items: [],
   total: 0,
@@ -65,6 +76,7 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
   favoriteRevision: 0,
   filter: {},
   sort: 'newest',
+  ratingFilter: 'all',
 
   /** 启动初始化：只恢复持久化地址（设置页保存的自定义地址）。
    *
@@ -81,10 +93,15 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
   /** 加载第一页（带当前筛选与排序） */
   fetchInspirations: async () => {
     const seq = ++listRequestSeq
-    const { filter, sort } = get()
+    const { filter, sort, ratingFilter } = get()
     set({ loading: true })
     try {
-      const data = await fetchInspirationPage(1, 30, filter, sort)
+      const data = await fetchInspirationPage(
+        1,
+        30,
+        mergeRatingFilter(filter, ratingFilter),
+        sort,
+      )
       if (seq !== listRequestSeq) return
       set({ items: data.items, total: data.total, page: 1, error: null })
     } catch (e) {
@@ -109,6 +126,34 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
   setSort: async (sort: SortKey) => {
     set({ sort, items: [], page: 1, error: null })
     await get().fetchInspirations()
+  },
+
+  /** 切换评分筛选：与基础筛选叠加（互不覆盖），重拉第一页 */
+  setRatingFilter: async (ratingFilter: RatingFilterKey) => {
+    set({ ratingFilter, items: [], page: 1, error: null })
+    await get().fetchInspirations()
+  },
+
+  /** 单条打分：先乐观更新，失败回滚并把异常抛给调用方（详情页要提示用户） */
+  rateItem: async (id: string, rating: number) => {
+    if (pendingRateIds.has(id)) return
+    pendingRateIds.add(id)
+    const before = get().items.find((i) => i.id === id)?.rating ?? 0
+    set((state) => ({
+      items: state.items.map((i) => (i.id === id ? { ...i, rating } : i)),
+    }))
+    try {
+      await rateInspiration(id, rating)
+      // 评分会影响「评分排序」和搜索结果：递增版本让本地列表回到页面时刷新
+      set((state) => ({ favoriteRevision: state.favoriteRevision + 1 }))
+    } catch (error) {
+      set((state) => ({
+        items: state.items.map((i) => (i.id === id ? { ...i, rating: before } : i)),
+      }))
+      throw error
+    } finally {
+      pendingRateIds.delete(id)
+    }
   },
 
   /** 批量收藏 / 取消收藏：按 updated 校正本地；仅收藏筛选下取消后重拉收敛 */
@@ -156,8 +201,13 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
     const seq = ++listRequestSeq
     set({ loading: true })
     try {
-      const { filter, sort } = get()
-      const data = await fetchInspirationPage(page + 1, 30, filter, sort)
+      const { filter, sort, ratingFilter } = get()
+      const data = await fetchInspirationPage(
+        page + 1,
+        30,
+        mergeRatingFilter(filter, ratingFilter),
+        sort,
+      )
       if (seq !== listRequestSeq) return
       // 用函数式更新基于最新 state 拼接：期间被批量移入垃圾桶的素材不会被旧快照带回来
       set((state) => ({

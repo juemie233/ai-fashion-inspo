@@ -18,6 +18,8 @@ interface Props {
   busy?: boolean
   onToggleFavorite: () => void
   onAddToCollection: () => void
+  /** 打开批量打星弹层 */
+  onRate: () => void
   onTrash: () => void
   onCancel: () => void
 }
@@ -28,6 +30,7 @@ export default function SelectionBar({
   busy = false,
   onToggleFavorite,
   onAddToCollection,
+  onRate,
   onTrash,
   onCancel,
 }: Props) {
@@ -78,6 +81,20 @@ export default function SelectionBar({
           <Icon name="albums-outline" size={theme.icon.lg} color={theme.color.brandText} />
           <AppText variant="caption" color="brandText">
             加合集
+          </AppText>
+        </Pressable>
+
+        <Pressable
+          testID="batch-rate"
+          style={styles.action}
+          onPress={onRate}
+          disabled={busy}
+          accessibilityRole="button"
+          accessibilityLabel="批量打星"
+        >
+          <Icon name="star-outline" size={theme.icon.lg} color={theme.color.brandText} />
+          <AppText variant="caption" color="brandText">
+            打星
           </AppText>
         </Pressable>
 
