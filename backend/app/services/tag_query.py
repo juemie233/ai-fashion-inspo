@@ -419,7 +419,8 @@ async def list_watch_tags(
 
     Returns:
         ``{"days","max_usage","cutoff","total","items":[{"id","name","category",
-        "created_at","usage_count"}]}``。
+        "created_at","usage_count"}]}``；``cutoff`` 与 ``created_at`` 一样是
+        带 ``Z`` 后缀的 ISO 字符串（前端 new Date() 才不会按本地时间解析）。
     """
     from app.utils.time import format_utc, utcnow
 
@@ -468,7 +469,7 @@ async def list_watch_tags(
     return {
         "days": days,
         "max_usage": max_usage,
-        "cutoff": cutoff,
+        "cutoff": format_utc(cutoff),
         "total": total,
         "returned": len(rows),
         "offset": offset,

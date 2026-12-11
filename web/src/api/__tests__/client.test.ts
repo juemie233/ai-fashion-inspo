@@ -232,7 +232,7 @@ describe('响应拦截器：错误统一处理', () => {
     )
   })
 
-  it('后端 detail 是数组（FastAPI 422）时日志退化为 [object Object]；用户提示由 apiError 兜底', async () => {
+  it('后端 detail 是数组（FastAPI 422）时日志回退 error.message，不出现 [object Object]', async () => {
     const err = axiosError({
       status: 422,
       detail: [{ loc: ['body', 'name'], msg: 'field required' }],
@@ -241,9 +241,9 @@ describe('响应拦截器：错误统一处理', () => {
 
     await expect(onRejected(err)).rejects.toBe(err)
 
-    // 拦截器直接用 `${detail}` 拼日志（数组会变成 [object Object]）；
-    // 用户可见文案走 utils/apiError.ts，那里会跳过非字符串 detail 回退 error.message
-    expect(mocks.error).toHaveBeenCalledWith('[API Error] [object Object]', expect.any(Object))
+    // 非字符串 detail 不参与拼接（否则日志是 [object Object]），回退 error.message；
+    // 用户可见文案仍由 utils/apiError.ts 统一处理
+    expect(mocks.error).toHaveBeenCalledWith('[API Error] Validation failed', expect.any(Object))
   })
 
   it('既无 response.detail 也无 message 时回退默认文案「请求失败」', async () => {

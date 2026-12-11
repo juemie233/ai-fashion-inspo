@@ -123,6 +123,27 @@ describe('loadAnalysisTasks 并发竞态', () => {
     await oldLoad
     expect(api.analysisTasks.value.map((item) => item.id)).toEqual([2])
   })
+
+  it('某个 /tasks 响应 items 为 null 时跳过该响应，其余响应仍正常合并', async () => {
+    let tasksCall = 0
+    mocks.get.mockImplementation((url: string) => {
+      if (url !== '/tasks') return Promise.resolve({ data: {} })
+      tasksCall += 1
+      if (tasksCall === 1) {
+        return Promise.resolve({ data: { items: [task(1, { status: 'running' })] } })
+      }
+      if (tasksCall === 2) {
+        // 后端契约异常：items 为 null，不能被直接展开成 TypeError
+        return Promise.resolve({ data: { items: null } })
+      }
+      return Promise.resolve({ data: { items: [] } })
+    })
+    const api = useAnalysisQueue()
+
+    await api.loadAnalysisTasks()
+
+    expect(api.analysisTasks.value.map((item) => item.id)).toEqual([1])
+  })
 })
 
 describe('取消被跟踪任务', () => {

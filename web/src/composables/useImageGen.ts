@@ -247,11 +247,12 @@ export function useImageGen() {
 
   /** 生成中的人话说明（含「等待显存」的秒数与占用者）。 */
   const stageText = computed(() => {
+    // 多姿态组刚提交、详情还没回来时 run 为 null；先给出占位文案，避免整段空白
+    if (isGroup.value && groupDetails.value.length === 0) return '正在读取多姿态结果…'
     const r = run.value
     if (!r) return ''
     if (isGroup.value) {
       const runs = groupDetails.value.map((item) => item.run)
-      if (!runs.length) return '正在读取多姿态结果…'
       const pending = runs.filter((item) => ACTIVE_STATUSES.has(item.status)).length
       const failedRuns = runs.filter((item) => item.status === 'failed').length
       if (pending > 0) {

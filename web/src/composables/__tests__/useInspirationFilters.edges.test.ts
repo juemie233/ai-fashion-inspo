@@ -227,7 +227,7 @@ describe('useInspirationFilters 边界补充', () => {
     expect(reloadFirstPage).toHaveBeenCalledTimes(2)
   })
 
-  it('filtersActive：来源/媒体/评分/仅收藏算实质条件；仅标签筛选当前不算（疑似缺陷）', () => {
+  it('filtersActive：来源/媒体/评分/仅收藏/仅标签都算实质条件', () => {
     const { filters } = setup()
     expect(filters.filtersActive.value).toBe(false)
 
@@ -246,11 +246,11 @@ describe('useInspirationFilters 边界补充', () => {
     filters.setStatusFilter('favorites')
     expect(filters.filtersActive.value).toBe(true)
 
-    // 已知现状：hasActiveFilters 的 nameToId 恒为 undefined，仅标签筛选判不出「有实质条件」。
-    // 保存为智能合集时可能少一次二次确认——用例锁定现状，报告中作为疑似缺陷提示。
+    // 仅标签也算实质条件：hasActiveFilters 按标签名数组判断，
+    // 名称→ID 映射只在真正保存为智能合集时进行。
     filters.clearAllFilters()
     filters.selectedTags.value = ['法式']
-    expect(filters.filtersActive.value).toBe(false)
+    expect(filters.filtersActive.value).toBe(true)
 
     // 状态筛选非「仅收藏」、颜色、排序都不在智能合集条件内，不算实质条件
     filters.clearAllFilters()

@@ -309,5 +309,10 @@ describe('inspirations store 补测', () => {
     expect(mocks.moveToTrash).toHaveBeenCalledWith('a', '质量差')
     expect(store.items.map((i) => i.id)).toEqual(['b'])
     expect(store.total).toBe(1)
+
+    // 列表与总数不同步时也不能减成负数
+    store.total = 0
+    await store.remove('b')
+    expect(store.total).toBe(0)
   })
 })

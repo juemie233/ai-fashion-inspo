@@ -345,7 +345,9 @@ async def test_watchlist_rows_total_offset_and_usage(client):
 
     assert page["total"] == 3
     assert page["returned"] == 2 and page["offset"] == 0
-    assert page["cutoff"] is not None
+    # cutoff 与 items.created_at 同口径：必须是带 Z 后缀的 ISO 字符串，
+    # 否则前端 new Date() 会按本地时间解析（API 时间格式契约）
+    assert isinstance(page["cutoff"], str) and page["cutoff"].endswith("Z")
     names = {item["name"] for item in page["items"]}
     assert names == {"新标签1", "新标签2"}  # 按 created_at 倒序
     assert all(item["created_at"].endswith("Z") for item in page["items"])

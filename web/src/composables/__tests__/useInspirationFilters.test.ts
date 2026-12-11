@@ -127,6 +127,11 @@ describe('useInspirationFilters', () => {
 
     filters.setSourceFilter('douyin')
     expect(filters.filtersActive.value).toBe(true)
+
+    // 仅标签筛选也算实质条件（标签名→ID 映射在保存为合集时才做，不参与此判断）
+    filters.clearAllFilters()
+    filters.selectedTags.value = ['法式']
+    expect(filters.filtersActive.value).toBe(true)
   })
 
   it('无定位时 clearFocus 不触发加载', () => {

@@ -369,6 +369,16 @@ describe('useSearch 边界补充', () => {
     expect(mocks.message.error).toHaveBeenCalledWith('操作失败')
   })
 
+  it('结果删除：总数已为 0 时不会减成负数', async () => {
+    const api = useSearch()
+    api.results.value = [item('s1')] as never
+    api.total.value = 0
+
+    await api.handleDelete('s1')
+
+    expect(api.total.value).toBe(0)
+  })
+
   it('结果收藏：仅收藏筛选下取消会移除；其它情况回填状态与收藏时间', async () => {
     const api = useSearch()
     api.results.value = [item('s1'), item('s2', { is_favorite: true })] as never

@@ -6,8 +6,8 @@
  * - 无别名时只调 merge；有别名时 merge 完再 createAlias（顺序不能反）；
  * - 成功后广播 merged 事件（各页据此刷新标签列表）；
  * - 失败要透出后端 detail 并返回 ok=false；
- * - 合并成功但建别名失败时，目前返回 ok=false 且**不广播**事件——这是
- *   已知的部分失败语义（source 已删除但界面显示失败），用例锁定现状并在报告中提示。
+ * - 合并成功但建别名失败时仍返回 ok=true（附 aliasError）并广播事件：
+ *   source 已删除，不能把已完成的合并报成失败，否则调用方不刷新列表。
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -93,15 +93,20 @@ describe('useTagMerge', () => {
     expect(mocks.message.error).toHaveBeenCalledWith('合并失败')
   })
 
-  it('合并成功但建别名失败：当前实现返回 ok=false 且不广播（部分失败语义）', async () => {
+  it('合并成功但建别名失败：仍算成功、广播事件，并给出别名失败的降级提示', async () => {
     mocks.createAlias.mockRejectedValue({ response: { data: { detail: '别名已存在' } } })
     const { merge } = useTagMerge()
 
-    await expect(merge(1, 2, '法式')).resolves.toEqual({ ok: false })
+    await expect(merge(1, 2, '法式')).resolves.toEqual({ ok: true, aliasError: '别名已存在' })
 
     expect(mocks.mergeTags).toHaveBeenCalledTimes(1)
-    expect(mocks.message.error).toHaveBeenCalledWith('别名已存在')
-    // 已知现状：merge 已落库，但这里不会 notify，调用方若只依赖事件刷新会看到旧列表
-    expect(mocks.notifyTagChanged).not.toHaveBeenCalled()
+    expect(mocks.message.warning).toHaveBeenCalledWith('已合并，但别名「法式」创建失败：别名已存在')
+    expect(mocks.message.error).not.toHaveBeenCalled()
+    // merge 已落库：必须广播事件让各页刷新（source 标签已不存在）
+    expect(mocks.notifyTagChanged).toHaveBeenCalledWith({
+      type: 'merged',
+      tagIds: [1],
+      targetId: 2,
+    })
   })
 })

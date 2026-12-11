@@ -43,7 +43,11 @@ export function buildSmartQuery(f: BrowseFilterState, nameToId: TagNameToId): Sm
   return query
 }
 
-/** 判断筛选状态是否「有实质条件」（决定保存为合集按钮的提示文案） */
+/** 判断筛选状态是否「有实质条件」（决定保存为合集按钮的提示文案）。
+ *
+ * 标签按**名称数组**判断：标签名→ID 需要 tagsStore 才能在保存时映射，
+ * 这里不能依赖映射结果（传空映射会让 tag_ids 恒为空，仅标签筛选被误判成无条件）。
+ */
 export function hasActiveFilters(f: BrowseFilterState): boolean {
   const q = buildSmartQuery(f, () => undefined)
   return (
@@ -52,7 +56,7 @@ export function hasActiveFilters(f: BrowseFilterState): boolean {
     !!q.media_type ||
     q.is_favorite === true ||
     (q.min_rating ?? 0) > 0 ||
-    (q.tag_ids?.length ?? 0) > 0
+    (f.tags?.length ?? 0) > 0
   )
 }
 

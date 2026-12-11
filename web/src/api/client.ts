@@ -37,7 +37,11 @@ apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
     const status = error.response?.status
-    const msg = error.response?.data?.detail || error.message || '请求失败'
+    const detail = (error.response?.data as { detail?: unknown } | undefined)?.detail
+    // FastAPI 422 的 detail 是数组；直接 `${detail}` 拼日志会变成 [object Object]。
+    // 只把字符串 detail 当消息，非字符串回退 error.message；
+    // 用户可见文案由 utils/apiError.ts 统一处理（会跳过非字符串 detail）。
+    const msg = (typeof detail === 'string' ? detail : '') || error.message || '请求失败'
     // 后端每个响应都带 X-Request-ID（main.py 的 request_context_middleware），
     // 记下来：错误提示里展示它，用户报障时可直接 grep backend.log 的 req= 字段
     const requestId = error.response?.headers?.['x-request-id']

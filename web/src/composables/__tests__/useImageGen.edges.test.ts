@@ -219,12 +219,12 @@ describe('多姿态合并状态与阶段文案', () => {
     expect(gen.stageText.value).toBe('')
   })
 
-  it('有分组 id 但没有批次详情：run 为 null，阶段文案为空串（读取中分支当前不可达）', () => {
+  it('有分组 id 但详情未到：run 为 null，阶段文案提示正在读取多姿态结果', () => {
     const gen = useImageGen()
     gen.groupRunIds.value = [1, 2]
     expect(gen.run.value).toBeNull()
-    // stageText 先判 run.value 为空直接返回 ''，`正在读取多姿态结果…` 分支实际不可达
-    expect(gen.stageText.value).toBe('')
+    // 多姿态组刚提交、详情还没回来时不能显示空白，要给出占位文案
+    expect(gen.stageText.value).toBe('正在读取多姿态结果…')
   })
 
   it('合并状态：有活动优先；全取消=cancelled；全失败/失败+取消=failed', async () => {

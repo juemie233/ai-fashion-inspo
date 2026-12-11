@@ -208,7 +208,7 @@ export const useInspirationsStore = defineStore('inspirations', () => {
   async function remove(id: string, reason?: TrashReason) {
     await moveToTrashApi(id, reason)
     items.value = items.value.filter((i) => i.id !== id)
-    total.value--
+    total.value = Math.max(0, total.value - 1)
   }
 
   return {

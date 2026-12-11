@@ -61,6 +61,9 @@ describe('日志缓冲基础行为', () => {
     expect(getRecentLogs(2).map((entry) => entry.message)).toEqual(['第二条', '第三条'])
     expect(getRecentLogs(100)).toHaveLength(3)
     expect(getRecentLogs()).toHaveLength(3)
+    // slice(-0) === slice(0) 会返回全部，语义上「取 0 条」应为空
+    expect(getRecentLogs(0)).toEqual([])
+    expect(getRecentLogs(-5)).toEqual([])
   })
 
   it('setLastRequestId 的空值不覆盖已有 request_id；clearLogs 复位', () => {
@@ -210,5 +213,8 @@ describe('copyDiagnostics 复制诊断信息', () => {
     })
 
     await expect(copyDiagnostics()).resolves.toBe(false)
+
+    // execCommand 抛错时也要移除临时 textarea，不能留下隐藏节点
+    expect(document.querySelector('textarea')).toBeNull()
   })
 })

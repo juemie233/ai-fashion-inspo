@@ -308,7 +308,7 @@ export function useSearch() {
     try {
       await inspStore.remove(id)
       results.value = results.value.filter((r) => r.id !== id)
-      total.value--
+      total.value = Math.max(0, total.value - 1)
       Message.success('已移入垃圾桶')
     } catch {
       Message.error('操作失败')

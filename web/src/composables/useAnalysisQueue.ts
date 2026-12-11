@@ -99,11 +99,13 @@ export function useAnalysisQueue(options: UseAnalysisQueueOptions = {}) {
       ])
       if (seq !== tasksLoadSeq) return // 慢的旧响应不能覆盖新响应
       const byId = new Map<number, TaskInfo>()
+      // 防御 items 为空（后端契约变化/异常响应）：之前直接展开会 TypeError，
+      // 被下方 catch 静默吞掉，列表保留旧数据且没有任何提示。
       for (const item of [
-        ...legacy.data.items,
-        ...multi.data.items,
-        ...legacyPaused.data.items,
-        ...multiPaused.data.items,
+        ...(legacy.data.items ?? []),
+        ...(multi.data.items ?? []),
+        ...(legacyPaused.data.items ?? []),
+        ...(multiPaused.data.items ?? []),
       ]) {
         byId.set(item.id, item)
       }

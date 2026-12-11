@@ -100,7 +100,9 @@ export function getLastRequestId(): string {
 
 /** 取最近 N 条日志（默认全部，最多 200 条） */
 export function getRecentLogs(limit = MAX_ENTRIES): LogEntry[] {
-  return entries.slice(-limit)
+  // slice(-0) === slice(0) 会返回全部：limit<=0 应语义化为「取 0 条」
+  if (!Number.isFinite(limit) || limit <= 0) return []
+  return entries.slice(-Math.min(Math.floor(limit), MAX_ENTRIES))
 }
 
 /** 清空缓冲（测试用，正常不调用） */
@@ -133,18 +135,20 @@ export async function copyDiagnostics(): Promise<boolean> {
     return true
   } catch {
     // 非 HTTPS / 无剪贴板权限时退回 textarea + execCommand
+    let area: HTMLTextAreaElement | null = null
     try {
-      const area = document.createElement('textarea')
+      area = document.createElement('textarea')
       area.value = text
       area.style.position = 'fixed'
       area.style.opacity = '0'
       document.body.appendChild(area)
       area.select()
-      const ok = document.execCommand('copy')
-      document.body.removeChild(area)
-      return ok
+      return document.execCommand('copy')
     } catch {
       return false
+    } finally {
+      // execCommand 抛错时也要移除临时节点，避免在 DOM 里残留隐藏 textarea
+      if (area?.parentNode) area.parentNode.removeChild(area)
     }
   }
 }
