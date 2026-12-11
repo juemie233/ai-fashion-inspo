@@ -1,7 +1,7 @@
 /** 后台任务页：进度 / 阶段 / 结果摘要，可筛选、翻页、取消；点行看详情。
  *
- * 设计取舍（见 docs/mobile/移动端.md）：暂停/恢复/删除留在 Web ——
- * 状态机复杂，手机上误触代价高。
+ * 设计取舍（见 docs/mobile/移动端.md）：删除仍留 Web；暂停/恢复只对后端白名单
+ * 类型开放（`GET /tasks/meta` 的 `pausable` 动态取，不硬编码），非白名单不显示按钮。
  *
  * P0-2 升级：
  * - 触底翻页（原固定只拉前 30 条，长任务根本翻不到）；
@@ -21,7 +21,15 @@ import {
   View,
 } from 'react-native'
 import { useRouter } from 'expo-router'
-import { cancelTask, fetchTasks, type TaskItem, type TaskListFilter } from '../services/api'
+import {
+  cancelTask,
+  fetchTaskMeta,
+  fetchTasks,
+  pauseTask,
+  resumeTask,
+  type TaskItem,
+  type TaskListFilter,
+} from '../services/api'
 import TaskRow from '../components/TaskRow'
 import AppText from '../components/ui/AppText'
 import Button from '../components/ui/Button'
@@ -56,6 +64,10 @@ export default function TasksScreen() {
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [cancellingId, setCancellingId] = useState<number | null>(null)
+  /** 暂停/继续请求中的任务 id（禁按钮） */
+  const [togglingId, setTogglingId] = useState<number | null>(null)
+  /** 支持「运行中暂停」的任务类型（后端白名单；拉不到时为空，按钮不显示） */
+  const [pausableTypes, setPausableTypes] = useState<string[]>([])
 
   /** 当前筛选（状态 chip + 类型弹层） */
   const [statusKey, setStatusKey] = useState('all')
@@ -169,6 +181,36 @@ export default function TasksScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasActive, filterKey])
 
+  // 可暂停类型白名单：后端是唯一真源；拉失败就当作「都不支持」，不显示按钮
+  useEffect(() => {
+    let alive = true
+    void fetchTaskMeta()
+      .then((meta) => {
+        if (alive) setPausableTypes(meta.pausable)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  /** 暂停/继续：可逆操作，不做二次确认，只用行内按钮态 + 刷新反馈 */
+  const handleToggle = async (id: number, action: 'pause' | 'resume') => {
+    setTogglingId(id)
+    try {
+      if (action === 'pause') await pauseTask(id)
+      else await resumeTask(id)
+      await load(filter)
+    } catch {
+      Alert.alert(
+        action === 'pause' ? '暂停失败' : '继续失败',
+        '请稍后重试（任务可能已结束或该类型不支持）',
+      )
+    } finally {
+      setTogglingId(null)
+    }
+  }
+
   const handleRefresh = () => {
     setRefreshing(true)
     void load(filter)
@@ -264,6 +306,10 @@ export default function TasksScreen() {
             task={item}
             onCancel={handleCancel}
             cancelling={cancellingId === item.id}
+            pausable={pausableTypes.includes(item.type)}
+            toggling={togglingId === item.id}
+            onPause={(id) => void handleToggle(id, 'pause')}
+            onResume={(id) => void handleToggle(id, 'resume')}
             onPress={() => router.push(`/task/${item.id}`)}
           />
         )}

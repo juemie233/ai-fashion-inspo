@@ -5,11 +5,12 @@
  * - 完成后各业务计数（向量 / 审核 / 去重…）；
  * - 每次执行尝试的耗时、GPU、错误（后端 `GET /api/tasks/{id}/runs`）。
  *
- * 仍然只读：暂停/恢复/删除留在 Web（状态机复杂，误触代价高）。
+ * 操作：任务可按类型白名单暂停/继续（后端 `/tasks/meta` 的 pausable），
+ * 删除仍留 Web（破坏性操作，误触代价高）。
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, View } from 'react-native'
+import { ActivityIndicator, Alert, FlatList, RefreshControl, StyleSheet, View } from 'react-native'
 import { useLocalSearchParams } from 'expo-router'
 import AppText from '../../components/ui/AppText'
 import Badge from '../../components/ui/Badge'
@@ -17,7 +18,16 @@ import ErrorState from '../../components/ui/ErrorState'
 import EmptyState from '../../components/ui/EmptyState'
 import Icon from '../../components/Icon'
 import { SkeletonList } from '../../components/ui/Skeleton'
-import { fetchTask, fetchTaskRuns, type TaskItem, type TaskRun } from '../../services/api'
+import Button from '../../components/ui/Button'
+import {
+  fetchTask,
+  fetchTaskMeta,
+  fetchTaskRuns,
+  pauseTask,
+  resumeTask,
+  type TaskItem,
+  type TaskRun,
+} from '../../services/api'
 import { statusMeta, TASK_STATUS_META, TASK_TYPE_LABELS } from '../../constants/labels'
 import {
   describeStage,
@@ -40,6 +50,10 @@ export default function TaskDetailScreen() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  /** 支持「运行中暂停」的任务类型（后端白名单；拉不到时为空） */
+  const [pausableTypes, setPausableTypes] = useState<string[]>([])
+  /** 暂停/继续请求中 */
+  const [toggling, setToggling] = useState(false)
 
   const load = useCallback(async () => {
     if (!Number.isFinite(taskId)) {
@@ -77,6 +91,38 @@ export default function TaskDetailScreen() {
     }, 3000)
     return () => clearInterval(timer)
   }, [active, load])
+
+  // 可暂停类型白名单（一次即可；失败按「都不支持」处理）
+  useEffect(() => {
+    let alive = true
+    void fetchTaskMeta()
+      .then((meta) => {
+        if (alive) setPausableTypes(meta.pausable)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  /** 暂停/继续：可逆操作，直接执行并刷新（失败给可读原因） */
+  const handleToggle = async () => {
+    if (!task || toggling) return
+    const action = task.status === 'paused' ? 'resume' : 'pause'
+    setToggling(true)
+    try {
+      if (action === 'pause') await pauseTask(task.id)
+      else await resumeTask(task.id)
+      await load()
+    } catch {
+      Alert.alert(
+        action === 'pause' ? '暂停失败' : '继续失败',
+        '请稍后重试（任务可能已结束或该类型不支持）',
+      )
+    } finally {
+      setToggling(false)
+    }
+  }
 
   const onRefresh = () => {
     setRefreshing(true)
@@ -150,6 +196,23 @@ export default function TaskDetailScreen() {
                 #{task.id}
               </AppText>
             </View>
+
+            {/* 暂停/继续：只对白名单类型、且状态匹配时出现 */}
+            {(task.status === 'paused' ||
+              (task.status === 'running' && pausableTypes.includes(task.type))) ? (
+              <View style={styles.actionsRow}>
+                <Button
+                  testID="task-detail-toggle"
+                  title={task.status === 'paused' ? '继续任务' : '暂停任务'}
+                  icon={
+                    task.status === 'paused' ? 'play-circle-outline' : 'pause-circle-outline'
+                  }
+                  variant="secondary"
+                  onPress={() => void handleToggle()}
+                  loading={toggling}
+                />
+              </View>
+            ) : null}
 
             {task.error ? (
               <AppText variant="bodySm" color="dangerText">
@@ -244,6 +307,7 @@ const makeStyles = (t: Theme) =>
       overflow: 'hidden',
     },
     barFill: { height: '100%', borderRadius: t.radius.pill, backgroundColor: t.color.brandFill },
+    actionsRow: { flexDirection: 'row', justifyContent: 'flex-start', marginTop: -4 },
     metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     sectionTitle: { marginTop: t.space.sm },
     runRow: {

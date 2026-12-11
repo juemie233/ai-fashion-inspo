@@ -11,6 +11,10 @@ jest.mock('expo-router', () => ({
 jest.mock('../services/api', () => ({
   fetchTask: jest.fn(),
   fetchTaskRuns: jest.fn(),
+  // 详情页会拉暂停白名单（B 项）：空列表 = 不显示暂停按钮，保持原断言
+  fetchTaskMeta: jest.fn(async () => ({ pausable: [] })),
+  pauseTask: jest.fn(),
+  resumeTask: jest.fn(),
 }))
 
 import TaskDetailScreen from '../app/task/[id]'

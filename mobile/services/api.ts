@@ -426,6 +426,53 @@ export async function cancelTask(id: number): Promise<void> {
   await apiClient.post(`/tasks/${id}/cancel`)
 }
 
+/**
+ * 任务中心元信息：后端 `GET /tasks/meta`。
+ *
+ * `pausable` 是**后端白名单**（哪些类型支持「运行中暂停」），前端不要硬编码——
+ * 新增/下线可暂停类型时后端改一处即可。
+ */
+export async function fetchTaskMeta(): Promise<{ pausable: string[] }> {
+  const { data } = await apiClient.get<{ pausable?: string[] }>('/tasks/meta')
+  return { pausable: Array.isArray(data?.pausable) ? data.pausable : [] }
+}
+
+/** 暂停任务（仅白名单类型；执行器会在批次边界保存进度后停住） */
+export async function pauseTask(id: number): Promise<void> {
+  await apiClient.post(`/tasks/${id}/pause`)
+}
+
+/** 继续已暂停的任务（从暂停前的进度接着跑） */
+export async function resumeTask(id: number): Promise<void> {
+  await apiClient.post(`/tasks/${id}/resume`)
+}
+
+// ---------------------------------------------------------------------------
+// 应用内更新：后端读入库的 app_release.json（APK 放 storage/app_release/）
+// ---------------------------------------------------------------------------
+
+/** 最新版本信息（后端没有发布清单时为 null） */
+export interface AppRelease {
+  version: string
+  version_code: number
+  download_url: string
+  notes?: string | null
+  released_at?: string | null
+}
+
+/** 查询最新版本；后端未配置发布清单（404）时返回 null，不当作错误 */
+export async function fetchAppRelease(): Promise<AppRelease | null> {
+  try {
+    const { data } = await apiClient.get<AppRelease>('/app/release')
+    if (!data || typeof data.version_code !== 'number') return null
+    return data
+  } catch (error) {
+    const status = (error as { response?: { status?: number } })?.response?.status
+    if (status === 404) return null
+    throw error
+  }
+}
+
 export type { Tag, TagCategoryGroup }
 
 // ---------------------------------------------------------------------------

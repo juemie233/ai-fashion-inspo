@@ -26,9 +26,24 @@ interface Props {
   onPress?: () => void
   /** 取消中（禁按钮） */
   cancelling?: boolean
+  /** 该类型是否支持「运行中暂停」（后端白名单，`GET /tasks/meta` 的 pausable） */
+  pausable?: boolean
+  /** 暂停/继续请求中（禁按钮） */
+  toggling?: boolean
+  onPause?: (id: number) => void
+  onResume?: (id: number) => void
 }
 
-export default function TaskRow({ task, onCancel, onPress, cancelling = false }: Props) {
+export default function TaskRow({
+  task,
+  onCancel,
+  onPress,
+  cancelling = false,
+  pausable = false,
+  toggling = false,
+  onPause,
+  onResume,
+}: Props) {
   const theme = useTheme()
   const styles = useStyles(makeStyles)
   const status = statusMeta(TASK_STATUS_META, task.status)
@@ -77,6 +92,31 @@ export default function TaskRow({ task, onCancel, onPress, cancelling = false }:
         <AppText variant="caption" color="textTertiary" tabularNums>
           {task.total > 0 ? `${task.done}/${task.total}` : '—'} · {percent}%
         </AppText>
+        {/* 暂停/继续：只有后端白名单类型、且状态匹配时才出现 */}
+        {(task.status === 'running' && pausable && onPause) ||
+        (task.status === 'paused' && onResume) ? (
+          <Pressable
+            testID={`task-toggle-${task.id}`}
+            style={styles.cancelBtn}
+            onPress={() =>
+              task.status === 'paused' ? onResume?.(task.id) : onPause?.(task.id)
+            }
+            disabled={toggling}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={task.status === 'paused' ? '继续任务' : '暂停任务'}
+          >
+            <Icon
+              name={task.status === 'paused' ? 'play-circle-outline' : 'pause-circle-outline'}
+              size={theme.icon.sm}
+              color={theme.color.brandText}
+            />
+            <AppText variant="caption" color="brandText">
+              {toggling ? '处理中…' : task.status === 'paused' ? '继续' : '暂停'}
+            </AppText>
+          </Pressable>
+        ) : null}
+
         {cancellable ? (
           <Pressable
             style={styles.cancelBtn}

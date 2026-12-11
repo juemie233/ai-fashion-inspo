@@ -10,12 +10,17 @@ import type { TaskItem } from '../services/api'
 jest.mock('../services/api', () => ({
   fetchTasks: jest.fn(),
   cancelTask: jest.fn(),
+  // 任务页会拉暂停白名单（B 项）；这里给空列表 = 不显示暂停按钮，保持原用例断言
+  fetchTaskMeta: jest.fn(async () => ({ pausable: [] })),
+  pauseTask: jest.fn(),
+  resumeTask: jest.fn(),
 }))
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const api = require('../services/api') as {
   fetchTasks: jest.Mock
   cancelTask: jest.Mock
+  fetchTaskMeta: jest.Mock
 }
 
 function makeTask(over: Partial<TaskItem> = {}): TaskItem {
