@@ -1,6 +1,6 @@
 {
-  "version": "0.9.0",
-  "version_code": 34,
-  "notes": "初始发布清单：手机端「检查更新」按 version_code 比对；发版时改这里并把 APK 放进 storage/app_release/",
-  "released_at": "2026-11-12"
+  "version": "0.10.0",
+  "version_code": 35,
+  "notes": "第一批：评分（详情打星/批量打星/评分筛选排序）、任务暂停恢复、应用内更新检查、大字与无障碍补漏。",
+  "released_at": "2026-12-11"
 }
