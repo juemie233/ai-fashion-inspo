@@ -6,6 +6,7 @@ import { Platform } from 'react-native'
 import type { PaginatedResponse } from '@shared/types/api'
 import type { AnalysisStatus, MediaType, SourceType } from '@shared/types/inspiration'
 import type { Tag, TagCategoryGroup } from '@shared/types/tag'
+import { buildImportParams, normalizeCollects } from '../utils/f2Collect'
 
 // Android 模拟器使用 10.0.2.2，iOS 模拟器用 localhost，真机用局域网 IP（设置页可改）
 const DEFAULT_IP = Platform.select({
@@ -391,6 +392,67 @@ export async function fetchTasks(
   if (filter.type) params.type = filter.type
   const { data } = await apiClient.get<PaginatedResponse<TaskItem>>('/tasks', { params })
   return data
+}
+
+// ---------------------------------------------------------------------------
+// f2 采集（抖音收藏夹 / 博主下载）：采集页「抖音采集」入口
+// ---------------------------------------------------------------------------
+
+/** 收藏夹（抖音「我的收藏」下的夹） */
+export interface F2CollectFolder {
+  id: string
+  name: string
+  /** 夹内作品数（后端扫描时给的总数，可能小于实际可下载数） */
+  total: number
+}
+
+/** 收藏夹扫描结果 */
+export interface F2CollectsResult {
+  folders: F2CollectFolder[]
+  total_folders: number
+  total_works: number
+  /** Cookie 来源（f2 配置文件路径），用于「Cookie 失效」时引导排查 */
+  cookie_source?: string | null
+}
+
+/** 扫描抖音收藏夹（只读，不下载；通常 2~5 秒） */
+export async function fetchF2Collects(): Promise<F2CollectsResult> {
+  const { data } = await apiClient.get('/scraper/f2-collects')
+  return normalizeCollects(data)
+}
+
+/** f2 通道可用性（按钮置灰 / 引导登录） */
+export interface F2Status {
+  available?: boolean
+  每日自动获取?: unknown
+  [key: string]: unknown
+}
+
+/** 查询 f2 通道状态（不可用时给出原因） */
+export async function fetchF2Status(): Promise<F2Status> {
+  const { data } = await apiClient.get<F2Status>('/scraper/f2-status')
+  return data ?? {}
+}
+
+/**
+ * 提交「按收藏夹下载」任务（任务在 worker 里跑，返回后去任务详情看进度）。
+ *
+ * ⚠ 参数必须走 query，且 `collect_ids` 用**逗号串**：后端 `_split_multi` 会认逗号串 /
+ * 重复键 / `collect_ids[]` 三种写法，但 axios 默认把数组序列化成 `collect_ids[]=a&...`，
+ * 历史上正是这个「勾了却收到空」让后端退回平铺收藏、把整棵目录都收进库
+ * （任务 #386/#387）。这里显式拼串，避免再踩。
+ */
+export async function submitF2CollectionImport(collectIds: string[]): Promise<{
+  task_id?: number
+  import_task_id?: number
+  message?: string
+}> {
+  const { data } = await apiClient.post<{
+    task_id?: number
+    import_task_id?: number
+    message?: string
+  }>('/scraper/f2-import', undefined, { params: buildImportParams(collectIds) })
+  return data ?? {}
 }
 
 /** 单个任务（详情页：result 仍是摘要，大结果见 `/tasks/{id}/result`） */
