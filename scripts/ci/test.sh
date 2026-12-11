@@ -2,12 +2,12 @@
 # 一键跑质量门禁（与 .github/workflows/ci.yml 对齐：本地先绿，再推）。
 #
 # 默认是**按改动范围裁剪**：只改后端就只跑后端与文档生成物，不跑前端/移动端；
-# 只改 docs 就只跑第 15 项。识别逻辑收敛在 scripts/ci/gate_scope.py（有单元测试），
-# 无法识别的文件会保守回退全量，`--all` 永远可强制跑满 15 项。
+# 只改 docs 就只跑第 15、16 项。识别逻辑收敛在 scripts/ci/gate_scope.py（有单元测试），
+# 无法识别的文件会保守回退全量，`--all` 永远可强制跑满 16 项。
 #
 # 用法：
 #   bash scripts/ci/test.sh                 按改动范围执行（默认）
-#   bash scripts/ci/test.sh --all           强制全量 15 项（推送前/发版/大改）
+#   bash scripts/ci/test.sh --all           强制全量 16 项（推送前/发版/大改）
 #   bash scripts/ci/test.sh --dry-run       只打印「本次会跑哪几项」，不执行
 #   bash scripts/ci/test.sh --base=<ref>    指定对比基准（默认 origin/master → origin/main → 工作区）
 #   bash scripts/ci/test.sh --staged        只看暂存区（pre-commit 场景）
@@ -43,6 +43,7 @@
 #   13. 移动端类型检查（tsc）+ 单元测试（jest-expo + RNTL，含覆盖率门槛）
 #   14. 子项目最低测试（browser-extension 纯函数；face-service 存储层，无 venv 时跳过）
 #   15. 文档生成物与代码一致（docs/overview 的 API参考 / 数据模型 / 配置项参考）
+#   16. 文档漂移（手写文档引用的仓库路径 / HTTP 端点能否在代码里找到）
 #
 # 各步骤的触发条件（改哪类文件会跑哪些项）见 docs/overview/门禁增量执行方案.md。
 #
@@ -165,13 +166,13 @@ SKIPPED=0
 run_header() {
   RUNNING=$((RUNNING + 1))
   echo ""
-  echo "===== [${1}/15] ${2} ====="
+  echo "===== [${1}/16] ${2} ====="
 }
 skip_step() {
   SKIPPED=$((SKIPPED + 1))
   local name_var="GATE_NAME_$1" reason_var="GATE_SKIP_REASON_$1"
   echo ""
-  echo "----- [${1}/15] 跳过：${!name_var}"
+  echo "----- [${1}/16] 跳过：${!name_var}"
   echo "      原因：${!reason_var}"
 }
 step_enabled() {
@@ -180,11 +181,11 @@ step_enabled() {
 }
 
 echo ""
-echo "===== 改动范围：${GATE_CHANGED_COUNT:-0} 个文件，按需执行 ${GATE_RUN_COUNT:-15}/15 项门禁 ====="
+echo "===== 改动范围：${GATE_CHANGED_COUNT:-0} 个文件，按需执行 ${GATE_RUN_COUNT:-16}/16 项门禁 ====="
 if [[ "${GATE_FULL:-0}" == "1" ]]; then
   echo "（全量模式：--all / CI workflow_dispatch）"
 fi
-if [[ "${GATE_RUN_COUNT:-15}" == "0" ]]; then
+if [[ "${GATE_RUN_COUNT:-16}" == "0" ]]; then
   echo ""
   echo "本次改动无需执行自动门禁（仅涉及仓库说明 / Rust 试点 / 无自动校验目标等范围）。"
   echo "如需强制全量：bash scripts/ci/test.sh --all"
@@ -196,7 +197,7 @@ CACHE_FILE="$ROOT/.git/dsh-gate-cache.key"
 CACHE_KEY=""
 if [[ "${GATE_FULL:-0}" != "1" && "$NO_CACHE" != "1" ]]; then
   PLAN_SIG=""
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     v="GATE_STEP_$i"
     PLAN_SIG+="${!v:-1}"
   done
@@ -374,6 +375,19 @@ else
   skip_step 15
 fi
 
+if step_enabled 16; then
+  run_header 16 "文档漂移（手写文档引用的路径 / 端点）"
+  cd "$ROOT"
+  # 生成物只管「代码 → 文档」那三份；这一项管另外 60+ 篇手写文档：
+  # 文档里写的 `backend/app/x.py`、`POST /api/xxx` 必须能在代码里找到。
+  # 只报「可证明不一致」的（路径不存在 / 端点解析不出），不猜语义。
+  # 报红时：改文档指向真实路径/端点；确属外部服务/规划中/历史报告的，写入
+  # scripts/ci/docs_drift_allowlist.txt 并写清原因（豁免必须留痕）。
+  "$PY" scripts/ci/check_docs_drift.py
+else
+  skip_step 16
+fi
+
 if [[ "$RUN_E2E" == "1" ]]; then
   echo ""
   echo "===== 附加：端到端 E2E（需后端在跑）====="
@@ -388,7 +402,7 @@ fi
 
 echo ""
 if [[ "$RUN_E2E" == "1" ]]; then
-  echo "✅ 门禁通过：执行 ${RUNNING}/15 项，跳过 ${SKIPPED} 项 + E2E"
+  echo "✅ 门禁通过：执行 ${RUNNING}/16 项，跳过 ${SKIPPED} 项 + E2E"
 else
-  echo "✅ 门禁通过：执行 ${RUNNING}/15 项，跳过 ${SKIPPED} 项（按改动范围裁剪；全量请加 --all）"
+  echo "✅ 门禁通过：执行 ${RUNNING}/16 项，跳过 ${SKIPPED} 项（按改动范围裁剪；全量请加 --all）"
 fi

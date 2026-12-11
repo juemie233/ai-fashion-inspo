@@ -65,7 +65,7 @@
 | --- | --- | --- | --- |
 | 任务队列 + worker + 暂停/取消/重试 + 心跳租约 | `app/worker.py`、`app/services/task_runner.py`、`models/task.py` | 新增任务类型 `image_gen`，直接进 `TASK_HANDLERS` | 注册 1 行 + 新 runner |
 | **GPU 互斥组** | `worker.py:79` `GPU_EXCLUSIVE_TASK_TYPES`（6 种） | `image_gen` 加入该集合 → **与打标/审核/向量回填全局串行**，天然不会两边抢显存 | 加 1 个类型名 |
-| 卸载 Ollama 模型 | `routers/ai_models.py:319` `POST /api/ai/models/unload-model?model_name=` | 不作为默认策略（我们选排队等待），仅作为「用户手动加速」入口 | 无 |
+| 卸载 Ollama 模型 | `routers/ai_models.py:319` `POST /api/ai/unload-model?model_name=` | 不作为默认策略（我们选排队等待），仅作为「用户手动加速」入口 | 无 |
 | Ollama 驻留查询 | `GET {ollama_base_url}/api/ps`（`ai_models.py` 已在用） | 显存守门判断「谁占着显存」 | 抽出复用函数 |
 | 入库管线 | `services/inspiration_create.py:101-166`（存盘→sha256→去重→质量状态→向量回填登记） | 生成图确认入库时走**同一套**，只是入口从 `UploadFile` 换成「已有本地文件」 | 新增 `create_inspiration_from_file()`，原路径不动 |
 | 批次清单 + 预览确认 | `services/scraper/f2_results.py` + `f2_preview.py`（上一版刚落地） | 候选区/确认入库照抄「先预览再执行」的交互与文案 | 无（只抄模式） |

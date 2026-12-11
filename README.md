@@ -150,7 +150,7 @@ chrome_debug_port: int = 9222
 
 起因是「438 个博主的主页补全补不动」——查下来是结构性问题：**f2 只在「主页作品」模式写用户库**（当时全库仅 24 行），而「我的喜欢」自动登记的 435 个博主连 `sec_user_id` 都没有。顺带把人物管理缺的操作能力补齐。
 
-- **博主主页深度补全脚本**（`3fa084d`，`scripts/enrich_blogger_profiles_deep.py`）：拿真实作品 ID 跑一次 `f2 -M one` 反查作者（实测 **5 秒/人**，不是预估的 20~40 秒）。实测 **428 位 → 成功 379（88.5%）**，41.9 分钟；抖音缺 `sec_user_id` **436 → 52**、缺 IP 属地 **433 → 61**；f2 用户库 **24 → 426 行**（顺带把「按昵称唯一命中」这条离线兜底喂饱了）。独立进程跑，不占 worker 串行槽位。
+- **博主主页深度补全脚本**（`3fa084d`，`backend/scripts/enrich_blogger_profiles_deep.py`）：拿真实作品 ID 跑一次 `f2 -M one` 反查作者（实测 **5 秒/人**，不是预估的 20~40 秒）。实测 **428 位 → 成功 379（88.5%）**，41.9 分钟；抖音缺 `sec_user_id` **436 → 52**、缺 IP 属地 **433 → 61**；f2 用户库 **24 → 426 行**（顺带把「按昵称唯一命中」这条离线兜底喂饱了）。独立进程跑，不占 worker 串行槽位。
 - **批量补全头像**（`d6244e2` → `0d7b196` → `2aeb58c` → `ebec817`，四次纠偏）：**平台头像 → 素材裁真实人像 → 门槛按分布重定 → 随机抽 10 张**。
   - 先用 f2 用户库的平台头像（1080²、0.7 秒/位），但平台头像常不是本人（拼图/插画/滤镜自拍）→ 改为从**该博主自己的素材**裁脸：优先用已匹配到 TA 的人脸检测（bbox，本地裁剪零网络），否则扫素材送人脸子服务取主体脸裁 256²。
   - 第一版把「人脸面积 ≥ 画面 1.5%」当门槛，结果 452 位里 **314 位**被判「没检出明确的人脸」——诊断脚本显示他们**每张素材都恰好检出 1 张干净的脸**，只是全身街拍里只占 **0.25%~0.83%**。门槛改为 **0.2%**，并改为**扫 6 张挑脸最大的一张**（0.8% 早停）。
@@ -256,7 +256,7 @@ chrome_debug_port: int = 9222
 
 ### 门禁与测试体系（10-20）
 
-- `scripts/ci/test.sh` 现在是 **15 项**门禁：ruff、pytest+覆盖率+关键模块地板、迁移链空库自检、ORM/库漂移、**脚本规范（`scripts/ci/check_scripts.py`：只读连接 + argparse 入口）**、vue-tsc、vitest+覆盖率、eslint、死代码基线、改动文件格式、移动端 tsc+jest+覆盖率、子项目测试、**文档生成物一致性（`scripts/data/gen_docs_from_code.py --check`）**；`--e2e` 为可选附加档。
+- `scripts/ci/test.sh` 现在是 **16 项**门禁：ruff、pytest+覆盖率+关键模块地板、迁移链空库自检、ORM/库漂移、**脚本规范（`scripts/ci/check_scripts.py`：只读连接 + argparse 入口）**、vue-tsc、vitest+覆盖率、eslint、死代码基线、改动文件格式、移动端 tsc+jest+覆盖率、子项目测试、**文档生成物一致性（`scripts/data/gen_docs_from_code.py --check`）**、**文档漂移（`scripts/ci/check_docs_drift.py`）**；`--e2e` 为可选附加档。
 - **覆盖率棘轮** 67 → **69**（当前 70%）；**mypy 棘轮** 9 个模块（`check_types.py`）；**eslint 警告** 73 → 34（`--max-warnings 34`）；**死代码基线** 279 → **275** 条（`MAX_BASELINE` 上限，只降不升；跨平台路径归一化两次修正：`1b34a1c`、`8d74fd6`）。
 - 测试补齐：垃圾桶服务层 10 条（覆盖率 30%→91%）、素材创建 8 条（48%→63%）、标签 CRUD/打标/更新 11 条（顺带修「归一化后重名」500）。
 
@@ -327,7 +327,7 @@ chrome_debug_port: int = 9222
 
 ### 工程与索引（09-20 ~ 09-23）
 
-- `scripts/import_f2_downloads.py`（约 1.9k 行）拆成 8 个子模块 + 转发壳（`82c466f`）。
+- `backend/scripts/import_f2_downloads.py`（约 1.9k 行）拆成 8 个子模块 + 转发壳（`82c466f`）。
 - OpenViking 同步：改为增量上传并排除测试（`b0b95c5`）；修 dry-run 落盘、过期周文件与日志轮转（`6629729`）；新增每日增量同步包装 `scripts/sync/sync_openviking_task.bat` + 从 git log 生成决策台账（`5072fb9`）；同步前预热 embedding 模型，消除冷启动失败窗口（`5ac5d51`）。
 
 ## 快速启动
@@ -986,7 +986,7 @@ fashion-inspo/
 | 质量看板 | 数据洞察 → 提示词质量对比                   | 按版本对比成功率/平均标签数/纠错率/裸词率，数据化挑选提示词   |
 | 规则回归 | `backend/tests/test_tag_rule_regression.py` | 真实模型响应用例锁定规则，改规则即跑，防「改 A 坏 B」         |
 
-> 新增误标案例时，用 `python scripts/export_tag_rule_case.py --log-id <分析日志ID> --case-id <名称>` 从日志导出用例骨架，人工补 `expect.produce` / `expect.drop` 真值后放入 `backend/tests/fixtures/tag_rule_cases/` 即永久生效（不调 Ollama，毫秒级）。
+> 新增误标案例时，用 `python backend/scripts/export_tag_rule_case.py --log-id <分析日志ID> --case-id <名称>` 从日志导出用例骨架，人工补 `expect.produce` / `expect.drop` 真值后放入 `backend/tests/fixtures/tag_rule_cases/` 即永久生效（不调 Ollama，毫秒级）。
 
 ### 标签来源标识
 
@@ -1090,7 +1090,7 @@ alembic upgrade head
 | `GET`  | `/api/search/tag-cooccurrence?tag_name=` | 标签共现分析                                                |
 | `POST` | `/api/search/vector`                     | 语义搜索/以图搜图（multipart：`text` 或 `file` + `top_k`）  |
 | `GET`  | `/api/search/vector/status`              | 向量检索能力状态（LanceDB/文本/图像向量/存量数量）          |
-| `POST` | `/api/search/vector/backfill`            | 存量素材向量回填（`mode`=all/text/image，`limit`=条数上限） |
+| `POST` | `/api/admin/vector-backfill`            | 存量素材向量回填（`mode`=all/text/image，`limit`=条数上限） |
 
 > **向量检索设置：** 文本语义搜索用 Ollama `all-minilm`（零额外依赖）。以图搜图/视觉相似需额外安装 CLIP：
 >
@@ -1204,7 +1204,7 @@ alembic upgrade head
 > IP 属地认到这个人头上。
 > ⚠️ **产量受 f2 用户库限制**：它只装 f2 见过/下载过的账号（本机实测仅 22 个），所以昵称回填
 > 只能覆盖其中一小部分；其余博主需要你给出 `sec_user_id` 或主页链接（编辑里填，或用
-> `scripts/sync_blogger_ids.py` 按昵称清单回填），有了主页链接后点详情页的「下载所有作品」
+> `backend/scripts/sync_blogger_ids.py` 按昵称清单回填），有了主页链接后点详情页的「下载所有作品」
 > 也能让 f2 认识 TA。
 > **小红书**拉一次「我关注的用户」列表（一次请求拿到全部关注账号的 uid），按**昵称归一化**
 > （strip + 全角转半角 + 小写 + 去 emoji/符号）匹配出 uid 拼出主页链接，其余情况走本地 URL ↔ ID 互推，
@@ -1461,7 +1461,7 @@ alembic upgrade head
 | `GET`  | `/api/admin/stats`                        | 素材总览统计（含墓碑表计数）                                                                                                                                 |
 | `GET`  | `/api/admin/largest-files`                | 最大文件 Top 20                                                                                                                                              |
 | `GET`  | `/api/admin/integrity-check`              | 数据完整性检查（缺失/孤立文件）                                                                                                                              |
-| `GET`  | `/api/admin/duplicates`                   | 文件哈希重复检测                                                                                                                                             |
+| `GET`  | `/api/admin/find-duplicates`                   | 文件哈希重复检测                                                                                                                                             |
 | `GET`  | `/api/admin/check-duplicate?hash=`        | 上传前去重（MD5 检测）                                                                                                                                       |
 | `POST` | `/api/admin/cleanup-orphans`              | 清理孤立文件                                                                                                                                                 |
 | `POST` | `/api/admin/batch-delete`                 | 批量删除素材（按ID或条件，异步任务，返回 `task_id`）                                                                                                         |
@@ -1568,12 +1568,12 @@ bash scripts/ops/restore_data.sh E:/fashion-inspo-backups/<时间戳目录> --al
 
 核心链路回归防护：后端 `pytest`（集成测试 + 服务单测）+ 前端 `vitest`（纯函数 / composable / store / 视图交互）+ Playwright e2e 冒烟（真实浏览器跑页面，需前后端都起着）。
 
-**一键运行全部门禁**（15 项：后端 pytest+覆盖率+关键模块地板 / ruff / vulture / mypy 棘轮 / 迁移链空库自检 / ORM-库漂移 / 脚本规范 / vue-tsc / vitest+覆盖率 / eslint / 死代码基线 / 改动文件格式 / 移动端 tsc+jest+覆盖率 / 子项目测试 / 文档生成物一致性；数字以 `test.sh` 输出为准）：
+**一键运行全部门禁**（16 项：后端 pytest+覆盖率+关键模块地板 / ruff / vulture / mypy 棘轮 / 迁移链空库自检 / ORM-库漂移 / 脚本规范 / vue-tsc / vitest+覆盖率 / eslint / 死代码基线 / 改动文件格式 / 移动端 tsc+jest+覆盖率 / 子项目测试 / 文档生成物一致性；数字以 `test.sh` 输出为准）：
 
 ```bash
-bash scripts/ci/test.sh          # 常规（15 项）
+bash scripts/ci/test.sh          # 常规（16 项）
 bash scripts/ci/test.sh --cov    # 后端额外输出覆盖率报告
-bash scripts/ci/test.sh --e2e    # 跑完 15 项后再跑 Playwright（需后端在跑；可作 nightly）
+bash scripts/ci/test.sh --e2e    # 跑完 16 项后再跑 Playwright（需后端在跑；可作 nightly）
 ```
 
 ### 后端（pytest；当前 3,450+ 条，2026-11-14 全量运行；覆盖率棘轮 ≥82.9%）

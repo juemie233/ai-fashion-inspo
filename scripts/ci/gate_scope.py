@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""门禁改动范围识别：按本次改动的文件决定 15 项门禁里哪些需要跑。
+"""门禁改动范围识别：按本次改动的文件决定 16 项门禁里哪些需要跑。
 
 背景
 ----
-`scripts/ci/test.sh` 原先无条件跑全部 15 项：只改后端一个 service 也会跑
+`scripts/ci/test.sh` 原先无条件跑全部 16 项：只改后端一个 service 也会跑
 vue-tsc / vitest / jest，本地一次门禁 8~10 分钟，其中大半与改动无关。
 本脚本把「改动文件 → 作用域 → 需要执行的门禁步骤」的映射收敛到一处，
 供本地门禁与 GitHub Actions 共用，避免两边各写一套判断而漂移。
@@ -59,6 +59,7 @@ STEP_NAMES: dict[int, str] = {
     13: "移动端 tsc + jest",
     14: "子项目最低测试",
     15: "文档生成物一致性",
+    16: "文档漂移（手写文档引用的文件/端点）",
 }
 ALL_STEPS = frozenset(STEP_NAMES)
 
@@ -88,23 +89,23 @@ TAG_NAMES: dict[str, str] = {
 # 每个作用域会触发的门禁步骤。原则：宁可多跑一项，也不漏掉会被改动影响的门。
 TAG_STEPS: dict[str, frozenset[int]] = {
     "backend_tests": frozenset({1}),
-    "backend_app": frozenset({1, 2, 3, 4, 15}),
-    "backend_db": frozenset({1, 2, 3, 4, 5, 6, 15}),
-    "backend_req": frozenset({1, 2, 3, 4, 5, 6, 15}),
+    "backend_app": frozenset({1, 2, 3, 4, 15, 16}),
+    "backend_db": frozenset({1, 2, 3, 4, 5, 6, 15, 16}),
+    "backend_req": frozenset({1, 2, 3, 4, 5, 6, 15, 16}),
     "backend_test_config": frozenset({1}),
     "backend_tooling": frozenset({2, 3, 4}),
-    "backend_scripts": frozenset({2, 7}),
-    "backend_misc": frozenset(),
-    "rust": frozenset(),
-    "web": frozenset({8, 9, 10, 11, 12}),
-    "shared": frozenset({8, 9, 10, 13}),
-    "mobile": frozenset({13}),
-    "browser_ext": frozenset({14}),
-    "face_service": frozenset({14}),
-    "docs": frozenset({15}),
-    "scripts": frozenset({2, 7}),
-    "ci_config": frozenset({7}),
-    "root_docs": frozenset(),
+    "backend_scripts": frozenset({2, 7, 16}),
+    "backend_misc": frozenset({16}),
+    "rust": frozenset({16}),
+    "web": frozenset({8, 9, 10, 11, 12, 16}),
+    "shared": frozenset({8, 9, 10, 13, 16}),
+    "mobile": frozenset({13, 16}),
+    "browser_ext": frozenset({14, 16}),
+    "face_service": frozenset({14, 16}),
+    "docs": frozenset({15, 16}),
+    "scripts": frozenset({2, 7, 16}),
+    "ci_config": frozenset({7, 16}),
+    "root_docs": frozenset({16}),
     "tooling": frozenset(),
 }
 
@@ -194,7 +195,7 @@ class Plan:
     empty: bool = False
 
     def github_outputs(self) -> dict[str, bool]:
-        """映射成 CI 的 job 开关（与本地 15 步分开，避免脚本改动拉起整个后端依赖安装）。"""
+        """映射成 CI 的 job 开关（与本地 16 步分开，避免脚本改动拉起整个后端依赖安装）。"""
         tags = set(self.tags)
         if self.full or self.conservative:
             return {
@@ -224,7 +225,7 @@ class Plan:
             "face_service": "face_service" in tags,
             # 轻量脚本 job：后端 job 没被触发时才单独跑，避免为脚本改动装一整套后端依赖
             "scripts": has_scripts and not has_backend,
-            # 文档生成物一致性很便宜（纯 AST），后端 job 已包含第 15 步时不再单独跑
+            # 文档生成物一致性（纯 AST）与文档漂移检查（纯正则）都很便宜，后端 job 已包含时不再单独跑
             "docs": has_docs and not has_backend,
             "full": False,
             "empty": self.empty,
@@ -266,7 +267,7 @@ def build_plan(paths: list[str], *, force_all: bool = False) -> Plan:
         )
     if "rust" in tags:
         plan.warnings.append(
-            "backend/rust（Rust 试点）不在 15 项门禁内：如有改动请手动 cargo test / clippy"
+            "backend/rust（Rust 试点）不在 16 项门禁内：如有改动请手动 cargo test / clippy"
             "（见 backend/rust/media-worker/README.md）"
         )
     if "backend_misc" in tags:
@@ -499,7 +500,7 @@ def render_text(plan: Plan) -> str:
     if len(plan.changed_files) > 40:
         lines.append(f"  - ……其余 {len(plan.changed_files) - 40} 个")
     lines.append("")
-    lines.append(f"执行 {len(plan.steps)}/15 项门禁：")
+    lines.append(f"执行 {len(plan.steps)}/{len(STEP_NAMES)} 项门禁：")
     for step in sorted(plan.steps):
         lines.append(f"  [√] {step:>2} {STEP_NAMES[step]}")
     skipped = set(STEP_NAMES) - plan.steps
@@ -594,22 +595,22 @@ def self_test() -> int:
     def steps(paths: list[str], force_all: bool = False) -> set[int]:
         return build_plan(paths, force_all=force_all).steps
 
-    check("backend-app", steps(["backend/app/main.py"]), {1, 2, 3, 4, 15})
-    check("backend-model", steps(["backend/app/models/x.py"]), {1, 2, 3, 4, 5, 6, 15})
+    check("backend-app", steps(["backend/app/main.py"]), {1, 2, 3, 4, 15, 16})
+    check("backend-model", steps(["backend/app/models/x.py"]), {1, 2, 3, 4, 5, 6, 15, 16})
     check("backend-tests-only", steps(["backend/tests/test_x.py"]), {1})
-    check("backend-req", steps(["backend/requirements.txt"]), {1, 2, 3, 4, 5, 6, 15})
+    check("backend-req", steps(["backend/requirements.txt"]), {1, 2, 3, 4, 5, 6, 15, 16})
     check("tests-config", steps(["backend/pytest.ini"]), {1})
     check("backend-tooling", steps(["backend/pyproject.toml"]), {2, 3, 4})
-    check("backend-scripts", steps(["backend/scripts/x.py"]), {2, 7})
-    check("web-only", steps(["web/src/App.vue"]), {8, 9, 10, 11, 12})
-    check("mobile-only", steps(["mobile/app/x.tsx"]), {13})
-    check("shared", steps(["shared/types/api.ts"]), {8, 9, 10, 13})
-    check("subprojects", steps(["browser-extension/x.js"]), {14})
-    check("docs-only", steps(["docs/overview/API参考.md"]), {15})
-    check("scripts-only", steps(["scripts/ci/test.sh"]), {2, 7})
-    check("ci-config", steps([".github/workflows/ci.yml"]), {7})
-    check("root-docs", steps(["README.md"]), set())
-    check("rust-only", steps(["backend/rust/media-worker/src/main.rs"]), set())
+    check("backend-scripts", steps(["backend/scripts/x.py"]), {2, 7, 16})
+    check("web-only", steps(["web/src/App.vue"]), {8, 9, 10, 11, 12, 16})
+    check("mobile-only", steps(["mobile/app/x.tsx"]), {13, 16})
+    check("shared", steps(["shared/types/api.ts"]), {8, 9, 10, 13, 16})
+    check("subprojects", steps(["browser-extension/x.js"]), {14, 16})
+    check("docs-only", steps(["docs/overview/API参考.md"]), {15, 16})
+    check("scripts-only", steps(["scripts/ci/test.sh"]), {2, 7, 16})
+    check("ci-config", steps([".github/workflows/ci.yml"]), {7, 16})
+    check("root-docs", steps(["README.md"]), {16})
+    check("rust-only", steps(["backend/rust/media-worker/src/main.rs"]), {16})
     check("unknown-is-full", steps(["mystery.bin"]), set(STEP_NAMES))
     check("force-all", steps([], force_all=True), set(STEP_NAMES))
 
@@ -623,7 +624,7 @@ def self_test() -> int:
     check("decode-plain", _decode_git_path("web/src/App.vue"), "web/src/App.vue")
 
     plan = build_plan(["backend/app/main.py", "web/src/App.vue"])
-    check("mixed-backend-web", plan.steps, {1, 2, 3, 4, 8, 9, 10, 11, 12, 15})
+    check("mixed-backend-web", plan.steps, {1, 2, 3, 4, 8, 9, 10, 11, 12, 15, 16})
     check("mixed.github-backend", plan.github_outputs()["backend"], True)
     check("mixed.github-web", plan.github_outputs()["web"], True)
     check("mixed.github-mobile", plan.github_outputs()["mobile"], False)
@@ -679,13 +680,13 @@ def self_test() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="按本次改动范围决定 15 项质量门禁中哪些需要执行（只读，不跑门禁）"
+        description="按本次改动范围决定 16 项质量门禁中哪些需要执行（只读，不跑门禁）"
     )
     parser.add_argument("--base", default=None, help="对比基准 ref，默认 origin/master → origin/main → 仅工作区")
     parser.add_argument("--staged", action="store_true", help="只检查 staged 改动（pre-commit 场景）")
     parser.add_argument("--no-worktree", action="store_true", help="不把未暂存/未跟踪文件计入（CI 用）")
     parser.add_argument("--files", default=None, help="显式改动文件，逗号分隔（跳过 git diff）")
-    parser.add_argument("--all", action="store_true", help="强制全量 15 项")
+    parser.add_argument("--all", action="store_true", help="强制全量 16 项")
     parser.add_argument(
         "--format",
         choices=("text", "bash", "json", "github-output"),

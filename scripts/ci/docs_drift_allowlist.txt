@@ -1,0 +1,30 @@
+# 文档漂移检查豁免清单
+# 格式：<kind>\t<claim>\t<原因>；kind ∈ {path, endpoint, doc}
+# 规矩：只允许「外部服务 / 规划中未实现 / 历史报告原样保留 / 假设性表述」四类；
+#       文档写错的路径与端点必须改文档，不许往这里塞。
+
+# ── 假设性表述（不是事实断言） ──
+path	mobile/utils/theme.ts	移动端 UI 审查里的「若不同意新增目录，退化为 …」假设；实际是 mobile/constants/theme.ts
+
+# ── 规划中、尚未实现 ──
+path	scripts/ops/release-mobile.sh	移动端下一阶段规划：发版脚本「第二批前补」，当前未建
+endpoint	GET /api/tasks/meta	移动端规划中待实现的端点（当前用 /api/tasks/types）
+endpoint	POST /api/generate/runs/batch	豆包接入方案 P1「可增加」的设想端点，一期明确不做
+endpoint	POST /api/inspirations/similar	同类项目调研里的设想端点，本项目未实现（相似推荐走 bloggers/{id}/similar 与向量检索）
+
+# ── 历史报告原样保留（docs 已归档口径，不改写历史） ──
+path	scripts/ops/cleanup_logs.sh	日志整改报告里的落地项，脚本未随仓库保留
+endpoint	GET /api/task-runs	日志整改报告引用的旧端点，任务运行台账现走 /api/tasks/{id}/runs
+path	docs/wayfinder/backup-disaster-recovery/MAP.md	备份文档明确标注「未随仓库发布」的本地私有规划
+
+# ── 第三方项目 / 外部服务的接口（不属于本仓库） ──
+path	scripts/build.sh	换姿势调研引用的示例项目（Cloudflare Pages 部署）脚本
+path	scripts/verify.py	同上，示例项目的校验脚本
+path	scripts/download.py	同上，示例项目的下载脚本
+endpoint	GET /api/ps	Ollama 原生接口（{ollama_base_url}/api/ps），不是本项目端点
+endpoint	POST /api/copy	Ollama 原生接口（模型复制），本项目走 /api/ai/models/copy
+endpoint	POST /api/chat	Ollama 原生接口，本项目不暴露聊天端点
+endpoint	POST /api/v3/images/generations	火山引擎豆包云端接口（外部服务）
+endpoint	POST /api/i2i	换姿势调研中的概念/第三方接口，未在本项目落地
+endpoint	POST /api/i2i/upload	同上
+endpoint	GET /api/i2i/{}	同上

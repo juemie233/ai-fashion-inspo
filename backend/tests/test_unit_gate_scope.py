@@ -78,14 +78,14 @@ def test_compute_cache_key_is_stable_and_sensitive_to_each_input():
 def test_plan_backend_app_runs_core_steps_only():
     plan = gate_scope.build_plan(["backend/app/main.py"])
 
-    assert plan.steps == {1, 2, 3, 4, 15}
+    assert plan.steps == {1, 2, 3, 4, 15, 16}
     assert plan.conservative is False
 
 
 def test_plan_backend_models_also_runs_db_steps():
     plan = gate_scope.build_plan(["backend/app/models/inspiration.py"])
 
-    assert plan.steps == {1, 2, 3, 4, 5, 6, 15}
+    assert plan.steps == {1, 2, 3, 4, 5, 6, 15, 16}
 
 
 def test_plan_backend_tests_only_runs_pytest():
@@ -95,21 +95,21 @@ def test_plan_backend_tests_only_runs_pytest():
 def test_plan_web_only_never_runs_backend_or_mobile():
     plan = gate_scope.build_plan(["web/src/App.vue"])
 
-    assert plan.steps == {8, 9, 10, 11, 12}
+    assert plan.steps == {8, 9, 10, 11, 12, 16}
     assert 1 not in plan.steps and 13 not in plan.steps
 
 
 def test_plan_shared_types_fan_out_to_web_and_mobile():
-    assert gate_scope.build_plan(["shared/types/api.ts"]).steps == {8, 9, 10, 13}
+    assert gate_scope.build_plan(["shared/types/api.ts"]).steps == {8, 9, 10, 13, 16}
 
 
 def test_plan_docs_only_runs_docs_step():
-    assert gate_scope.build_plan(["docs/overview/API参考.md"]).steps == {15}
+    assert gate_scope.build_plan(["docs/overview/API参考.md"]).steps == {15, 16}
 
 
 def test_plan_scripts_only_runs_ruff_and_script_check():
-    assert gate_scope.build_plan(["scripts/ci/test.sh"]).steps == {2, 7}
-    assert gate_scope.build_plan(["backend/scripts/x.py"]).steps == {2, 7}
+    assert gate_scope.build_plan(["scripts/ci/test.sh"]).steps == {2, 7, 16}
+    assert gate_scope.build_plan(["backend/scripts/x.py"]).steps == {2, 7, 16}
 
 
 def test_plan_unknown_file_falls_back_to_full_and_warns():
@@ -190,7 +190,7 @@ def test_render_bash_is_eval_safe_and_contains_all_steps():
 
     assert int(namespace["GATE_STEP_9"]) == 1  # bash 里是字符串，Python exec 会当数字
     assert int(namespace["GATE_STEP_1"]) == 0
-    assert int(namespace["GATE_RUN_COUNT"]) == 5
+    assert int(namespace["GATE_RUN_COUNT"]) == 6
     for step in gate_scope.STEP_NAMES:
         assert f"GATE_STEP_{step}=" in rendered
         assert f"GATE_NAME_{step}=" in rendered
@@ -199,8 +199,8 @@ def test_render_bash_is_eval_safe_and_contains_all_steps():
 def test_render_text_lists_run_and_skip_reasons():
     text = gate_scope.render_text(gate_scope.build_plan(["backend/tests/test_x.py"]))
 
-    assert "执行 1/15 项门禁" in text
-    assert "跳过 14 项" in text
+    assert "执行 1/16 项门禁" in text
+    assert "跳过 15 项" in text
     assert "后端 pytest" in text
 
 
