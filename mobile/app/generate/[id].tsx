@@ -92,6 +92,16 @@ export default function GenerateRunScreen() {
     void load()
   }, [load])
 
+  /** 未完成的批次每 3 秒刷新一次：出图通常 6~20 秒，停在「0/1 张」会让人以为没提交成功 */
+  const active = Boolean(run && (run.status === 'queued' || run.status === 'running'))
+  useEffect(() => {
+    if (!active) return
+    const timer = setInterval(() => {
+      void load()
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [active, load])
+
   useEffect(() => {
     // 档位名从后端取（单一来源）；失败不打断详情，回退内置表
     let alive = true

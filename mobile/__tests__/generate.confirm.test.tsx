@@ -220,4 +220,34 @@ describe('丢弃整批', () => {
     )
     expect(mockRouter.back).not.toHaveBeenCalled()
   })
+
+  it('批次未完成时提示「正在生成中」，不再说「没有候选图」（真机踩坑）', async () => {
+    api.fetchGenerateRun.mockResolvedValue({
+      run: { ...detail().run, status: 'running', done: 0, total: 1 },
+      candidates: [],
+    })
+
+    render(<GenerateRunScreen />)
+
+    await waitFor(() => expect(screen.getByText('正在生成中')).toBeTruthy())
+    expect(screen.queryByText('这个批次没有候选图')).toBeNull()
+  })
+
+  it('批次失败时展示后端原因，而不是只说没有候选图', async () => {
+    api.fetchGenerateRun.mockResolvedValue({
+      run: {
+        ...detail().run,
+        status: 'failed',
+        done: 0,
+        total: 1,
+        error: 'ComfyUI 未启动：请先启动 ComfyUI（运行 run_nvidia_gpu.bat）后重试',
+      },
+      candidates: [],
+    })
+
+    render(<GenerateRunScreen />)
+
+    await waitFor(() => expect(screen.getByText('这个批次生成失败了')).toBeTruthy())
+    expect(screen.getByText(/ComfyUI 未启动/)).toBeTruthy()
+  })
 })
