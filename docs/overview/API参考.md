@@ -138,7 +138,7 @@
 | --- | --- | --- | --- |
 | `GET` | `/api/ai/manual-upload-auto-approve` | `get_manual_upload_auto_approve` | 获取手动上传素材是否默认免审核的配置。 |
 | `PUT` | `/api/ai/manual-upload-auto-approve` | `set_manual_upload_auto_approve` | 设置手动上传素材是否默认免审核。 |
-| `POST` | `/api/ai/quality-check` | `batch_quality_check` | 批量审核图片素材。 |
+| `POST` | `/api/ai/quality-check` | `batch_quality_check` | 批量审核素材（默认只审核图片，视频由配置 quality_review_include_video 控制）。 |
 | `POST` | `/api/ai/quality-recheck` | `recheck_quality` | 重新审核所有已通过（approved）的图片素材。 |
 | `GET` | `/api/ai/quality-stats-by-source` | `quality_stats_by_source` | 按素材来源统计审核通过率，用于发现「哪个采集源/平台质量差」。 |
 | `POST` | `/api/ai/quality-corrections` | `create_quality_correction` | 提交一次「AI 判错了」的反馈（审查 P0 误判反馈闭环）。 |

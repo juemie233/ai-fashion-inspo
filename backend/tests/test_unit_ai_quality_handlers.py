@@ -111,7 +111,9 @@ class TestQualityCheckAndRecheck:
     async def test_quality_check_submits_task_and_skips_deleted(self, client, monkeypatch):
         pending = await _insp(quality_status="pending")
         await _insp(quality_status="pending", deleted_at=utcnow())  # 垃圾桶不参与
-        video = await _insp(media_type="video", file_path="videos/a.mp4")
+        await _insp(media_type="video", file_path="videos/a.mp4")
+        # 默认只审图片：视频即使 pending 也不进任务
+        monkeypatch.setattr(q.settings, "quality_review_include_video", False)
 
         async def _running():
             return True
@@ -131,9 +133,34 @@ class TestQualityCheckAndRecheck:
             out = await q.batch_quality_check(limit=10, random=True, db=db)
 
         assert out["task_id"] == 9
-        assert out["count"] == 2
-        assert created["ids"] == {pending, video}  # 视频也参与（取首帧）
+        assert out["count"] == 1
+        assert created["ids"] == {pending}
         assert created["random"] is True
+
+    async def test_quality_check_includes_video_when_enabled(self, client, monkeypatch):
+        """显式打开 quality_review_include_video 时视频（首帧）才参与审核。"""
+        image = await _insp(quality_status="pending")
+        video = await _insp(media_type="video", file_path="videos/a.mp4")
+        monkeypatch.setattr(q.settings, "quality_review_include_video", True)
+
+        async def _running():
+            return True
+
+        created: dict = {}
+
+        async def _create(_db, ids, random=False):
+            created.update(ids=set(ids))
+            return type("T", (), {"id": 10})()
+
+        import app.services.task_runner as runner
+
+        monkeypatch.setattr(q, "is_ollama_running", _running)
+        monkeypatch.setattr(runner, "create_quality_check_task", _create)
+        async with async_session() as db:
+            out = await q.batch_quality_check(limit=10, random=True, db=db)
+
+        assert out["count"] == 2
+        assert created["ids"] == {image, video}
 
     async def test_quality_check_no_candidates(self, client, monkeypatch):
         async def _running():

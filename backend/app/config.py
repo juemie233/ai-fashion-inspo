@@ -173,6 +173,9 @@ class Settings(BaseSettings):
     # 打开后新判 rejected 的素材会带 deleted_at/trash_reason/trash_source 三字段一起入垃圾桶
     # （与软删除不变量一致，可在垃圾桶恢复），并从质量审核列表里消失。
     quality_auto_trash_rejected: bool = False
+    # 质量审核是否分析视频素材。默认 False：只审核图片（视频不参与、保持 pending）。
+    # 视频审核取首帧缩略图，AI 视觉模型只能看图片；需要恢复视频审核时设 True。
+    quality_review_include_video: bool = False
 
     # 标签命名质量
     # 标签名超过该字数判定为「低质命名（过长）」：标签健康度扫描与 AI 打标提取共用同一阈值，

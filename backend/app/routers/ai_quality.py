@@ -47,9 +47,10 @@ async def batch_quality_check(
     random: bool = Query(False, description="是否随机抽取素材（含已审查）"),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str | int]:
-    """批量审核图片素材。
+    """批量审核素材（默认只审核图片，视频由配置 quality_review_include_video 控制）。
 
-    处理图片与视频素材（视频取首帧缩略图送审）；审核结果直接写回 quality_status。
+    默认只处理图片；打开 quality_review_include_video 后视频取首帧缩略图送审。
+    审核结果直接写回 quality_status。
     已改造为数据库驱动任务队列：创建任务记录后立即返回 task_id，
     由独立 worker 进程异步执行，前端轮询 GET /api/tasks/{task_id} 获取进度。
 
@@ -65,10 +66,13 @@ async def batch_quality_check(
     if not await is_ollama_running():
         await start_ollama()
 
-    # 随机复审抽取所有图片素材（含已审查），普通审核仅取 pending；均排除垃圾桶素材
+    from app.services.task_runners.quality_check import quality_review_media_types
+
+    # 默认只抽图片；视频是否参与由配置决定
+    media_types = quality_review_media_types()
+    # 随机复审抽取所有可审核素材（含已审查），普通审核仅取 pending；均排除垃圾桶素材
     stmt = select(Inspiration.id).where(
-        # 视频也参与审核（老 #1）：执行器会用首帧缩略图送审
-        Inspiration.media_type.in_(("image", "video")),
+        Inspiration.media_type.in_(media_types),
         Inspiration.deleted_at.is_(None),
     )
     if random:

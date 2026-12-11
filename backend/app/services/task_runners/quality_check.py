@@ -35,6 +35,15 @@ logger = logging.getLogger(__name__)
 QUALITY_FAIL_WARN_RATIO = 0.2
 
 
+def quality_review_media_types() -> tuple[str, ...]:
+    """当前质量审核允许的素材类型。
+
+    默认只审图片；``quality_review_include_video=True`` 时才把视频（首帧）纳入。
+    任务创建和执行共用这一口径，避免 API 提交了视频、执行器又跳过造成“总数虚高”。
+    """
+    return ("image", "video") if settings.quality_review_include_video else ("image",)
+
+
 async def create_quality_check_task(
     db: AsyncSession, inspiration_ids: list[str], skipped: int = 0, random: bool = False
 ) -> TaskQueue:
@@ -178,8 +187,9 @@ async def execute_quality_check(db: AsyncSession, task: TaskQueue) -> None:
         ).scalars().all()
     )
 
-    # 加载待审核的图片素材（执行期间可能已被人工翻案）：
+    # 加载待审核素材（执行期间可能已被人工翻案）：
     # 随机复审不限制状态，覆盖重审已审查素材；普通审核仅保留仍 pending 的
+    media_types = quality_review_media_types()
     stmt = select(
         Inspiration.id,
         Inspiration.file_path,
@@ -188,9 +198,8 @@ async def execute_quality_check(db: AsyncSession, task: TaskQueue) -> None:
     ).where(
         Inspiration.id.in_(inspiration_ids),
         Inspiration.deleted_at.is_(None),
-        # 视频也参与审核（老 #1）：视觉模型只吃图片，视频用上传时 ffmpeg 抽的首帧缩略图。
-        # 没有缩略图的视频退回原文件，会因读图失败保持 pending 并在原因里写明（不静默漏审）。
-        Inspiration.media_type.in_(("image", "video")),
+        # 默认只审图片；打开 quality_review_include_video 后才把视频首帧纳入。
+        Inspiration.media_type.in_(media_types),
     )
     if not is_random:
         stmt = stmt.where(Inspiration.quality_status == "pending")
@@ -211,9 +220,9 @@ async def execute_quality_check(db: AsyncSession, task: TaskQueue) -> None:
         await db.execute(
             select(Inspiration.id).where(
                 Inspiration.id.in_(inspiration_ids),
-                # 与上面口径一致：图片 + 视频都算「可审核」
+                # 与上面口径一致：默认只有图片算「可审核」
                 # （这里刻意**不**过滤垃圾桶，好让 trashed 单独计数，不从 not_image 里混淆）
-                Inspiration.media_type.in_(("image", "video")),
+                Inspiration.media_type.in_(media_types),
             )
         )
     ).scalars().all()
