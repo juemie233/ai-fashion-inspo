@@ -427,13 +427,16 @@ export async function cancelTask(id: number): Promise<void> {
 }
 
 /**
- * 任务中心元信息：后端 `GET /tasks/meta`。
+ * 任务中心契约：后端 `GET /tasks/types`（types / cancelable / pausable / gpu_exclusive）。
  *
- * `pausable` 是**后端白名单**（哪些类型支持「运行中暂停」），前端不要硬编码——
+ * 只取 `pausable`——它是**后端白名单**（哪些类型支持「运行中暂停」），前端不要硬编码，
  * 新增/下线可暂停类型时后端改一处即可。
+ *
+ * 注意别写成 `/tasks/meta`：`/tasks/{task_id}` 会先匹配，"meta" 被当整数解析直接 422
+ * （2026-12-11 真机联调时踩到）。
  */
 export async function fetchTaskMeta(): Promise<{ pausable: string[] }> {
-  const { data } = await apiClient.get<{ pausable?: string[] }>('/tasks/meta')
+  const { data } = await apiClient.get<{ pausable?: string[] }>('/tasks/types')
   return { pausable: Array.isArray(data?.pausable) ? data.pausable : [] }
 }
 

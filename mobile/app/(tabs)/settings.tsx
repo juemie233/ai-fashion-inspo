@@ -96,8 +96,10 @@ export default function SettingsScreen() {
   })
   /** 缓存清理中（禁重复点击） */
   const [clearing, setClearing] = useState(false)
-  /** 手动检查更新的结果（行内展示，不弹窗打断） */
+  /** 手动检查更新的结果（就近显示在该行副标题，不复用顶部连接测试结果） */
   const [updateState, setUpdateState] = useState<'idle' | 'checking' | 'latest' | 'newer'>('idle')
+  /** 检查更新的失败/说明文案（就近展示） */
+  const [updateHint, setUpdateHint] = useState('')
 
   /** 刷新缓存概况（进入页面、清理后都调） */
   const refreshCacheInfo = async () => {
@@ -175,24 +177,25 @@ export default function SettingsScreen() {
     }
   }
 
-  /** 手动检查更新：与启动时同一份判断，但结果行内展示 */
+  /** 手动检查更新：与启动时同一份判断，结果就近显示在「检查更新」行 */
   const handleCheckUpdate = async () => {
     setUpdateState('checking')
+    setUpdateHint('')
     try {
       const release = await fetchAppRelease()
       if (!release) {
         setUpdateState('idle')
-        setResult({ ok: false, message: '后端没有配置发布清单（app_release.json）' })
+        setUpdateHint('后端未配置发布清单')
         return
       }
       if (!isNewerVersion(release.version_code, currentVersionCode())) {
         setUpdateState('latest')
-        setResult({ ok: true, message: `已是最新版本 v${appConfig.expo.version}` })
+        setUpdateHint(`已是最新版本 v${appConfig.expo.version}`)
         return
       }
       setUpdateState('newer')
+      setUpdateHint(`发现新版本 v${release.version}`)
       const url = resolveDownloadUrl(getApiBaseUrl(), release.download_url)
-      setResult({ ok: true, message: `发现新版本 v${release.version}` })
       Alert.alert(
         buildUpdatePrompt(release.version, release.notes).title,
         `${buildUpdatePrompt(release.version, release.notes).message}
@@ -212,7 +215,7 @@ export default function SettingsScreen() {
       )
     } catch {
       setUpdateState('idle')
-      setResult({ ok: false, message: '检查更新失败，请稍后重试' })
+      setUpdateHint('检查更新失败，请稍后重试')
     }
   }
 
@@ -400,11 +403,7 @@ export default function SettingsScreen() {
               subtitle={
                 updateState === 'checking'
                   ? '检查中…'
-                  : updateState === 'latest'
-                    ? '已是最新版本'
-                    : updateState === 'newer'
-                      ? '发现新版本，点这里查看'
-                      : '手动检查是否有新版本'
+                  : updateHint || '手动检查是否有新版本'
               }
               showChevron
               onPress={() => void handleCheckUpdate()}
