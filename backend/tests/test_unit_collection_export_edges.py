@@ -630,14 +630,21 @@ def test_get_export_file_missing_stored_file(storage):
     assert exc.value.status_code == 404
 
 
-def test_register_pdf_font_candidate_load_error_falls_back(monkeypatch):
-    """系统 TTF 存在但注册失败：继续尝试下一个，最终回退 Helvetica。"""
+def test_register_pdf_font_candidate_load_error_falls_back(monkeypatch, tmp_path):
+    """候选 TTF 存在但加载失败：不能中断，最终回退 Helvetica。
+
+    跨平台：不依赖本机字体路径（CI 是 Linux，Windows 的 C:/Windows/Fonts 不存在，
+    真实 TTFont 会去 open 该路径导致测试红）。用临时文件 + mock TTFont 构造失败，
+    稳定走到「候选加载失败 → 内置 CID → Helvetica」的回退分支。
+    """
     monkeypatch.setattr(svc, "_PDF_FONT_NAME", None)
-    monkeypatch.setattr(svc, "_PDF_FONT_CANDIDATES", ("C:/Windows/Fonts/simhei.ttf",))
-    monkeypatch.setattr(svc.Path, "is_file", lambda _self: True)
+    fake_font = tmp_path / "broken_font.ttf"
+    fake_font.write_bytes(b"not-a-real-font")
+    monkeypatch.setattr(svc, "_PDF_FONT_CANDIDATES", (str(fake_font),))
 
     def _boom(*_args):
         raise OSError("字体文件损坏")
 
+    monkeypatch.setattr(svc, "TTFont", _boom)
     monkeypatch.setattr(svc.pdfmetrics, "registerFont", _boom)
     assert svc._register_pdf_font() == "Helvetica"
