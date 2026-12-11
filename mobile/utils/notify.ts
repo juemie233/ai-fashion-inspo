@@ -12,6 +12,32 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Notifications from 'expo-notifications'
 
+/**
+ * 前台通知处理器（**必须**显式设置）。
+ *
+ * expo-notifications 默认行为：App 处于前台时不展示通知（交给 App 自己弹 UI）。
+ * 我们的场景恰恰是「用户还在 App 里看着进度条」，所以要让通知照常横幅提示；
+ * 不设置的话，真机上表现为「调用成功但通知栏什么都没有」。
+ *
+ * 幂等：重复调用只是覆盖同一个 handler。
+ */
+export function initNotificationHandler(): void {
+  try {
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        // SDK 52 新旧字段并存：shouldShowAlert 为旧，banner/list 为新
+        shouldShowAlert: true,
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+      }),
+    })
+  } catch {
+    // 设置失败就退回「仅后台显示」，不影响主流程
+  }
+}
+
 /** 开关存储键（默认开：不写这个键 = 开） */
 const ENABLED_KEY = 'app:notifications-enabled'
 /** Android 通知渠道（id 固定，重装后沿用） */

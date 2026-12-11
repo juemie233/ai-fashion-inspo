@@ -18,6 +18,7 @@ import { ThemeProvider, useTheme } from '../hooks/useTheme'
 import ErrorBoundary from '../components/ErrorBoundary'
 import ShareIntentBridge from '../components/ShareIntentBridge'
 import UpdateChecker from '../components/UpdateChecker'
+import { initNotificationHandler } from '../utils/notify'
 
 /** 导航栈：Stack 页面保留原生 header（系统返回手势与返回键不能丢） */
 function RootNavigator() {
@@ -62,6 +63,8 @@ function RootNavigator() {
 
 export default function RootLayout() {
   useEffect(() => {
+    // 前台通知处理器：不设置的话 App 在前台时通知栏看不到任何东西（真机踩坑）
+    initNotificationHandler()
     // 启动初始化：只恢复持久化的自定义后端地址（列表由素材库挂载时拉取）
     void useInspirationStore.getState().init()
   }, [])
