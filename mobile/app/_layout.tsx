@@ -17,6 +17,7 @@ import { useInspirationStore } from '../hooks/useInspirations'
 import { ThemeProvider, useTheme } from '../hooks/useTheme'
 import ErrorBoundary from '../components/ErrorBoundary'
 import ShareIntentBridge from '../components/ShareIntentBridge'
+import UpdateChecker from '../components/UpdateChecker'
 
 /** 导航栈：Stack 页面保留原生 header（系统返回手势与返回键不能丢） */
 function RootNavigator() {
@@ -71,6 +72,7 @@ export default function RootLayout() {
         <ThemeProvider>
           {/* 分享 Intent：小红书/抖音/相册分享进来直接入库 */}
           <ShareIntentBridge />
+      <UpdateChecker />
           <RootNavigator />
         </ThemeProvider>
         </SafeAreaProvider>

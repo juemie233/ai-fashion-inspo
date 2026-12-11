@@ -124,3 +124,6 @@ docs/**/*.gif
 # Coverage reports
 web/coverage/
 mobile/coverage/
+
+# 手机 APK 安装包（发版产物，不入库）
+backend/storage/app_release/

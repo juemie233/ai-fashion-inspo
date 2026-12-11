@@ -18,7 +18,9 @@
 
 import { useEffect, useState } from 'react'
 import {
+  Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -51,6 +53,9 @@ import {
   loadPopularTags,
 } from '../../utils/offlineCache'
 import { copyText, readClipboard } from '../../utils/clipboard'
+import { fetchAppRelease } from '../../services/api'
+import { buildUpdatePrompt, isNewerVersion, resolveDownloadUrl } from '../../utils/appUpdate'
+import { currentVersionCode } from '../../components/UpdateChecker'
 import appConfig from '../../app.json'
 import type { Theme } from '../../constants/theme'
 
@@ -91,6 +96,8 @@ export default function SettingsScreen() {
   })
   /** 缓存清理中（禁重复点击） */
   const [clearing, setClearing] = useState(false)
+  /** 手动检查更新的结果（行内展示，不弹窗打断） */
+  const [updateState, setUpdateState] = useState<'idle' | 'checking' | 'latest' | 'newer'>('idle')
 
   /** 刷新缓存概况（进入页面、清理后都调） */
   const refreshCacheInfo = async () => {
@@ -165,6 +172,47 @@ export default function SettingsScreen() {
       setResult({ ok: false, message: '保存失败，请稍后重试' })
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** 手动检查更新：与启动时同一份判断，但结果行内展示 */
+  const handleCheckUpdate = async () => {
+    setUpdateState('checking')
+    try {
+      const release = await fetchAppRelease()
+      if (!release) {
+        setUpdateState('idle')
+        setResult({ ok: false, message: '后端没有配置发布清单（app_release.json）' })
+        return
+      }
+      if (!isNewerVersion(release.version_code, currentVersionCode())) {
+        setUpdateState('latest')
+        setResult({ ok: true, message: `已是最新版本 v${appConfig.expo.version}` })
+        return
+      }
+      setUpdateState('newer')
+      const url = resolveDownloadUrl(getApiBaseUrl(), release.download_url)
+      setResult({ ok: true, message: `发现新版本 v${release.version}` })
+      Alert.alert(
+        buildUpdatePrompt(release.version, release.notes).title,
+        `${buildUpdatePrompt(release.version, release.notes).message}
+
+下载地址：${url}`,
+        [
+          { text: '稍后', style: 'cancel' },
+          {
+            text: '去下载',
+            onPress: () => {
+              void Linking.openURL(url).catch(() =>
+                Alert.alert('无法打开下载地址', '请检查后端地址配置后重试'),
+              )
+            },
+          },
+        ],
+      )
+    } catch {
+      setUpdateState('idle')
+      setResult({ ok: false, message: '检查更新失败，请稍后重试' })
     }
   }
 
@@ -345,6 +393,21 @@ export default function SettingsScreen() {
               title="API Key"
               subtitle={keySaved ? '已设置' : '未设置（后端未开鉴权时正常）'}
               showChevron={false}
+            />
+            <ListRow
+              icon="cloud-download-outline"
+              title="检查更新"
+              subtitle={
+                updateState === 'checking'
+                  ? '检查中…'
+                  : updateState === 'latest'
+                    ? '已是最新版本'
+                    : updateState === 'newer'
+                      ? '发现新版本，点这里查看'
+                      : '手动检查是否有新版本'
+              }
+              showChevron
+              onPress={() => void handleCheckUpdate()}
             />
             <ListRow
               icon="download-outline"

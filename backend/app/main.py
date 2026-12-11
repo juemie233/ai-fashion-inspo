@@ -28,6 +28,7 @@ from app.config import settings
 from app.database import init_db, run_migrations
 from app.db_migrations import compute_schema_version, ensure_schema
 from app.routers import (
+    app_release,
     generate,
     inspirations,
     tags,
@@ -560,6 +561,7 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
 
 # 注册路由
 app.include_router(inspirations.router)
+app.include_router(app_release.router)
 app.include_router(tags.router)
 app.include_router(files.router)
 app.include_router(search.router)
