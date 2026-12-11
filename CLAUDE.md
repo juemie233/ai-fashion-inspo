@@ -14,6 +14,7 @@
    - **临时文件**（排查脚本、一次性诊断、提交信息草稿等）可以直接创建，但必须满足两条：**用完即删**（`git status` 自查，不得残留）且**不得入库**（不 `git add`、不提交）；优先落在系统临时目录或已 gitignore 的位置，不得把临时产物留在仓库根、`scripts/`、`storage/` 里冒充交付物。
    - **判据**：提交前问自己「这个新文件的位置在本文档里登记过吗」——没有登记且未经同意，就换到已登记位置，或先来问。
 9. **思考主体输出中文**：分析、推理、计划、方案对比、执行说明、复盘等过程性输出，主体一律使用中文；代码标识符、命令、报错原文、第三方专有名词可保留英文，但不要用英文推理主体替代中文结论。
+10. **CI/CD 失败必须记录并防复发**：任何 GitHub Actions（含 CI 各 job）或等价质量门禁失败，定位并修复后，必须按 [CI 失败记录与防范](docs/ops/CI失败记录与防范.md) 的模板把「运行链接 / 失败 job+step / 关键报错 / 根因 / 修复提交 / 验证 / 防复发措施」追加到该文档，并在修复提交信息里引用该条目；同一类失败第二次出现而文档无新增记录视为违规。flaky、依赖/网络抖动等非代码原因也要记一条并注明。**记录不替代修复**：先修复、后记录、同批提交。
 
 ## 代码探索策略（jcodemunch MCP）
 
@@ -322,7 +323,8 @@ fashion-inspo/
 - 前端 lint：`cd web && npm run lint`（ESLint flat config + Prettier 协同；要求 0 error，`no-explicit-any` 等告警渐进清理）
 - 后端格式：Python 侧 `ruff format` 同样**只对本次新增/改动的文件**跑，且**不要把它和功能改动混进同一个提交**（`ruff format` 会把文件里的历史代码一起重排，实测一次就让 `routers/tags.py`、`tag_query.py` 的 diff 里混进几十行无关改动，脏化 `git blame/bisect`）。要格式化就单独提一个 `style:` 提交
 - 前端格式：`npm run format:check` 只检查**本次改动**的前端文件（`scripts/ci/check-web-format.mjs`；全库检查会因约 45 个历史未格式化文件永远为红（截至 2026-10-30，只减不增））、`npm run format <文件>` 增量格式化；**禁止**全库 `prettier --write`（会产生数千行无关 diff 污染 git 历史），只格式化本次改动的文件。提交时 lint-staged 已对暂存的前端文件自动 `prettier --write`
-- 一键门禁：`bash scripts/ci/test.sh`（**默认按本次改动范围自动裁剪**：只改后端不跑前端/移动端，只改 docs 只跑文档生成物；`--all` 强制全量、`--dry-run` 只打印计划、`--base/--staged/--files` 指定改动来源）。共 **15 项**（截至 2026-11-15，以脚本自身输出为准）：后端 pytest+覆盖率棘轮/ruff/vulture/mypy/迁移链自检/库漂移 + **脚本规范（只读连接/argparse）** + 前端 vue-tsc/vitest/eslint/死代码基线/格式 + **移动端 tsc/jest** + 文档生成物一致性（第 1 项含关键模块地板；第 15 项的 API参考/数据模型/配置项参考由代码生成，改了 router/model/config 要重跑生成器）。裁剪映射、保守回退与实测耗时见 [门禁增量执行方案](docs/overview/门禁增量执行方案.md)；推送前至少跑一次默认裁剪门禁，发版/大改用 `--all`；同一改动状态重复执行会命中缓存秒过（`--no-cache` 强制重跑），并发调用会排队等待。CI 里 web/backend/mobile/subprojects/docs/scripts 是独立 job、按改动范围触发，装依赖用 `npm ci --legacy-peer-deps`——移动端有 peer 冲突（RNTL 12 需要 React 18）
+- 一键门禁：`bash scripts/ci/test.sh`（**默认按本次改动范围自动裁剪**：只改后端不跑前端/移动端，只改 docs 只跑文档生成物；`--all` 强制全量、`--dry-run` 只打印计划、`--base/--staged/--files` 指定改动来源）。共 **16 项**（截至 2026-12-11，以脚本自身输出为准）：后端 pytest+覆盖率棘轮/ruff/vulture/mypy/迁移链自检/库漂移 + **脚本规范（只读连接/argparse）** + 前端 vue-tsc/vitest/eslint/死代码基线/格式 + **移动端 tsc/jest** + 文档生成物一致性（第 1 项含关键模块地板；第 15 项的 API参考/数据模型/配置项参考由代码生成，改了 router/model/config 要重跑生成器；第 16 项是文档漂移——手写文档里写的仓库路径与 HTTP 端点必须能在代码里找到，改了文件位置/端点要同步改文档，确属外部服务或规划中的写进 `scripts/ci/docs_drift_allowlist.txt` 并留原因，`--stale` 可列出「引用代码比文档新」的待复核文档）。裁剪映射、保守回退与实测耗时见 [门禁增量执行方案](docs/overview/门禁增量执行方案.md)；推送前至少跑一次默认裁剪门禁，发版/大改用 `--all`；同一改动状态重复执行会命中缓存秒过（`--no-cache` 强制重跑），并发调用会排队等待。CI 里 web/backend/mobile/subprojects/docs/scripts 是独立 job、按改动范围触发，装依赖用 `npm ci --legacy-peer-deps`——移动端有 peer 冲突（RNTL 12 需要 React 18）
+- **CI 失败处理**：CI 变红时按 [CI 失败记录与防范](docs/ops/CI失败记录与防范.md) §3 定位失败测试/步骤；修复后必须按 §2 追加失败档案（核心规则第 10 条），不允许只点 rerun 或拿「本地绿」结案（本地 Windows ≠ CI ubuntu）。
 - 端到端冒烟：`cd web && npm run test:e2e`（Playwright，**20 条**、约 1.5 分钟，截至 2026-10-31；**需后端在跑**——Playwright 只自动起前端 dev server，开跑前 `web/e2e/global-setup.ts` 会预检 `/api/health` 并给出启动命令；串行执行，产物在 `web/test-results/`）
 - 测试依赖：`pip install -r backend/requirements-dev.txt`（后端）；vitest 等已含在 `web/package.json` devDependencies
 - **约定**：修改核心链路（软删除/垃圾桶/内容去重/破坏性接口认证/人物模块）或新增破坏性接口时，须在对应 `backend/tests/` 或 `web/src/**/__tests__/` 补充用例并跑通

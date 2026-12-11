@@ -1,0 +1,78 @@
+# CI/CD 失败记录与防范
+
+> **状态**：现行｜编写日期 2026-12-11｜依据 `.github/workflows/ci.yml`、`docs/overview/门禁增量执行方案.md`
+> **一句话**：每一次 CI 失败都要留下「运行链接 + 根因 + 修复 + 防复发」档案；同类问题第二次出现视为流程违规。
+> **触发范围**：GitHub Actions 任一 job 变红（backend / web / mobile / subprojects / docs / scripts / plan），或本地 `bash scripts/ci/test.sh` 在 CI 上对应的门禁步骤失败。
+
+---
+
+## 1. 为什么要记
+
+CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平台路径、依赖漂移、扩展库 CPU 不兼容、时区）过几周换个形式再红一次，还要重新查一遍日志。本台账把失败固化成可检索的知识：
+
+1. 后来者能直接从「报错原文 → 根因」定位，不用再翻 Actions 日志；
+2. 修复时能对照历史案例判断是「新问题」还是「复发」；
+3. 高频问题会被沉淀成 §4 的防复发清单和测试约束。
+
+## 2. 记录规则（硬性）
+
+1. **先修复、后记录、同批提交**：修复提交信息里写 `CI 记录: docs/ops/CI失败记录与防范.md §5 <条目名>`。
+2. **每条必须字段齐全**：日期、运行链接（run 编号 + 失败 job/step）、关键报错原文、根因、修复（commit）、验证（新 run / 本地干净树复现）、防复发措施。
+3. **复发必须留痕**：同类失败第二次出现，在已有条目末尾追加「复发记录（日期 + run 链接）」，并在 §4 补充防护；不允许只点 rerun / 重试通过就算解决。
+4. **flaky 与基础设施问题也要记**：依赖下载失败、runner 抖动、GitHub 服务故障同样记一条，标注「基础设施/抖动」并说明是否需代码修复——否则真问题会被重复噪音淹没。
+5. **只追加、不删除**：条目过时可标「已过时」，但保留根因供检索。
+6. **记录不替代修复**：文档不是免修金牌；没有修复和验证的「记录」无效。
+
+## 3. 排查步骤（照着做）
+
+1. 打开失败 run → 进入红色 job → 展开失败 step，先看 `short test summary info` 附近**具体测试名/报错行**；不要只看 `Process completed with exit code 1`。
+2. 需要原始日志时：run 页面右侧失败自动上传的 `pytest-log` artifact，或本地 `gh run view <run-id> --log-failed`（需已登录）。
+3. 本地复现必须对着**失败 commit 的干净树**，避免工作区未提交改动污染结论：
+
+   ```bash
+   git worktree add --detach /tmp/ci-repro <失败 sha>
+   cd /tmp/ci-repro/backend && TZ=UTC python -m pytest -q --tb=short
+   # 用完清理（临时目录不入库、不残留）
+   git worktree remove --force /tmp/ci-repro && git worktree prune
+   ```
+
+4. **本地 Windows 绿 ≠ CI ubuntu 绿**：平台相关资源（字体、盘符路径、二进制、系统服务）必须显式 mock 或跳过并注明原因；不能靠「我本机能跑」结案。
+
+## 4. 高发问题速查（防复发清单）
+
+| 类型 | 典型表现 | 正确做法 |
+| --- | --- | --- |
+| 测试依赖本机绝对路径 | `Can't open file "C:/Windows/..."`、`unknown url type: c` | 文件/字体/二进制一律用 `tmp_path` 临时文件 + mock 构造器，不读系统路径 |
+| 依赖清单漂移 | `RuntimeError: Form data requires "python-multipart"` 之类导入期报错 | 依赖唯一真源是 `backend/requirements*.txt`，CI 按文件安装，禁止手写包名清单 |
+| 扩展库 CPU 指令不兼容 | `SIGILL (exit 132)`，pytest 进程直接被杀 | 不在 CI 强装部分 CPU 不支持的 wheel（如 hnswlib）；用降级路径覆盖算法测试 |
+| 外部服务/端口依赖 | 连接被拒、超时 | 单测 mock 外呼；需要真实服务的用例打 `integration` / `system` 标记，CI 不跑 |
+| 时区/时间格式 | 断言差 8 小时 | 全程 UTC（`TZ=UTC`），API 时间串必须带 `Z`/`+00:00` |
+| 换行/编码差异 | 文本 diff、读取失败 | 显式 `encoding="utf-8"`，换行归一化后再比较 |
+
+## 5. 失败档案（按时间倒序，只追加）
+
+### 2026-12-11｜run #573（48773999125）｜backend：PDF 字体回退用例在 Linux 读 Windows 字体
+
+- **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/48773999125 ；同类失败还出现于 run 572、574。
+- **失败 job/step**：backend「pytest 全量 + 覆盖率棘轮」；`FAILED tests/test_unit_collection_export_edges.py::test_register_pdf_font_candidate_load_error_falls_back`。
+- **报错原文关键行**：`reportlab.pdfbase.ttfonts.TTFError: Can't open file "C:/Windows/Fonts/simhei.ttf"`、`urllib.error.URLError: <urlopen error unknown url type: c>`。
+- **根因**：用例只 mock 了 `Path.is_file=True` 和 `pdfmetrics.registerFont`，没有 mock `TTFont` 构造。Windows 本机该字体真实存在所以本地绿；ubuntu 上 `TTFont` 真去读 `C:/...` 直接抛错，测试在「候选加载」阶段就挂了，回退分支根本没走到。
+- **修复**：commit `16302d0`，改成 `tmp_path` 假字体 + mock `svc.TTFont` 抛 `OSError`，稳定覆盖「候选失败 → 内置 CID → Helvetica」回退链。
+- **验证**：修复后 CI run #581 success（https://github.com/juemie233/ai-fashion-inspo/actions/runs/48777363667）；本地该文件 31 passed。
+- **防复发**：见 §4「测试依赖本机绝对路径」；新增涉及文件/字体/二进制的测试必须用 `tmp_path` + mock 构造器，禁止依赖 `C:/...`、系统字体目录或本机安装路径。
+
+### 2026-11-12｜backend：手写包名清单漏 python-multipart
+
+- **来源**：`.github/workflows/ci.yml` 安装步骤注释（原始 run 链接未保留）。
+- **失败现象**：整个 `test_storage.py` 导入失败，`RuntimeError: Form data requires "python-multipart"`，报错完全看不出是缺依赖。
+- **根因**：CI 手写安装清单与 `backend/requirements.txt` 漂移；新版 FastAPI 把 multipart 校验提前到导入时。
+- **修复**：CI 改为 `pip install -r requirements-dev.txt`，不再维护手写包名清单。
+- **防复发**：依赖只改 requirements 文件，不动 CI 手写列表。
+
+### 2026-11（日期不详）｜backend：hnswlib wheel 触发 SIGILL
+
+- **来源**：`.github/workflows/ci.yml` 注释。
+- **失败现象**：import hnswlib 即 `SIGILL`（exit 132），pytest 进程被杀，进程内无法捕获。
+- **根因**：hnswlib 官方 manylinux wheel 携带 AVX 系编译标记，部分 GitHub runner CPU 不支持。
+- **修复/规避**：CI `pip uninstall -y hnswlib`；聚类服务对缺失有 o2 降级路径，CI 用降级路径验证算法逻辑；hnsw 主路径在本地/生产（wheel 与 CPU 匹配）运行。
+- **防复发**：不要把「只在部分 CPU 可运行」的扩展强加给 CI；依赖缺失/降级路径必须有测试覆盖。
