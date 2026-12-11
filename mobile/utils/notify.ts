@@ -1,0 +1,86 @@
+/** 本地通知：任务/出图完成时提醒（不需要推服务，全部在本机发）。
+ *
+ * 为什么需要：上传、出图、批量操作都可能跑几十秒，用户切走去看别的页面时看不到结果。
+ * 这里只做「本地立即通知」，不接远程推送——没有服务端推送通道，也不需要。
+ *
+ * 设计：
+ * - 默认开启，设置页可关（存 AsyncStorage，不发任何请求）；
+ * - 发送前确保权限（Android 13+ 需要 POST_NOTIFICATIONS，首次会弹系统授权）；
+ * - 通知失败永不抛错——通知是锦上添花，不能影响上传/出图主流程。
+ */
+
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import * as Notifications from 'expo-notifications'
+
+/** 开关存储键（默认开：不写这个键 = 开） */
+const ENABLED_KEY = 'app:notifications-enabled'
+/** Android 通知渠道（id 固定，重装后沿用） */
+const CHANNEL_ID = 'task-done'
+
+/** 通知是否开启（默认 true；读失败也按开处理，避免「静默丢了提醒」） */
+export async function notificationsEnabled(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(ENABLED_KEY)
+    return raw === null ? true : raw === '1'
+  } catch {
+    return true
+  }
+}
+
+/** 设置开关（设置页用） */
+export async function setNotificationsEnabled(enabled: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(ENABLED_KEY, enabled ? '1' : '0')
+  } catch {
+    // 存不进去最多下次仍按旧值走，不阻塞
+  }
+}
+
+/** 确保系统通知权限（已授权直接 true；不允许再询问时返回 false，不反复弹窗） */
+export async function ensureNotificationPermission(): Promise<boolean> {
+  try {
+    const current = await Notifications.getPermissionsAsync()
+    if (current.granted) return true
+    if (current.canAskAgain === false) return false
+    const asked = await Notifications.requestPermissionsAsync()
+    return Boolean(asked.granted)
+  } catch {
+    return false
+  }
+}
+
+/** 建通知渠道（Android 8+ 必需；重复调用是幂等的） */
+async function ensureChannel(): Promise<void> {
+  try {
+    await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
+      name: '任务完成提醒',
+      importance: Notifications.AndroidImportance.DEFAULT,
+      description: '上传、出图、批量操作完成时提醒',
+    })
+  } catch {
+    // 渠道建不起来就退到默认渠道
+  }
+}
+
+/**
+ * 发一条「任务完成」通知（立即发出，不排期）。
+ *
+ * @param title 标题（如「出图完成」）
+ * @param body 正文（如「3 张候选图可以挑了」）
+ * @returns 是否真的发出（关开关/无权限/异常都返回 false，便于测试与日志）
+ */
+export async function notifyTaskDone(title: string, body: string): Promise<boolean> {
+  if (!(await notificationsEnabled())) return false
+  if (!(await ensureNotificationPermission())) return false
+  try {
+    await ensureChannel()
+    await Notifications.scheduleNotificationAsync({
+      content: { title, body, sound: true },
+      // null = 立即发出（不是定时）
+      trigger: null,
+    })
+    return true
+  } catch {
+    return false
+  }
+}

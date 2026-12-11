@@ -25,6 +25,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   TextInput,
   View,
 } from 'react-native'
@@ -55,6 +56,7 @@ import {
 import { copyText, readClipboard } from '../../utils/clipboard'
 import { fetchAppRelease } from '../../services/api'
 import { buildUpdatePrompt, isNewerVersion, resolveDownloadUrl } from '../../utils/appUpdate'
+import { notificationsEnabled, setNotificationsEnabled } from '../../utils/notify'
 import { currentVersionCode } from '../../components/UpdateChecker'
 import appConfig from '../../app.json'
 import type { Theme } from '../../constants/theme'
@@ -100,6 +102,18 @@ export default function SettingsScreen() {
   const [updateState, setUpdateState] = useState<'idle' | 'checking' | 'latest' | 'newer'>('idle')
   /** 检查更新的失败/说明文案（就近展示） */
   const [updateHint, setUpdateHint] = useState('')
+  /** 任务完成提醒开关（默认开；存 AsyncStorage） */
+  const [notifyOn, setNotifyOn] = useState(true)
+
+  useEffect(() => {
+    let alive = true
+    void notificationsEnabled().then((on) => {
+      if (alive) setNotifyOn(on)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   /** 刷新缓存概况（进入页面、清理后都调） */
   const refreshCacheInfo = async () => {
@@ -396,6 +410,21 @@ export default function SettingsScreen() {
               title="API Key"
               subtitle={keySaved ? '已设置' : '未设置（后端未开鉴权时正常）'}
               showChevron={false}
+            />
+            <ListRow
+              icon="notifications-outline"
+              title="任务完成提醒"
+              subtitle="上传、出图完成时发一条本地通知"
+              showChevron={false}
+              right={
+                <Switch
+                  value={notifyOn}
+                  onValueChange={(next) => {
+                    setNotifyOn(next)
+                    void setNotificationsEnabled(next)
+                  }}
+                />
+              }
             />
             <ListRow
               icon="cloud-download-outline"

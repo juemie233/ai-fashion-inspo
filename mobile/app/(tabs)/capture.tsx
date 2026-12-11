@@ -27,6 +27,7 @@ import { useStyles, useTheme } from '../../hooks/useTheme'
 import { uploadInspirationImage, type Inspiration } from '../../services/api'
 import { useInspirationStore } from '../../hooks/useInspirations'
 import { successFeedback, warningFeedback } from '../../utils/haptics'
+import { notifyTaskDone } from '../../utils/notify'
 import {
   loadUploadQueue,
   markMissingFiles,
@@ -198,12 +199,14 @@ export default function CaptureScreen() {
     }
     if (ok > 0 && failed === 0) {
       successFeedback()
+      void notifyTaskDone('上传完成', `${ok} 张已入库，AI 将自动分析标签`)
       Alert.alert('上传完成', `${ok} 张已入库，AI 将自动分析标签`, [
         { text: '完成', style: 'cancel' },
         { text: '查看任务', onPress: () => router.push('/tasks') },
       ])
     } else if (ok > 0 || failed > 0) {
       warningFeedback()
+      void notifyTaskDone('上传结束', `成功 ${ok} 张，失败 ${failed} 张`)
       Alert.alert('部分失败', `成功 ${ok} 张，失败 ${failed} 张，点失败的可以看原因并重试`)
     }
   }

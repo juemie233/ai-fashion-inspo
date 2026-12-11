@@ -71,6 +71,12 @@
           "savePhotosPermission": "允许把素材图片保存到相册",
           "isAccessMediaLocationEnabled": false
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#4F46E5"
+        }
       ]
     ],
     "scheme": "fashion-inspo"

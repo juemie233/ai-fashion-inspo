@@ -15,7 +15,7 @@
  * 后端只有整批丢弃接口，单张丢弃会让列表与目录不一致，宁可整批处理。
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, FlatList, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import MediaCard from '../../components/ui/MediaCard'
@@ -40,6 +40,7 @@ import { modelLabel } from '../../utils/modelLabel'
 import { useStyles, useTheme } from '../../hooks/useTheme'
 import { gridColumns } from '../../utils/layout'
 import { successFeedback, warningFeedback } from '../../utils/haptics'
+import { notifyTaskDone } from '../../utils/notify'
 import type { Theme } from '../../constants/theme'
 
 /** 缩略图宽度（后端支持 ?w= 生成缩略图，省流量） */
@@ -69,6 +70,8 @@ export default function GenerateRunScreen() {
   const [selected, setSelected] = useState<string[]>([])
   /** 入库/丢弃提交中 */
   const [busy, setBusy] = useState(false)
+  /** 上一次批次状态：轮询到 running→done 时只发一次通知 */
+  const prevStatusRef = useRef<string | null>(null)
 
   const load = useCallback(async () => {
     if (!Number.isFinite(runId)) {
@@ -81,6 +84,13 @@ export default function GenerateRunScreen() {
       setRun(detail.run)
       setCandidates(detail.candidates)
       setError('')
+      // 完成时提醒一次（用户可能已经切走等图）；用 ref 记录上一次状态，避免每 3 秒重复发
+      const prev = prevStatusRef.current
+      const next = detail.run?.status ?? null
+      prevStatusRef.current = next
+      if (prev && ['queued', 'running'].includes(prev) && next === 'done') {
+        void notifyTaskDone('出图完成', `${detail.candidates.length} 张候选图可以挑了`)
+      }
     } catch {
       setError('加载失败，请检查网络或后端服务')
     } finally {
