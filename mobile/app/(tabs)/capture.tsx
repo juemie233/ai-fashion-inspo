@@ -220,7 +220,19 @@ export default function CaptureScreen() {
 
   return (
     <View style={styles.container}>
-      <ScreenHeader title="采集" />
+      <ScreenHeader
+        title="采集"
+        right={
+          <IconButton
+            name="logo-tiktok"
+            size={theme.icon.md}
+            color={theme.color.brandText}
+            onPress={() => router.push('/scrape/f2')}
+            accessibilityLabel="抖音采集"
+            testID="scrape-f2-entry"
+          />
+        }
+      />
 
       {restoredCount > 0 ? (
         <View style={styles.restoreBanner}>
@@ -255,6 +267,13 @@ export default function CaptureScreen() {
             icon="camera-outline"
             variant="secondary"
             onPress={() => void takePhoto()}
+          />
+          <Button
+            title="抖音采集（收藏夹）"
+            icon="logo-tiktok"
+            variant="ghost"
+            onPress={() => router.push('/scrape/f2')}
+            testID="scrape-f2-entry-empty"
           />
         </View>
       ) : (
