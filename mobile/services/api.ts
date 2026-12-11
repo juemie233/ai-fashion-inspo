@@ -908,17 +908,94 @@ export interface GenerateRunDetail {
   candidates: GenerateCandidate[]
 }
 
+/** 出图档位（`GET /generate/models` 的 items 项，字段比展示名多一些） */
+export interface GenerateModelSpec {
+  key: string
+  label: string
+  /** t2i=文生图；i2i=参考图改款。提交时 kind 必须与档位一致，否则后端 400 */
+  kind: 't2i' | 'i2i' | string
+  defaults?: { width?: number; height?: number; steps?: number; cfg?: number }
+  notice?: string | null
+  provider?: string
+  /** 云端档位的单张成本（元）；本地档位为 null */
+  cost_per_image_cny?: number | null
+  supports_seed?: boolean
+  supports_negative?: boolean
+  /** 需要上传参考图（i2i） */
+  requires_upload?: boolean
+  /** i2i 最多几张参考图 */
+  max_refs?: number | null
+}
+
+/** 提交上限（后端 generation_service 的 MAX_COUNT / MAX_PIXELS / MAX_STEPS） */
+export interface GenerateLimits {
+  max_count: number
+  max_pixels: number
+  max_steps: number
+}
+
+/** 档位详情缓存（同一进程内只拉一次；切换模型时不用重复请求） */
+let generateModelSpecs: { items: GenerateModelSpec[]; limits: GenerateLimits } | null = null
+
+/** 拉档位详情 + 提交上限（出图表单的默认值与校验都基于它） */
+export async function fetchGenerateModelSpecs(): Promise<{
+  items: GenerateModelSpec[]
+  limits: GenerateLimits
+}> {
+  if (generateModelSpecs) return generateModelSpecs
+  const { data } = await apiClient.get<{
+    items?: GenerateModelSpec[]
+    limits?: Partial<GenerateLimits>
+  }>('/generate/models')
+  const items = Array.isArray(data?.items) ? data.items : []
+  const limits: GenerateLimits = {
+    max_count: Number(data?.limits?.max_count ?? 4),
+    max_pixels: Number(data?.limits?.max_pixels ?? 1024 * 1024),
+    max_steps: Number(data?.limits?.max_steps ?? 50),
+  }
+  generateModelSpecs = { items, limits }
+  return generateModelSpecs
+}
+
+/** 提交一次出图批次（立即返回，出图在 worker 里跑） */
+export interface GenerateRunInput {
+  kind: 't2i' | 'i2i'
+  prompt: string
+  negative?: string
+  width: number
+  height: number
+  steps: number
+  cfg?: number
+  seed?: number
+  count: number
+  model_key: string
+  /** i2i 的参考素材 id（文生图必须为空） */
+  reference_ids?: string[]
+}
+
+/** 提交出图；后端返回 `{run_id, task_id, seed, batch_dir}` */
+export async function submitGenerateRun(input: GenerateRunInput): Promise<{
+  run_id: number
+  task_id?: number
+  seed?: number
+}> {
+  const { data } = await apiClient.post<{ run_id?: number; task_id?: number; seed?: number }>(
+    '/generate/runs',
+    input,
+  )
+  if (!data?.run_id) throw new Error('提交失败：后端没有返回批次 id')
+  return { run_id: data.run_id, task_id: data.task_id, seed: data.seed }
+}
+
 /** 档位展示名缓存：`GET /generate/models` 是 MODEL_SPECS 的单一来源 */
 let generateModelLabels: Record<string, string> | null = null
 
 /** 拉出图档位展示名（会话级缓存；失败时由调用方回退内置兜底表） */
 export async function fetchGenerateModelLabels(): Promise<Record<string, string>> {
   if (generateModelLabels) return generateModelLabels
-  const { data } = await apiClient.get<{
-    items?: Array<{ key: string; label: string }>
-  }>('/generate/models')
+  const { items } = await fetchGenerateModelSpecs()
   const labels: Record<string, string> = {}
-  for (const item of data?.items ?? []) {
+  for (const item of items) {
     // 与 Web 的 shortModelLabel 同口径：去掉「（快，1024² 约 6 秒）」这类补充
     labels[item.key] = item.label.split('（')[0] ?? item.label
   }
