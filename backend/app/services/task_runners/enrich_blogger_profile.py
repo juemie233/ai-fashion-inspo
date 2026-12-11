@@ -209,6 +209,7 @@ async def execute_enrich_blogger_profile(db: AsyncSession, task: TaskQueue) -> N
                             max_works=1,
                             fill_ip=True,
                             rename_on_mismatch=True,
+                            browser_fallback=True,
                         )
                         if deep_result.get("ok"):
                             deep_updated += 1

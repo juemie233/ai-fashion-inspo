@@ -683,7 +683,10 @@ async def test_douyin_deep_fallback_fills_when_offline_missing(
         lambda: {},
     )
 
-    async def _fake_resolve(db, blogger_obj, max_works=1, fill_ip=False, rename_on_mismatch=False):
+    async def _fake_resolve(
+        db, blogger_obj, max_works=1, fill_ip=False, rename_on_mismatch=False,
+        browser_fallback=False,
+    ):
         blogger_obj.platform_user_id = "MS4x_deep"
         blogger_obj.profile_url = "https://www.douyin.com/user/MS4x_deep"
         blogger_obj.ip_location = "浙江"
@@ -957,6 +960,47 @@ async def test_resolve_douyin_profile_renames_when_likely_same_account(
     assert saved.platform_user_id == "MS4wLy_renamed"
     assert saved.profile_url == "https://www.douyin.com/user/MS4wLy_renamed"
     assert saved.ip_location == "浙江"
+
+
+async def test_resolve_douyin_profile_browser_fallback(
+    client, upload, tmp_path, monkeypatch
+):
+    """f2 单作品接口失败时，浏览器 detail 接口公开作者可兜底写入。"""
+    from app.services.blogger_enrichment_service import resolve_douyin_profile
+
+    patch_f2(monkeypatch, "DEFAULT_F2_DIR", tmp_path / "无f2库")
+    aweme = "7624898240707091963"
+    patch_f2(
+        monkeypatch,
+        "resolve_f2_author_by_aweme",
+        lambda *args, **kwargs: {"ok": False, "reason": "接口正在维护"},
+    )
+    patch_f2(
+        monkeypatch,
+        "resolve_douyin_author_by_page",
+        lambda *args, **kwargs: {
+            "ok": True,
+            "sec_user_id": "MS4wLy_browser",
+            "nickname": "浏览器作者",
+            "ip_location": "",
+            "source": "browser",
+            "reason": "",
+        },
+    )
+    blogger = _create_douyin_blogger(client, "浏览器作者")
+    await _attach_douyin_work(
+        client, upload, blogger["id"], f"f2:{aweme}#image1", None
+    )
+
+    async with async_session() as db:
+        row = await db.get(Blogger, blogger["id"])
+        result = await resolve_douyin_profile(db, row, max_works=1, browser_fallback=True)
+
+    assert result["ok"] is True
+    assert result["source"] == "browser"
+    saved = await _blogger_row(blogger["id"])
+    assert saved.platform_user_id == "MS4wLy_browser"
+    assert saved.profile_url == "https://www.douyin.com/user/MS4wLy_browser"
 
 
 async def test_resolve_douyin_profile_refuses_id_taken_by_another_blogger(

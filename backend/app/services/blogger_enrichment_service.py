@@ -640,6 +640,7 @@ async def resolve_douyin_profile(
     max_works: int = 2,
     fill_ip: bool = False,
     rename_on_mismatch: bool = False,
+    browser_fallback: bool = False,
 ) -> dict:
     """按需解析一个抖音博主的主页标识（``sec_user_id`` + 主页链接）。
 
@@ -671,6 +672,9 @@ async def resolve_douyin_profile(
             保留「详情页下载作品」的本地快速路径；批量深度补全传 True。
         rename_on_mismatch: f2 反查到的昵称与博主名不一致、且看起来是同一账号改名
             （相似/包含）时，是否先把博主名改成 f2 昵称再补全。默认 False。
+        browser_fallback: f2 ``-M one`` 失败时，是否用 Playwright 打开作品页，
+            从 ``aweme/v1/web/aweme/detail`` 响应里兜底取作者。默认 False；
+            批量深度补全显式开启。
 
     Returns:
         ``{"ok", "blogger_id", "name", "profile_url", "platform_user_id",
@@ -780,17 +784,45 @@ async def resolve_douyin_profile(
             aweme_id,
             source_url or None,
         )
+        # f2 单作品接口对图集/失效作品常直接失败；作品页仍公开时用浏览器兜底。
+        # 这里只在 f2 没拿到作者时调用，避免每次多开一次浏览器。
+        if not result.get("ok") and browser_fallback:
+            browser_result = await asyncio.to_thread(
+                f2.resolve_douyin_author_by_page,
+                aweme_id,
+                source_url or None,
+            )
+            if browser_result.get("ok"):
+                result = {
+                    **result,
+                    **browser_result,
+                    "detected": "browser",
+                    "reason": "",
+                }
+            else:
+                attempts.append(
+                    {
+                        "aweme_id": aweme_id,
+                        "ok": False,
+                        "sec_user_id": "",
+                        "nickname": "",
+                        "reason": str(result.get("reason") or ""),
+                        "browser_reason": str(browser_result.get("reason") or ""),
+                    }
+                )
+                continue
         sec_user_id = str(result.get("sec_user_id") or "")
         f2_nickname = str(result.get("nickname") or "")
-        attempts.append(
-            {
-                "aweme_id": aweme_id,
-                "ok": bool(result.get("ok")),
-                "sec_user_id": sec_user_id,
-                "nickname": f2_nickname,
-                "reason": str(result.get("reason") or ""),
-            }
-        )
+        attempt = {
+            "aweme_id": aweme_id,
+            "ok": bool(result.get("ok")),
+            "sec_user_id": sec_user_id,
+            "nickname": f2_nickname,
+            "reason": str(result.get("reason") or ""),
+        }
+        if result.get("detected") == "browser":
+            attempt["source"] = "browser"
+        attempts.append(attempt)
         if not result.get("ok") or not sec_user_id:
             continue
         if f2.normalize_author(f2_nickname) != key:
@@ -825,7 +857,7 @@ async def resolve_douyin_profile(
             "profile_url": blogger.profile_url or "",
             "platform_user_id": sec_user_id,
             "ip_location": blogger.ip_location or "",
-            "source": "f2_aweme",
+            "source": "browser" if result.get("detected") == "browser" else "f2_aweme",
             "attempts": attempts,
             "reason": "",
         }
@@ -836,7 +868,15 @@ async def resolve_douyin_profile(
         "reason": (
             "自动解析没成功："
             + "；".join(
-                f"作品 {a['aweme_id']}：{a['reason'] or '未知原因'}" for a in attempts
+                (
+                    f"作品 {a['aweme_id']}：{a['reason'] or '未知原因'}"
+                    + (
+                        f"（浏览器兜底：{a['browser_reason']}）"
+                        if a.get("browser_reason")
+                        else ""
+                    )
+                )
+                for a in attempts
             )
             + "。可在博主编辑弹窗里手工填抖音主页链接后重试"
         ),

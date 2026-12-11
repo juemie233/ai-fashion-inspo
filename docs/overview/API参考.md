@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-11-27，共 26 个模块 / 355 个端点）。
+> **状态**：自动生成（2026-12-11，共 27 个模块 / 357 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -17,6 +17,7 @@
 | [ai_quality](#ai_quality) | `/api/ai` | 12 |
 | [ai_reset](#ai_reset) | `/api/ai` | 1 |
 | [ai_settings](#ai_settings) | `/api/ai` | 15 |
+| [app_release](#app_release) | `/api/app` | 2 |
 | [bloggers](#bloggers) | `/api/bloggers` | 43 |
 | [collections](#collections) | `/api/collections` | 18 |
 | [exports](#exports) | `/api` | 1 |
@@ -177,6 +178,15 @@
 | `GET` | `/api/ai/person-bio-prompt` | `get_person_bio_prompt_endpoint` | 获取人物简介生成 Prompt 与默认值（供设置页编辑与「恢复默认」）。 |
 | `PUT` | `/api/ai/person-bio-prompt` | `update_person_bio_prompt_endpoint` | 更新人物简介生成 Prompt（持久化到 person_bio_prompt.json）。 |
 | `DELETE` | `/api/ai/person-bio-prompt` | `reset_person_bio_prompt_endpoint` | 删除自定义 Prompt，回退到默认模板。 |
+
+## app_release
+
+前缀：`/api/app`
+
+| 方法 | 路径 | 函数 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/app/release` | `latest_release` | 最新版本信息（手机端启动时静默比对 version_code）。 |
+| `GET` | `/api/app/download` | `download_apk` | 下载 APK（附件）。只返回 `storage/app_release/` 下的安装包。 |
 
 ## bloggers
 

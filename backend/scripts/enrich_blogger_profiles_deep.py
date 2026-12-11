@@ -47,6 +47,7 @@ from app.services.blogger_enrichment_service import (  # noqa: E402
     find_blogger_awemes,
     resolve_douyin_profile,
 )
+from app.services.f2 import resolve_douyin_author_by_page  # noqa: E402
 from scripts import import_f2_downloads as f2  # noqa: E402
 
 
@@ -123,7 +124,10 @@ async def _f2_task_active(db: AsyncSession) -> bool:
 
 
 async def _reverse_with_existing_id(
-    db: AsyncSession, blogger: Blogger, rename_on_mismatch: bool = False
+    db: AsyncSession,
+    blogger: Blogger,
+    rename_on_mismatch: bool = False,
+    browser_fallback: bool = True,
 ) -> dict:
     """已有 ``sec_user_id`` 但缺主页链接/IP 属地：直接按作品 ID 反查并**只补空缺**。
 
@@ -145,7 +149,20 @@ async def _reverse_with_existing_id(
         f2.resolve_f2_author_by_aweme, f2.DEFAULT_F2_DIR, aweme_id, source_url or None
     )
     if not result.get("ok"):
-        return {"status": "failed", "reason": str(result.get("reason") or "")}
+        if not browser_fallback:
+            return {"status": "failed", "reason": str(result.get("reason") or "")}
+        browser_result = await asyncio.to_thread(
+            resolve_douyin_author_by_page, aweme_id, source_url or None
+        )
+        if not browser_result.get("ok"):
+            return {
+                "status": "failed",
+                "reason": (
+                    f"{result.get('reason') or ''}；浏览器兜底："
+                    f"{browser_result.get('reason') or '未知原因'}"
+                ),
+            }
+        result = browser_result
 
     sec_user_id = str(result.get("sec_user_id") or "")
     nickname = str(result.get("nickname") or "")
@@ -194,7 +211,11 @@ async def _enrich_one(
     """
     if not (blogger.platform_user_id or "").strip():
         result = await resolve_douyin_profile(
-            db, blogger, max_works=1, rename_on_mismatch=rename_on_mismatch
+            db,
+            blogger,
+            max_works=1,
+            rename_on_mismatch=rename_on_mismatch,
+            browser_fallback=True,
         )
         if result.get("ok"):
             return {

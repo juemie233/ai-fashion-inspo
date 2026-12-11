@@ -42,6 +42,10 @@ from .common import (  # noqa: F401
     scan_directory,
 )
 from .f2_path import ensure_clone_f2_on_path  # noqa: F401
+from .browser import (  # noqa: F401
+    parse_detail_payload,
+    resolve_douyin_author_by_page,
+)
 
 from .hash_cache import (  # noqa: F401
     HASH_CACHE_DBNAME,
@@ -213,6 +217,8 @@ __all__ = [
     "profile_display",
     "resolve_download_root",
     "resolve_f2_author_by_aweme",
+    "parse_detail_payload",
+    "resolve_douyin_author_by_page",
     "resolve_profile_nicknames",
     "RESOLVE_RUN_TIMEOUT_S",
     "run_fetch",
