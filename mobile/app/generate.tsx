@@ -11,6 +11,7 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Vie
 import { useRouter } from 'expo-router'
 import AppText from '../components/ui/AppText'
 import Badge from '../components/ui/Badge'
+import Button from '../components/ui/Button'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { SkeletonList } from '../components/ui/Skeleton'
@@ -112,6 +113,16 @@ export default function GenerateScreen() {
       }
       onEndReached={onEndReached}
       onEndReachedThreshold={0.5}
+      ListHeaderComponent={
+        <View style={styles.newRow}>
+          <Button
+            testID="gen-new-entry"
+            title="新建出图"
+            icon="sparkles-outline"
+            onPress={() => router.push('/generate/new')}
+          />
+        </View>
+      }
       renderItem={({ item }) => {
         const status = statusMeta(GENERATE_STATUS_META, item.status)
         return (
@@ -176,6 +187,7 @@ const makeStyles = (t: Theme) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: t.color.bgPage },
     list: { padding: t.space.md, paddingBottom: t.space.xxl, flexGrow: 1 },
+    newRow: { marginBottom: t.space.xs },
     card: {
       backgroundColor: t.color.bgSurface,
       borderRadius: t.radius.card,

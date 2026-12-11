@@ -52,6 +52,7 @@ function RootNavigator() {
         <Stack.Screen name="person/[id]" options={{ ...headerOptions, title: '人物作品' }} />
         <Stack.Screen name="tags" options={{ ...headerOptions, title: '标签管理' }} />
         <Stack.Screen name="generate" options={{ ...headerOptions, title: '出图记录' }} />
+        <Stack.Screen name="generate/new" options={{ ...headerOptions, title: '新建出图' }} />
         <Stack.Screen name="generate/[id]" options={{ ...headerOptions, title: '候选图' }} />
         <Stack.Screen name="scrape/f2" options={{ ...headerOptions, title: '抖音采集' }} />
       </Stack>

@@ -6,6 +6,8 @@
  * 这里做三分类 + 兜底原文（折叠在「详情」里），与 Web 端采集页的口径一致。
  */
 
+import { extractApiDetail } from './apiError'
+
 /** 归类结果：kind 决定标题与图标，hint 是去哪修、action 是可执行建议 */
 export type F2ErrorKind = 'cookie' | 'rate_limit' | 'env' | 'other'
 
@@ -17,19 +19,8 @@ export interface F2ErrorInfo {
   raw: string
 }
 
-/** 从 axios 错误里取后端 detail（字符串或数组都认） */
-export function f2ErrorDetail(error: unknown): string {
-  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail === 'string') return detail.trim()
-  if (Array.isArray(detail)) {
-    return detail
-      .map((item) => (item as { msg?: unknown })?.msg)
-      .filter((msg): msg is string => typeof msg === 'string')
-      .join('；')
-  }
-  const message = (error as { message?: unknown })?.message
-  return typeof message === 'string' ? message.trim() : ''
-}
+/** 从 axios 错误里取后端 detail（与 `utils/apiError.ts` 同一实现，避免各写一份） */
+export const f2ErrorDetail = extractApiDetail
 
 /** 按关键词归类（顺序有意义：Cookie 失效的报错里也可能出现 403/风控字样） */
 export function classifyF2Error(detail: string): F2ErrorKind {
