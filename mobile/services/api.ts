@@ -847,6 +847,8 @@ export interface GenerateRun {
   failed: number
   imported_count: number
   files_missing?: boolean
+  /** 失败原因（后端中文可读文案，如「ComfyUI 未启动：请先启动…」） */
+  error?: string | null
   created_at: string
 }
 

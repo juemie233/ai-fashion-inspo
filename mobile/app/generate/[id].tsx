@@ -273,6 +273,20 @@ export default function GenerateRunScreen() {
         ListEmptyComponent={
           error ? (
             <ErrorState onRetry={() => void load()} />
+          ) : run?.status === 'failed' ? (
+            // 失败时把后端原因原样给出（如「ComfyUI 未启动」），否则用户只看到「没有候选图」
+            <ErrorState
+              testID="run-failed"
+              title="这个批次生成失败了"
+              description={run.error || '请确认电脑上的 ComfyUI 已启动，然后重新提交'}
+              onRetry={() => void load()}
+            />
+          ) : run?.status === 'running' || run?.status === 'queued' ? (
+            <EmptyState
+              icon="time-outline"
+              title="正在生成中"
+              description="完成前会自动刷新，稍等几秒"
+            />
           ) : (
             <EmptyState icon="images-outline" title="这个批次没有候选图" />
           )
