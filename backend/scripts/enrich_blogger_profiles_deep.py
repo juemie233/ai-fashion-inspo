@@ -42,7 +42,6 @@ from app.models.person import Blogger, InspirationBlogger  # noqa: E402
 from app.models.task import TaskQueue  # noqa: E402
 from app.services.blogger_enrichment_service import (  # noqa: E402
     _DOUYIN_PROFILE_URL,
-    _is_likely_rename,
     _rename_blogger_if_safe,
     find_blogger_awemes,
     resolve_douyin_profile,
@@ -166,8 +165,9 @@ async def _reverse_with_existing_id(
 
     sec_user_id = str(result.get("sec_user_id") or "")
     nickname = str(result.get("nickname") or "")
-    if sec_user_id and sec_user_id != (blogger.platform_user_id or "").strip():
-        # 反查到的作者与已登记 ID 不一致：宁可不写，也不把别人的信息绑到 TA 头上
+    old_uid = (blogger.platform_user_id or "").strip()
+    if sec_user_id and sec_user_id != old_uid and not rename_on_mismatch:
+        # 未显式开启自动改名时，仍拒绝覆盖已有身份
         return {
             "status": "failed",
             "reason": f"反查到的作者（{nickname or sec_user_id}）与已登记 sec_user_id 不一致，已放弃",
@@ -175,15 +175,17 @@ async def _reverse_with_existing_id(
     if f2.normalize_author(nickname) != f2.normalize_author(blogger.name or ""):
         if not (
             rename_on_mismatch
-            and _is_likely_rename(blogger.name or "", nickname)
             and await _rename_blogger_if_safe(db, blogger, nickname)
         ):
             return {
                 "status": "failed",
-                "reason": f"反查到的作者是「{nickname}」，与博主名「{blogger.name}」不一致，已放弃写入",
+                "reason": f"反查到的作者是「{nickname}」，与博主名「{blogger.name}」不一致，未开启自动改名",
             }
 
     changed: list[str] = []
+    if sec_user_id and sec_user_id != old_uid:
+        blogger.platform_user_id = sec_user_id
+        changed.append("sec_user_id")
     if not (blogger.profile_url or "").strip():
         blogger.profile_url = f"{_DOUYIN_PROFILE_URL}{sec_user_id}"
         changed.append("主页链接")
