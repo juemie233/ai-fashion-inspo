@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +17,14 @@ from app.models.pose_prompt import PosePrompt
 from app.services import generation_service, pose_gallery
 
 router = APIRouter(prefix="/api/pose-gallery", tags=["pose-gallery"])
+
+
+def _with_local_thumbnail(item: dict) -> dict:
+    """把缩略图换成后端本地缓存地址，避免浏览器逐张直连第三方源站。
+
+    ``image_url`` 仍保留源站地址：真正出图时由后端 ``ensure_pose_image`` 下载原图。
+    """
+    return {**item, "thumb_url": f"/api/pose-gallery/thumb/{item['id']}"}
 
 
 @router.get("/meta")
@@ -49,7 +58,11 @@ async def list_poses(
     # 复制条目：pose_gallery 返回的是内存缓存里的 dict，直接写 usage_count 会污染
     # 缓存（还会让 get_pose 等其它接口莫名多一个字段）
     data["items"] = [
-        {**item, "usage_count": counts.get(item["id"], 0)} for item in data["items"]
+        {
+            **_with_local_thumbnail(item),
+            "usage_count": counts.get(item["id"], 0),
+        }
+        for item in data["items"]
     ]
     return data
 
@@ -74,8 +87,21 @@ async def random_pose(
         q=q, system=system, category=category, angle=angle, exclude=exclude
     )
     counts = await generation_service.pose_usage_counts(db)
-    item["usage_count"] = counts.get(item["id"], 0)
-    return item
+    return {
+        **_with_local_thumbnail(item),
+        "usage_count": counts.get(item["id"], 0),
+    }
+
+
+@router.get("/thumb/{pose_id}")
+async def get_pose_thumbnail(pose_id: str) -> FileResponse:
+    """返回本地缓存的姿势缩略图；原图已在本地时现场生成并缓存。"""
+    path = await pose_gallery.ensure_pose_thumbnail(pose_id)
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=604800, immutable"},
+    )
 
 
 @router.get("/{pose_id}/prompt")
@@ -94,4 +120,4 @@ async def get_pose_prompt(pose_id: str, db: AsyncSession = Depends(get_db)) -> d
 @router.get("/{pose_id}")
 async def get_pose(pose_id: str) -> dict:
     """按 id 取一条姿势（生成历史「带入表单」恢复已选姿势用）。"""
-    return await pose_gallery.get_pose(pose_id)
+    return _with_local_thumbnail(await pose_gallery.get_pose(pose_id))

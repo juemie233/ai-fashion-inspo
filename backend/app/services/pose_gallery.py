@@ -21,12 +21,14 @@ import logging
 import random
 import re
 import time
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
+from PIL import Image
 
 from app.config import settings
 
@@ -49,6 +51,10 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 """
 MAX_CATALOG_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_THUMB_BYTES = 2 * 1024 * 1024
+
+"""选择器缩略图尺寸：卡片显示高度约 150px，300×400 足够高清屏使用。"""
+THUMB_SIZE = (300, 400)
 
 """目录接口的固定说明（前端直接展示，避免文案各写一份）。"""
 GALLERY_NOTE = (
@@ -383,6 +389,61 @@ def _is_png(path: Path) -> bool:
     except OSError as exc:
         logger.debug("_is_png: 忽略异常（预期降级）：%s", exc)
         return False
+
+
+def _write_thumbnail(image: Image.Image, target: Path) -> None:
+    """把 PIL 图片压成选择器缩略图并原子落盘（并发请求不会读到半个文件）。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+    image.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
+    tmp = target.with_name(f"{target.name}.{uuid4().hex}.part")
+    image.save(tmp, format="JPEG", quality=82, optimize=True)
+    tmp.replace(target)
+
+
+def _make_thumbnail_from_file(source: Path, target: Path) -> None:
+    """从本地缓存的原图生成缩略图（原图 900×1200，比每次拉源站快得多）。"""
+    with Image.open(source) as image:
+        _write_thumbnail(image.copy(), target)
+
+
+def _make_thumbnail_from_bytes(data: bytes, target: Path) -> None:
+    """源站缩略图兜底：校验并统一转成 JPEG，避免把错误页写进缓存。"""
+    with Image.open(BytesIO(data)) as image:
+        _write_thumbnail(image.copy(), target)
+
+
+async def ensure_pose_thumbnail(pose_id: str) -> Path:
+    """确保姿势缩略图已缓存到本地，返回文件路径（选择器卡片用）。
+
+    优先从 ``ensure_pose_image`` 已缓存的 900×1200 原图生成，避免每次打开选择器
+    都让浏览器去第三方源站拉 40 张图（实测单张源站缩略图约 3.6s，本地生成约几十毫秒）。
+    原图尚未缓存时才回退到源站缩略图，并落本地缓存。
+    """
+    pose = await get_pose(pose_id)
+    folder = cache_dir() / "thumbnails"
+    target = folder / f"{pose_id}.jpg"
+    if target.exists() and target.stat().st_size > 0:
+        return target
+
+    original = cache_dir() / "images" / f"{pose_id}.png"
+    if original.exists() and _is_png(original):
+        try:
+            await asyncio.to_thread(_make_thumbnail_from_file, original, target)
+            return target
+        except Exception as exc:  # noqa: BLE001 —— 本地原图损坏时回退源站缩略图
+            logger.warning("本地姿势原图生成缩略图失败，回退源站：%s：%s", pose_id, exc)
+
+    try:
+        data = await _fetch_limited(pose["thumb_url"], MAX_THUMB_BYTES, timeout=30.0)
+        await asyncio.to_thread(_make_thumbnail_from_bytes, data, target)
+    except Exception as exc:  # noqa: BLE001 —— 卡片图失败不应让整个选择器 500
+        raise HTTPException(
+            status_code=502,
+            detail=f"姿势缩略图不可用：{pose_id}（{exc}）",
+        ) from exc
+    return target
 
 
 async def ensure_pose_image(pose_id: str) -> Path:

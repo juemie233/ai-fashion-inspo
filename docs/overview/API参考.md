@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-12，共 27 个模块 / 357 个端点）。
+> **状态**：自动生成（2026-12-12，共 27 个模块 / 358 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -29,7 +29,7 @@
 | [health](#health) | `/api/health` | 1 |
 | [inspirations](#inspirations) | `/api/inspirations` | 31 |
 | [models](#models) | `/api/models` | 19 |
-| [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 5 |
+| [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
 | [scraper](#scraper) | `/api/scraper` | 44 |
 | [search](#search) | `/api/search` | 6 |
@@ -432,6 +432,7 @@
 | `GET` | `/api/pose-gallery/meta` | `pose_gallery_meta` | 姿势库元信息：总数与体系/分类/角度筛选项（前端下拉用）。 |
 | `GET` | `/api/pose-gallery` | `list_poses` | 分页查询姿势（换姿势选择器用）。 |
 | `GET` | `/api/pose-gallery/random` | `random_pose` | 按当前筛选随机返回一个姿势（选择器「🎲 随机」按钮用）。 |
+| `GET` | `/api/pose-gallery/thumb/{pose_id}` | `get_pose_thumbnail` | 返回本地缓存的姿势缩略图；原图已在本地时现场生成并缓存。 |
 | `GET` | `/api/pose-gallery/{pose_id}/prompt` | `get_pose_prompt` | 取该姿势已反推的提示词（`pose_prompts` 表；图生图自动使用）。 |
 | `GET` | `/api/pose-gallery/{pose_id}` | `get_pose` | 按 id 取一条姿势（生成历史「带入表单」恢复已选姿势用）。 |
 

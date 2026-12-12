@@ -284,8 +284,30 @@ def test_router_meta_and_list(client, fake_gallery):
     assert body["items"][0]["id"] == "upper_P003_low"
     assert body["note"]
     assert "成人向" in body["note"]  # 不过滤 18+ 时必须在 UI 文案里明示
-    # 缩略图/原图直链给前端用（<img> 展示不需要 CORS）
-    assert body["items"][0]["thumb_url"].startswith("https://")
+    # 缩略图改走后端本地缓存代理，避免浏览器逐张直连第三方源站
+    assert body["items"][0]["thumb_url"].startswith("/api/pose-gallery/thumb/")
+    assert body["items"][0]["image_url"].startswith("https://")
+
+
+def test_router_thumb_generates_local_cache(client, fake_gallery):
+    """缩略图接口应优先用已缓存原图生成本地 JPEG，并带浏览器缓存头。"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    tmp = fake_gallery["tmp"]
+    images = tmp / "images"
+    images.mkdir(parents=True, exist_ok=True)
+    with Image.new("RGB", (900, 1200), "beige") as image:
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+    (images / "full_std_P001_front.png").write_bytes(buffer.getvalue())
+
+    resp = client.get("/api/pose-gallery/thumb/full_std_P001_front")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert "max-age=604800" in resp.headers["cache-control"]
+    assert (tmp / "thumbnails" / "full_std_P001_front.jpg").is_file()
 
 
 def test_router_get_pose(client, fake_gallery):

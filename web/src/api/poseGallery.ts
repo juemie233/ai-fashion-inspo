@@ -1,7 +1,8 @@
 /** 姿势参考图库 API（换姿势用）。
  *
  * 数据由后端代理 ai-pose-gallery-zh（源站静态站无 CORS，前端直连会被拦）。
- * 缩略图/原图地址是**源站直链**：`<img>` 展示不需要 CORS，生成时由后端按需下载。
+ * 缩略图走本服务 `/api/pose-gallery/thumb/:id` 本地缓存（原图 900×1200 本地生成，
+ * 避免浏览器逐张直连第三方源站）；原图地址仍是源站直链，生成时由后端按需下载。
  */
 
 import apiClient from '@/api/client'
@@ -20,7 +21,7 @@ export interface PoseItem {
   angle: string
   /** 组内编号（如 P001） */
   pose_no: string
-  /** 缩略图直链（300×400 JPG，源站） */
+  /** 缩略图地址（后端本地缓存代理，300×400 JPG） */
   thumb_url: string
   /** 原图直链（900×1200 PNG，源站；后端生成时下载） */
   image_url: string

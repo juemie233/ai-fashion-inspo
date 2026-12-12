@@ -5,8 +5,8 @@
  * （单选，只传 id）。选中后由参数面板把它交给提交接口，后端在生成时把姿势图作为
  * **最后一张参考图**上传（提示词约定「第 1 张是主体、最后一张是姿势」）。
  *
- * 数据走本机后端 `/api/pose-gallery`（后端已代理源站并缓存；缩略图用源站直链，
- * `<img>` 展示不需要 CORS）。
+ * 数据走本机后端 `/api/pose-gallery`（后端已代理源站并缓存；缩略图也由后端按
+ * 已缓存原图生成本地 JPEG，避免浏览器逐张直连第三方源站）。
  */
 
 import { computed, ref, watch } from 'vue'
@@ -297,7 +297,7 @@ function confirmMulti(): void {
           :title="`${pose.name} · ${pose.angle} · ${usageLabel(pose)}`"
           @click="onSelect(pose)"
         >
-          <img :src="pose.thumb_url" :alt="pose.name" loading="lazy" />
+          <img :src="pose.thumb_url" :alt="pose.name" loading="lazy" decoding="async" />
           <span class="pose-card-meta">{{ pose.name }}</span>
           <span class="pose-card-sub">{{ pose.category }} · {{ pose.angle }}</span>
           <span class="pose-card-usage" :class="{ 'is-used': (pose.usage_count ?? 0) > 0 }">
