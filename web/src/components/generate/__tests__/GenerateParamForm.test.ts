@@ -98,7 +98,7 @@ const CLOUD_STATUS: GenerateStatus = {
       supports_negative: false,
       requires_upload: true,
       max_poses: 10,
-      max_refs: 1,
+      max_refs: 9,
     },
   },
   ark: {
@@ -135,7 +135,7 @@ const FIVE_CLOUD_STATUS: GenerateStatus = {
       supports_negative: false,
       requires_upload: true,
       max_poses: 10,
-      max_refs: 1,
+      max_refs: 9,
     },
     seedream_5_0_pro: {
       label: 'Doubao-Seedream-5.0-pro',
@@ -150,7 +150,7 @@ const FIVE_CLOUD_STATUS: GenerateStatus = {
       supports_negative: false,
       requires_upload: true,
       max_poses: 10,
-      max_refs: 1,
+      max_refs: 9,
     },
     seedream_5_0_lite: {
       label: 'Doubao-Seedream-5.0-lite',
@@ -165,7 +165,7 @@ const FIVE_CLOUD_STATUS: GenerateStatus = {
       supports_negative: false,
       requires_upload: true,
       max_poses: 10,
-      max_refs: 1,
+      max_refs: 9,
     },
     seedream_4_5: {
       label: 'Doubao-Seedream-4.5',
@@ -180,7 +180,7 @@ const FIVE_CLOUD_STATUS: GenerateStatus = {
       supports_negative: false,
       requires_upload: true,
       max_poses: 10,
-      max_refs: 1,
+      max_refs: 9,
     },
   },
 }

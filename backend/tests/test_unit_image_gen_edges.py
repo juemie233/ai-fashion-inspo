@@ -219,8 +219,8 @@ class TestSeedreamPreparationFailures:
         ("params", "ref_ids", "expected"),
         [
             ({}, "[]", "缺少 pose_id"),
-            ({"pose_id": "p1"}, "[]", "只支持 1 张素材图"),
-            ({"pose_id": "p1"}, '["a","b"]', "只支持 1 张素材图"),
+            ({"pose_id": "p1"}, "[]", "需要 1~9 张素材图"),
+            ({"pose_id": "p1"}, '["a","b"]', "素材不存在或被删除"),
             ({"pose_id": "p1"}, '["不存在的素材"]', "素材不存在或被删除"),
         ],
     )

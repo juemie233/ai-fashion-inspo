@@ -27,7 +27,7 @@ interface ModelOption {
   supportsNegative: boolean
   /** 云端一次最多可选姿态数（本地档位固定 10，仅作占位） */
   maxPoses: number
-  /** 参考素材张数上限（云端只能是 1 张素材图） */
+  /** 参考素材张数上限（云端最多 9 张素材 + 1 张姿态） */
   maxRefs: number
 }
 

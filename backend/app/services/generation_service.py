@@ -329,6 +329,7 @@ def _ark_prompt_text(
     pose_prompt: str,
     negative: str | None,
     user_prompt: str | None = None,
+    reference_count: int = 1,
 ) -> str:
     """云端提示词 = 固定包装 → 用户补充要求 → 姿势细节 → 负向改写（按优先级排队）。
 
@@ -339,7 +340,16 @@ def _ark_prompt_text(
     上限 300 字（P2-10，官方对中文提示词的建议长度）：包装模板已占大半，
     再叠姿势细节+用户长文会分散模型注意力；用户要求优先级高于姿势细节。
     """
-    template = _ARK_PROMPT_TEMPLATE.format(framing=_ark_framing(pose))
+    if reference_count > 1:
+        template = (
+            f"图1至图{reference_count}是同一人物的多张参考图，保持人物长相、发型、肤色和服装一致；"
+            f"图{reference_count + 1}是姿势参考图。"
+            "姿势图只参考身体朝向、重心、四肢位置、手部动作和镜头视角；"
+            "不要复制姿势图的线稿风格、灰色背景、关节球和人体模型外观。"
+            f"写实摄影，{_ark_framing(pose)}构图，自然光，皮肤与服装细节清晰。"
+        )
+    else:
+        template = _ARK_PROMPT_TEMPLATE.format(framing=_ark_framing(pose))
     detail = (pose_prompt or "").strip() or _pose_text_prompt(pose)
     user = (user_prompt or "").strip()
     budget = max(0, _ARK_PROMPT_LIMIT - len(template))
@@ -425,8 +435,12 @@ async def _create_ark_run(
             status_code=400,
             detail="云端出图未启用或未配置 ARK_API_KEY：请在 backend/.env 设置后重启后端",
         )
-    if len(ref_ids) != 1:
-        raise HTTPException(status_code=400, detail="云端出图一期仅支持 1 张素材图作参考")
+    max_refs = max(1, int(spec.get("max_refs") or 1))
+    if not 1 <= len(ref_ids) <= max_refs:
+        raise HTTPException(
+            status_code=400,
+            detail=f"云端出图需要 1~{max_refs} 张素材图作参考",
+        )
     pose_id = str(payload.get("pose_id") or "").strip()
     if not pose_id:
         raise HTTPException(status_code=400, detail="云端出图必须选择 1 个姿态（pose_id）")
@@ -437,7 +451,7 @@ async def _create_ark_run(
     # 姿势必须存在；先做网络校验再查库，避免拿着 SQLite 连接等第三方源站
     pose = await pose_gallery.get_pose(pose_id)
     if "双人" in str(pose.get("system") or ""):
-        # P1-5：一期是「单人物模板 + 1 张素材图」，双人姿态会被合成/截断
+        # P1-5：一期是「单人物模板 + 多张同人物素材」，双人姿态会被合成/截断
         raise HTTPException(
             status_code=400,
             detail="云端出图一期不支持双人姿态：请改用本地出图链路，或换一个单人姿态",
@@ -450,6 +464,7 @@ async def _create_ark_run(
         pose_prompt,
         payload.get("negative"),
         payload.get("prompt"),
+        reference_count=len(ref_ids),
     )
 
     size_raw = payload.get("size") or (
@@ -489,6 +504,7 @@ async def _create_ark_run(
             "prompt": prompt,
             "negative": None,
             "reference_ids": ref_ids,
+            "max_refs": max_refs,
             "pose_id": pose_id,
             "provider": "ark",
             "size": size,

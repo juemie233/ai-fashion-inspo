@@ -410,7 +410,7 @@ async def _fail_ark_run(db: AsyncSession, run: GenerationRun, message: str) -> N
 
 
 async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRun) -> None:
-    """云端 Seedream 单张出图：素材图 + 姿态图 → 1 张候选图。
+    """云端 Seedream 单张出图：多张素材图 + 姿态图 → 1 张候选图。
 
     失败语义（2026-11-03 评审 P0-2）：准备阶段的任何异常（素材缺失 / 姿势 503 /
     坏图 / 预处理失败 / 预算超限）都必须把 ``run`` 写成 failed 再抛出去；否则批次
@@ -428,18 +428,24 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
         pose_id = str(params.get("pose_id") or "").strip()
         if not pose_id:
             raise PermanentTaskError("云端出图缺少 pose_id，请重新提交")
-        ref_ids = json.loads(run.reference_ids or "[]")
-        if len(ref_ids) != 1:
-            raise PermanentTaskError("云端出图一期只支持 1 张素材图，请重新提交")
+        raw_ref_ids = json.loads(run.reference_ids or "[]")
+        ref_ids = [str(x) for x in raw_ref_ids] if isinstance(raw_ref_ids, list) else []
+        max_refs = max(1, int(params.get("max_refs") or 9))
+        if not 1 <= len(ref_ids) <= max_refs:
+            raise PermanentTaskError(
+                f"云端出图需要 1~{max_refs} 张素材图，当前 {len(ref_ids)} 张，请重新提交"
+            )
 
-        # 1) 素材图
-        insp = await db.get(Inspiration, ref_ids[0])
-        if insp is None or insp.deleted_at is not None:
-            raise PermanentTaskError(f"素材不存在或被删除：{ref_ids[0]}")
-        source = settings.storage_root / insp.file_path
-        if not source.exists():
-            raise PermanentTaskError(f"素材文件缺失：{insp.file_path}")
-        material_bytes = await asyncio.to_thread(source.read_bytes)
+        # 1) 素材图：全部参考图按提交顺序读取；最后再追加姿态图
+        material_bytes_list: list[bytes] = []
+        for ref_id in ref_ids:
+            insp = await db.get(Inspiration, ref_id)
+            if insp is None or insp.deleted_at is not None:
+                raise PermanentTaskError(f"素材不存在或被删除：{ref_id}")
+            source = settings.storage_root / insp.file_path
+            if not source.exists():
+                raise PermanentTaskError(f"素材文件缺失：{insp.file_path}")
+            material_bytes_list.append(await asyncio.to_thread(source.read_bytes))
 
         # 2) 姿态图（姿势图库缓存；503 视为可恢复，与本地链路一致）
         try:
@@ -451,8 +457,15 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
         pose_bytes = await asyncio.to_thread(pose_path.read_bytes)
 
         # 3) 预处理（EXIF 转正、透明贴白底、长边 ≤2048；素材 JPEG、线稿 PNG）
-        prepared_material = await asyncio.to_thread(
-            _prepare_ark_image, material_bytes, output_format="jpeg"
+        prepared_refs = list(
+            await asyncio.gather(
+                *[
+                    asyncio.to_thread(
+                        _prepare_ark_image, material_bytes, output_format="jpeg"
+                    )
+                    for material_bytes in material_bytes_list
+                ]
+            )
         )
         prepared_pose = await asyncio.to_thread(
             _prepare_ark_image, pose_bytes, output_format="png"
@@ -486,7 +499,7 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
         try:
             result = await client.generate(
                 prompt=run.prompt,
-                images=[prepared_material, prepared_pose],
+                images=[*prepared_refs, prepared_pose],
                 size=str(params.get("size") or "1536x2048"),
                 output_format="png",
                 watermark=bool(params.get("watermark") or False),

@@ -135,8 +135,8 @@ async def test_cloud_enabled_exposes_model_metadata(client, monkeypatch):
     assert cloud["requires_upload"] is True
     assert cloud["supports_seed"] is False
     assert cloud["supports_negative"] is False
-    # P2-12：云端只接受 1 张素材图；姿态图由 pose_id 另算
-    assert cloud["max_refs"] == 1
+    # 云端最多 9 张人物参考图 + 1 张姿态图（共 10 张输入）
+    assert cloud["max_refs"] == 9
     # P3：多姿态上限来自配置（而不是前端硬编码 10）
     assert cloud["max_poses"] == 3
 
@@ -178,6 +178,25 @@ async def test_create_seedream_run_uses_spec_model_id(client, upload, fake_cloud
     assert run.workflow_hash == "ark:doubao-seedream-5-5-261028"
 
 
+async def test_create_seedream_run_accepts_multiple_references(
+    client, upload, fake_cloud
+):
+    """云端批次允许多张参考图；提示词明确区分人物参考与最后一张姿态参考。"""
+    refs = [upload().json()["id"] for _ in range(3)]
+    r = client.post(
+        "/api/generate/runs",
+        json=_payload(refs[0], reference_ids=refs, prompt="换成酒店卧室"),
+    )
+    assert r.status_code == 200, r.text
+    async with async_session() as db:
+        run = await db.get(GenerationRun, r.json()["run_id"])
+        params = json.loads(run.params_json)
+    assert params["reference_ids"] == refs
+    assert params["max_refs"] == 9
+    assert "图1至图3" in run.prompt
+    assert "图4是姿势参考图" in run.prompt
+
+
 async def test_execute_seedream_writes_candidate(client, upload, fake_cloud, monkeypatch):
     insp = upload().json()["id"]
     r = client.post("/api/generate/runs", json=_payload(insp))
@@ -211,6 +230,45 @@ async def test_execute_seedream_writes_candidate(client, upload, fake_cloud, mon
         params = json.loads(run.params_json)
         assert params["ark_request_id"] == "req-test"
         assert "ark_elapsed_s" in params
+
+
+async def test_execute_seedream_sends_all_references(
+    client, upload, fake_cloud, monkeypatch
+):
+    """执行器按提交顺序发送全部参考图，最后追加姿态图。"""
+    refs = [upload().json()["id"] for _ in range(3)]
+    r = client.post(
+        "/api/generate/runs",
+        json=_payload(refs[0], reference_ids=refs),
+    )
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    captured: dict = {}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def generate(self, **kwargs):
+            captured["images"] = kwargs["images"]
+            return SimpleNamespace(
+                image=_png_bytes(),
+                request_id="req-multi",
+                usage={"input_images": 4},
+                elapsed_s=1.0,
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(runner, "SeedreamClient", _FakeClient)
+    async with async_session() as db:
+        run = await db.get(GenerationRun, run_id)
+        task = await db.get(TaskQueue, run.task_id)
+        await runner.execute_image_gen(db, task)
+        await db.refresh(run)
+    assert run.status == "done"
+    assert len(captured["images"]) == 4  # 3 张参考 + 1 张姿态
 
 
 async def test_cloud_daily_budget_rejects_second_run(client, upload, fake_cloud, monkeypatch):

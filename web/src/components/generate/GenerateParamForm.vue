@@ -158,7 +158,7 @@ const cloudCostText = computed(() =>
 )
 
 function onCloudPosesSelected(poses: PoseItem[]): void {
-  // P1-5：云端一期是单人物模板 + 1 张素材图，双人姿态会被合成/截断，选的时候就拦掉
+  // P1-5：云端一期是单人物模板 + 多张同一人物素材，双人姿态会被合成/截断，选的时候就拦掉
   const single = poses.filter((pose) => !(pose.system || '').includes('双人'))
   const dualCount = poses.length - single.length
   if (dualCount > 0) {
@@ -176,7 +176,7 @@ function removeCloudPose(id: string): void {
   if (selectedPose.value?.id === id) selectedPose.value = cloudPoses.value[0] ?? null
 }
 
-// 云端档位固定 i2i + 1 张；切到云端时强制线稿模式并重置张数。
+// 云端档位固定 i2i + 多张参考；切到云端时强制线稿模式并重置张数。
 // 本地/云端各自保存张数与单选姿势，切回来时恢复，避免云端多选把本地状态覆盖掉。
 const localCountBeforeArk = ref(2)
 const localPoseBeforeArk = ref<PoseItem | null>(null)
@@ -322,7 +322,9 @@ const quickBasePrompt = ref('')
 
 /** 生成一段「换姿势」描述（手动插入与一键出图共用；含姿势名/角度，历史里可区分批次） */
 function buildPosePrompt(pose: PoseItem): string {
-  return `保持第 1 张参考图的人物长相、发型与服装不变，按最后一张参考图的姿势（${pose.name}·${pose.angle}）重新生成，${poseFraming(pose.system)}。`
+  const count = refIdsList.value.length
+  const subject = count > 1 ? `前 ${count} 张参考图` : '第 1 张参考图'
+  return `保持${subject}中的人物长相、发型与服装不变，按最后一张参考图的姿势（${pose.name}·${pose.angle}）重新生成，${poseFraming(pose.system)}。`
 }
 
 /** 一键出图的每一轮：套用面板给的姿势/张数/步数 → 切未审查档位 → 复用正常提交流程 */
@@ -483,7 +485,7 @@ const canSubmit = computed(
     !props.active &&
     modelReady.value &&
     (isArk.value
-      ? cloudPoses.value.length >= 1 && refIdsList.value.length === maxRefs.value
+      ? cloudPoses.value.length >= 1 && refIdsList.value.length >= 1 && refCountOk.value
       : kind.value === 't2i' || refCountOk.value),
 )
 
@@ -538,11 +540,11 @@ function onSubmit() {
       Message.warning('云端出图需要先从姿势图库选择至少 1 个姿态')
       return
     }
-    if (refIdsList.value.length !== maxRefs.value) {
-      Message.warning(`云端出图一期需要恰好 ${maxRefs.value} 张素材图作参考`)
+    if (refIdsList.value.length < 1 || refIdsList.value.length > maxRefs.value) {
+      Message.warning(`云端出图需要 1~${maxRefs.value} 张素材图作参考`)
       return
     }
-    // P1-5：双人姿态在单人物模板 + 1 张素材图下必然失败；历史带入的也要拦住
+    // P1-5：双人姿态在单人物模板 + 多张素材图下必然失败；历史带入的也要拦住
     const dualPoses = cloudPoses.value.filter((pose) => (pose.system || '').includes('双人'))
     if (dualPoses.length) {
       Message.error(
@@ -552,7 +554,9 @@ function onSubmit() {
     }
     const payloads: CreateRunPayload[] = cloudPoses.value.map((pose) => ({
       kind: 'i2i',
-      prompt: prompt.value.trim() || '按图2姿势重新拍摄，保持图1人物长相与服装不变',
+      // 云端提示词由后端按参考图数量统一生成（最后一张才是姿态），这里留空即可；
+      // 写死「图1/图2」会在多参考图时把图片序号说错。
+      prompt: prompt.value.trim(),
       count: 1,
       steps: 1,
       seed: 0,
@@ -968,8 +972,8 @@ onMounted(() => {
             <span class="gen-hint">加水印（默认关）</span>
           </div>
           <div class="gen-hint">
-            云端单次固定 1 张，无 seed / 负向词 / 步数；素材图 + 姿态图会上传到火山引擎方舟。
-            当前云端流程固定为 1 张素材图 + 1 张姿态图，模型的多图融合能力不在本期界面上开放。
+            云端单次固定 1 张，无 seed / 负向词 / 步数；1~{{ maxRefs }} 张素材图 + 1
+            张姿态图会上传到火山引擎方舟。
           </div>
         </template>
       </a-collapse-item>

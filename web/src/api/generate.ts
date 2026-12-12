@@ -38,7 +38,7 @@ interface GenerateModelMeta {
   requires_upload?: boolean
   /** 云端一次最多可选的姿态数（本地档位为空） */
   max_poses?: number | null
-  /** 参考素材张数上限（云端素材图只能是 1 张；本地 i2i 最多 10 张） */
+  /** 参考素材张数上限（云端最多 9 张素材 + 1 张姿态；本地 i2i 最多 10 张） */
   max_refs?: number | null
 }
 

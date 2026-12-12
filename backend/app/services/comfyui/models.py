@@ -80,7 +80,8 @@ MODEL_SPECS: dict[str, dict] = {
     # 仅当 ARK_ENABLED=true 且 ARK_API_KEY 非空时才会出现在 /api/generate/models；
     # 默认关闭：素材图 + 姿态图会上传到云端，属于隐私边界变更（见接入方案 §7.2）。
     # 同一套 images/generations 接口，按 model_id 切换方舟模型；价格是估算值，
-    # 含 1 张素材图 + 1 张姿态图（云端按输入图 + 输出图计费），实际以方舟账单为准。
+    # 基础按 1 张素材图 + 1 张姿态图估算；多参考会额外产生输入图费用，实际以方舟账单为准。
+    # max_refs=9：最多 9 张人物参考 + 1 张姿态图 = 10 张输入图（已实测 8 张输入可用）。
     "seedream_5_5": {
         "label": "Doubao-Seedream-5.5",
         "short_label": "Seedream 5.5",
@@ -90,7 +91,7 @@ MODEL_SPECS: dict[str, dict] = {
         "provider": "ark",
         "kind": "i2i",
         "vram_gib": 0,
-        "max_refs": 1,
+        "max_refs": 9,
         "max_poses": 10,
         "defaults": {
             "width": 1536,
@@ -114,7 +115,7 @@ MODEL_SPECS: dict[str, dict] = {
         "provider": "ark",
         "kind": "i2i",
         "vram_gib": 0,
-        "max_refs": 1,
+        "max_refs": 9,
         "max_poses": 10,
         "defaults": {
             "width": 1536,
@@ -138,7 +139,7 @@ MODEL_SPECS: dict[str, dict] = {
         "provider": "ark",
         "kind": "i2i",
         "vram_gib": 0,
-        "max_refs": 1,
+        "max_refs": 9,
         "max_poses": 10,
         "defaults": {
             "width": 1536,
@@ -163,7 +164,7 @@ MODEL_SPECS: dict[str, dict] = {
         "provider": "ark",
         "kind": "i2i",
         "vram_gib": 0,
-        "max_refs": 1,
+        "max_refs": 9,
         "max_poses": 10,
         "defaults": {
             "width": 1536,
@@ -187,7 +188,7 @@ MODEL_SPECS: dict[str, dict] = {
         "provider": "ark",
         "kind": "i2i",
         "vram_gib": 0,
-        "max_refs": 1,
+        "max_refs": 9,
         "max_poses": 10,
         "defaults": {
             "width": 1536,
