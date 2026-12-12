@@ -744,9 +744,12 @@ onMounted(() => {
               {{ m.ready ? '就绪' : probing ? '探测中' : '未就绪' }}
             </span>
           </span>
-          <span class="gen-model-card-name">{{ shortModelLabel(m.label) }}</span>
+          <span v-if="m.provider !== 'ark'" class="gen-model-card-name">
+            {{ shortModelLabel(m.label) }}
+          </span>
           <span class="gen-model-card-desc">{{ modelTaskDesc(m) }}</span>
           <span class="gen-model-card-meta">
+            <a-tag v-if="m.badge" color="arcoblue" size="small">{{ m.badge }}</a-tag>
             <a-tag :color="m.provider === 'ark' ? 'orange' : 'gray'" size="small">
               {{ m.provider === 'ark' ? '云端' : '本地' }}
             </a-tag>

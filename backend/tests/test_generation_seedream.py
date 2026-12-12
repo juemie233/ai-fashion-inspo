@@ -141,6 +141,43 @@ async def test_cloud_enabled_exposes_model_metadata(client, monkeypatch):
     assert cloud["max_poses"] == 3
 
 
+async def test_cloud_catalog_contains_all_seedream_models(client, monkeypatch):
+    """五个 Seedream 云端模型都要出现在目录里，并带真实 Model ID / 描述。"""
+    monkeypatch.setattr(settings, "ark_enabled", True)
+    monkeypatch.setattr(settings, "ark_api_key", "test-key")
+    items = client.get("/api/generate/models").json()["items"]
+    by_key = {item["key"]: item for item in items}
+    expected = {
+        "seedream_5_5": "doubao-seedream-5-5-261028",
+        "seedream_5_0_flash": "doubao-seedream-5-0-flash-260915",
+        "seedream_5_0_pro": "doubao-seedream-5-0-pro-260628",
+        "seedream_5_0_lite": "doubao-seedream-5-0-lite-260128",
+        "seedream_4_5": "doubao-seedream-4-5-251128",
+    }
+    assert set(expected).issubset(by_key)
+    for key, model_id in expected.items():
+        assert by_key[key]["model_id"] == model_id
+        assert by_key[key]["provider"] == "ark"
+        assert by_key[key]["description"]
+    assert by_key["seedream_5_5"]["badge"] == "最新"
+
+
+async def test_create_seedream_run_uses_spec_model_id(client, upload, fake_cloud):
+    """批次按所选档位的 Model ID 入队，不被全局 SEEDREAM_MODEL 覆盖。"""
+    insp = upload().json()["id"]
+    r = client.post(
+        "/api/generate/runs",
+        json=_payload(insp, model_key="seedream_5_5"),
+    )
+    assert r.status_code == 200, r.text
+    async with async_session() as db:
+        run = await db.get(GenerationRun, r.json()["run_id"])
+        params = json.loads(run.params_json)
+    assert run.model_key == "seedream_5_5"
+    assert params["model_id"] == "doubao-seedream-5-5-261028"
+    assert run.workflow_hash == "ark:doubao-seedream-5-5-261028"
+
+
 async def test_execute_seedream_writes_candidate(client, upload, fake_cloud, monkeypatch):
     insp = upload().json()["id"]
     r = client.post("/api/generate/runs", json=_payload(insp))

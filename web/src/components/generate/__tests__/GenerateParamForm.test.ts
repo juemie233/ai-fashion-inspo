@@ -86,7 +86,10 @@ const CLOUD_STATUS: GenerateStatus = {
   models_meta: {
     ...MODELS_META,
     seedream_5_0_flash: {
-      label: '豆包 Seedream 5.0 Flash（云端 · 约 ¥0.12/张）',
+      label: 'Doubao-Seedream-5.0-flash',
+      short_label: 'Seedream 5.0 Flash',
+      description: '快速图像创作，精准编辑，图层拆分与透明背景',
+      model_id: 'doubao-seedream-5-0-flash-260915',
       kind: 'i2i',
       defaults: { width: 1536, height: 2048, steps: 1, cfg: 1 },
       provider: 'ark',
@@ -393,7 +396,7 @@ describe('GenerateParamForm 换姿势', () => {
     await flushPromises()
 
     expect(checkedValue(wrapper as never)).toBe('seedream_5_0_flash')
-    expect(wrapper.text()).toContain('云端换姿势')
+    expect(wrapper.text()).toContain('Seedream 5.0 Flash')
     const picker = wrapper.findComponent({ name: 'PosePickerModal' })
     expect(picker.props('visible')).toBe(true)
     expect(picker.props('selectedId')).toBeUndefined()

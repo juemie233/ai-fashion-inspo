@@ -12,6 +12,10 @@ import type { GenerateStatus } from '@/api/generate'
 interface ModelOption {
   key: string
   label: string
+  shortLabel: string
+  description: string
+  badge: string
+  modelId: string
   kind: 't2i' | 'i2i'
   uncensored: boolean
   notice: string
@@ -38,6 +42,10 @@ const LEGACY_MODELS: ModelOption[] = [
   {
     key: 'z_image_int8',
     label: 'Z-Image-Turbo（文生图）',
+    shortLabel: 'Z-Image-Turbo',
+    description: '',
+    badge: '',
+    modelId: '',
     kind: 't2i',
     uncensored: false,
     notice: '',
@@ -53,6 +61,10 @@ const LEGACY_MODELS: ModelOption[] = [
   {
     key: 'qwen_2_1_i2i',
     label: 'Qwen-Image 2.1（参考图改款）',
+    shortLabel: 'Qwen-Image 2.1',
+    description: '',
+    badge: '',
+    modelId: '',
     kind: 'i2i',
     uncensored: false,
     notice: '',
@@ -75,6 +87,10 @@ function toOptions(
   return Object.entries(meta ?? {}).map<ModelOption>(([key, m]) => ({
     key,
     label: m.label,
+    shortLabel: m.short_label || m.label,
+    description: m.description || '',
+    badge: m.badge || '',
+    modelId: m.model_id || '',
     kind: m.kind === 'i2i' ? 'i2i' : 't2i',
     uncensored: m.uncensored === true,
     notice: m.notice || '',
@@ -162,13 +178,13 @@ export function useGenerateModelSelection(props: ModelSelectionProps) {
 
   /** 卡片标题用「任务」而不是模型名 */
   function modelTaskTitle(m: ModelOption): string {
-    if (m.provider === 'ark') return '云端换姿势'
+    if (m.provider === 'ark') return m.shortLabel || '云端图生图'
     if (m.uncensored) return '未审查改款'
     return m.kind === 't2i' ? '文生图' : '参考图改款'
   }
 
   function modelTaskDesc(m: ModelOption): string {
-    if (m.provider === 'ark') return '素材图 + 姿态图，上传云端'
+    if (m.provider === 'ark') return m.description || '素材图 + 姿态图，上传云端'
     if (m.uncensored) return '无内容过滤的参考图改款'
     return m.kind === 't2i' ? '只写描述，从零生成' : '用现有素材改服装/场景'
   }

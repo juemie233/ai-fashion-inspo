@@ -59,6 +59,10 @@ async def generate_status() -> dict:
     data["models_meta"] = {
         key: {
             "label": spec["label"],
+            "short_label": spec.get("short_label") or spec["label"],
+            "description": spec.get("description"),
+            "badge": spec.get("badge"),
+            "model_id": spec.get("model_id"),
             "kind": spec["kind"],
             "defaults": spec["defaults"],
             # 未审查档位必须在选择前就能看出来（前端据此打标 + 弹风险提示）
@@ -90,6 +94,10 @@ async def generate_models() -> dict:
             {
                 "key": key,
                 "label": spec["label"],
+                "short_label": spec.get("short_label") or spec["label"],
+                "description": spec.get("description"),
+                "badge": spec.get("badge"),
+                "model_id": spec.get("model_id"),
                 "kind": spec["kind"],
                 "defaults": spec["defaults"],
                 "max_pixels": spec.get("max_pixels"),

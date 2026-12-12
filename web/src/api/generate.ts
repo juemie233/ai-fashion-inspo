@@ -12,6 +12,14 @@ import apiClient from '@/api/client'
  */
 interface GenerateModelMeta {
   label: string
+  /** 卡片短标题（云端模型名，避免五张卡片标题全相同） */
+  short_label?: string | null
+  /** 能力描述（随档位走后端，避免前端写死模型文案） */
+  description?: string | null
+  /** 角标（如「最新」） */
+  badge?: string | null
+  /** 方舟真实 Model ID（云端档位；本地档位为空） */
+  model_id?: string | null
   kind: string
   defaults: Record<string, number | string>
   /** 无内容安全过滤的权重：前端据此打「未审查」标并提示风险 */

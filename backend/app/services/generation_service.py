@@ -467,6 +467,7 @@ async def _create_ark_run(
                 )
 
         # P1-3：云端没有 seed（每次随机），不写假的 seed_base/seeds；响应 seed=None。
+        model_id = str(spec.get("model_id") or settings.seedream_model)
         params = {
             "width": width,
             "height": height,
@@ -483,7 +484,7 @@ async def _create_ark_run(
             "provider": "ark",
             "size": size,
             "watermark": bool(payload.get("watermark") or False),
-            "model_id": settings.seedream_model,
+            "model_id": model_id,
             "cost_per_image_cny": cost,
         }
         run = GenerationRun(
@@ -494,7 +495,7 @@ async def _create_ark_run(
             params_json=json.dumps(params, ensure_ascii=False),
             model_key=model_key,
             workflow_name="ark_seedream",
-            workflow_hash=f"ark:{settings.seedream_model}",
+            workflow_hash=f"ark:{model_id}",
             reference_ids=json.dumps(ref_ids),
             group_id=str(payload.get("group_id") or "").strip() or None,
             batch_dir="",
