@@ -9,7 +9,6 @@
 
 import json
 from io import BytesIO
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -241,8 +240,9 @@ async def test_confirm_import_then_idempotent(client):
         assert len(rows) == 1
         assert rows[0].source_type == "generated"
         assert rows[0].is_ai_generated is True
-        # 本地 ComfyUI 出图默认通过审核；云端 Seedream 仍 pending
+        # 本地 ComfyUI 与云端 Seedream 出图都默认通过审核
         assert rows[0].quality_status == "approved"
+        assert rows[0].quality_reviewed_by == "auto"
         assert rows[0].caption == "测试入库"
 
         second = await generation_service.confirm_import(db, run_id, ["01_seed-1.png"])
@@ -251,10 +251,7 @@ async def test_confirm_import_then_idempotent(client):
 
 
 def test_quality_status_generated_always_approved():
-    local = SimpleNamespace(model_key="z_image_int8", workflow_name="z_image_t2i")
-    cloud = SimpleNamespace(model_key="seedream_5_0_flash", workflow_name="ark_seedream")
-    assert generation_service._quality_status_for_run(local) == "approved"
-    assert generation_service._quality_status_for_run(cloud) == "approved"
+    assert generation_service._generated_quality_status() == "approved"
 
 
 async def test_confirm_import_copies_reference_bloggers(client):
@@ -265,11 +262,20 @@ async def test_confirm_import_copies_reference_bloggers(client):
     await _add_reference_image(ref_id)
     async with async_session() as db:
         blogger = Blogger(name="归属测试博主", platform="douyin")
+        second_blogger = Blogger(name="共同出镜博主", platform="douyin")
         db.add(blogger)
+        db.add(second_blogger)
         await db.flush()
         db.add(
             InspirationBlogger(
                 inspiration_id=ref_id, blogger_id=blogger.id, confidence=0.9
+            )
+        )
+        db.add(
+            InspirationBlogger(
+                inspiration_id=ref_id,
+                blogger_id=second_blogger.id,
+                confidence=0.7,
             )
         )
         await db.commit()
@@ -298,7 +304,56 @@ async def test_confirm_import_copies_reference_bloggers(client):
                 )
             )
         ).scalars().all()
-        assert links == [blogger.id]
+        assert set(links) == {blogger.id, second_blogger.id}
+
+
+async def test_confirm_import_tolerates_non_list_reference_ids(client):
+    """历史/异常数据里的 reference_ids 不是数组时不能把整批入库搞失败。"""
+    async with async_session() as db:
+        out = await generation_service.create_run(db, {"prompt": "坏参考数据"})
+        run = await db.get(GenerationRun, out["run_id"])
+        run.reference_ids = "123"
+        await db.commit()
+        folder = settings.storage_root / f"generated/{out['run_id']}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "01_seed-1.png").write_bytes(_png_bytes("green"))
+
+        imported = await generation_service.confirm_import(
+            db, out["run_id"], ["01_seed-1.png"]
+        )
+    assert imported["imported"] == 1
+
+
+async def test_confirm_import_rolls_back_when_blogger_copy_fails(client, monkeypatch):
+    """博主归属复制失败时必须回滚入库并清理文件，不能留下半条素材。"""
+    ref_id = "ref-copy-fail"
+    await _add_reference_image(ref_id)
+    async with async_session() as db:
+        out = await generation_service.create_run(
+            db,
+            {"kind": "i2i", "prompt": "归属复制失败", "reference_ids": [ref_id]},
+        )
+        folder = settings.storage_root / f"generated/{out['run_id']}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "01_seed-1.png").write_bytes(_png_bytes("yellow"))
+
+        async def _boom(*_args, **_kwargs):
+            raise RuntimeError("模拟归属复制失败")
+
+        monkeypatch.setattr(generation_service, "_copy_reference_bloggers", _boom)
+        with pytest.raises(RuntimeError):
+            await generation_service.confirm_import(
+                db, out["run_id"], ["01_seed-1.png"]
+            )
+
+        rows = (
+            await db.execute(
+                select(Inspiration).where(
+                    Inspiration.generation_run_id == out["run_id"]
+                )
+            )
+        ).scalars().all()
+    assert rows == []
 
 
 async def test_list_candidates_marks_imported(client):

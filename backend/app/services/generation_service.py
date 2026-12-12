@@ -277,7 +277,7 @@ def _model_provider(spec: dict) -> str:
     return str(spec.get("provider") or "comfyui")
 
 
-def _quality_status_for_run(_run: GenerationRun) -> str:
+def _generated_quality_status() -> str:
     """出图入库的默认质量状态：本地 ComfyUI 与云端 Seedream 都直接通过。"""
     return "approved"
 
@@ -285,7 +285,11 @@ def _quality_status_for_run(_run: GenerationRun) -> str:
 async def _copy_reference_bloggers(
     db: AsyncSession, inspiration_id: str, reference_ids: list[str]
 ) -> None:
-    """把参考素材的穿搭博主归属复制到新生成素材上（同一博主取最高置信度）。"""
+    """把参考素材的穿搭博主归属复制到新生成素材上。
+
+    多张参考图来自不同博主时，生成图会同时归属这些博主（每个博主取最高置信度）；
+    产品语义是「多图融合时保留全部贡献博主」，不是只取第一张。
+    """
     if not reference_ids:
         return
     rows = (
@@ -801,11 +805,14 @@ async def confirm_import(
 
     folder = _run_dir(run)
     imported_ids: list[str] = []
-    quality_status = _quality_status_for_run(run)
+    quality_status = _generated_quality_status()
     try:
-        reference_ids = [str(x) for x in (json.loads(run.reference_ids or "[]") or [])]
+        raw_reference_ids = json.loads(run.reference_ids or "[]")
     except (TypeError, ValueError):
-        reference_ids = []
+        raw_reference_ids = []
+    if not isinstance(raw_reference_ids, list):
+        raw_reference_ids = []
+    reference_ids = [str(x) for x in raw_reference_ids]
     # 本次已入库素材的 (file_path, thumbnail_path)：任一后续条目失败时要把它们的文件删掉，
     # 否则「文件已复制、DB 行随事务回滚」→ 磁盘上留孤儿图（找不到、也占空间）
     created_files: list[tuple[str, str | None]] = []
@@ -826,6 +833,7 @@ async def confirm_import(
                 tag_ids=tag_ids,
                 caption=run.prompt if caption_from_prompt else None,
                 quality_status=quality_status,
+                quality_reviewed_by="auto",
             )
             imported_ids.append(insp.id)
             created_files.append((insp.file_path, insp.thumbnail_path))

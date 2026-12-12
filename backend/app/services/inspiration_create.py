@@ -126,6 +126,7 @@ async def create_inspiration_from_file(
     tag_ids: list[int] | None = None,
     caption: str | None = None,
     quality_status: str = "pending",
+    quality_reviewed_by: str | None = None,
 ) -> Inspiration:
     """把**磁盘上已有的图片**入库（本地出图的确认入库走这里）。
 
@@ -149,6 +150,7 @@ async def create_inspiration_from_file(
         tag_ids: 可选，入库时直接关联的标签。
         caption: 可选，正文/描述（生成图可存 prompt，便于后续检索）。
         quality_status: 入库时的质量状态；默认 pending，出图确认入库传 approved。
+        quality_reviewed_by: 审核来源；默认 None，出图自动通过传 auto，便于审计。
 
     Raises:
         HTTPException(409): 内容已存在。
@@ -186,6 +188,7 @@ async def create_inspiration_from_file(
             content_hash=content_hash,
             media_type="image",
             quality_status=quality_status,
+            quality_reviewed_by=quality_reviewed_by,
             is_ai_generated=is_ai_generated,
             generation_run_id=generation_run_id,
             caption=caption,
