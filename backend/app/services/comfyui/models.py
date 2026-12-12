@@ -80,7 +80,7 @@ MODEL_SPECS: dict[str, dict] = {
     # 仅当 ARK_ENABLED=true 且 ARK_API_KEY 非空时才会出现在 /api/generate/models；
     # 默认关闭：素材图 + 姿态图会上传到云端，属于隐私边界变更（见接入方案 §7.2）。
     # 同一套 images/generations 接口，按 model_id 切换方舟模型；价格是估算值，
-    # 实际以方舟账单为准（前端只展示「约 ¥xx/张」）。
+    # 含 1 张素材图 + 1 张姿态图（云端按输入图 + 输出图计费），实际以方舟账单为准。
     "seedream_5_5": {
         "label": "Doubao-Seedream-5.5",
         "short_label": "Seedream 5.5",
@@ -101,7 +101,7 @@ MODEL_SPECS: dict[str, dict] = {
             "scheduler": "ark",
             "shift": 0.0,
         },
-        "cost_per_image_cny": 0.13,
+        "cost_per_image_cny": 0.23,
         "supports_seed": False,
         "supports_negative": False,
         "requires_upload": True,
@@ -149,7 +149,7 @@ MODEL_SPECS: dict[str, dict] = {
             "scheduler": "ark",
             "shift": 0.0,
         },
-        "cost_per_image_cny": 0.30,
+        "cost_per_image_cny": 0.32,
         "supports_seed": False,
         "supports_negative": False,
         "requires_upload": True,
@@ -158,7 +158,8 @@ MODEL_SPECS: dict[str, dict] = {
         "label": "Doubao-Seedream-5.0-lite",
         "short_label": "Seedream 5.0 Lite",
         "description": "更智能可控创作，实时检索，更强一致性保持",
-        "model_id": "doubao-seedream-5-0-lite-260128",
+        # 方舟模型广场的 lite 入口当前使用该 ID；部分旧文档也接受带 -lite- 的别名。
+        "model_id": "doubao-seedream-5-0-260128",
         "provider": "ark",
         "kind": "i2i",
         "vram_gib": 0,
@@ -173,7 +174,7 @@ MODEL_SPECS: dict[str, dict] = {
             "scheduler": "ark",
             "shift": 0.0,
         },
-        "cost_per_image_cny": 0.22,
+        "cost_per_image_cny": 0.24,
         "supports_seed": False,
         "supports_negative": False,
         "requires_upload": True,
@@ -197,12 +198,20 @@ MODEL_SPECS: dict[str, dict] = {
             "scheduler": "ark",
             "shift": 0.0,
         },
-        "cost_per_image_cny": 0.25,
+        "cost_per_image_cny": 0.27,
         "supports_seed": False,
         "supports_negative": False,
         "requires_upload": True,
     },
 }
+
+_ARK_MODEL_NOTICE = (
+    "云端模型需在火山方舟账户中开通；页面「已配置」只代表本机 Ark 开关和 Key 已设置，"
+    "实际可用性以方舟控制台与调用结果为准。"
+)
+for _ark_key, _ark_spec in MODEL_SPECS.items():
+    if str(_ark_spec.get("provider") or "comfyui") == "ark":
+        _ark_spec.setdefault("notice", _ARK_MODEL_NOTICE)
 
 """参数硬上限（服务端校验，不信任前端；命令行工具同样受它约束）。
 

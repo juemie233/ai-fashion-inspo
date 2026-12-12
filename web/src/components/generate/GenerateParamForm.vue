@@ -741,7 +741,9 @@ onMounted(() => {
             <span class="gen-model-card-title">{{ modelTaskTitle(m) }}</span>
             <span class="gen-model-state" :class="{ 'is-ready': m.ready }">
               <span class="gen-model-dot" />
-              {{ m.ready ? '就绪' : probing ? '探测中' : '未就绪' }}
+              {{
+                m.ready ? (m.provider === 'ark' ? '已配置' : '就绪') : probing ? '探测中' : '未就绪'
+              }}
             </span>
           </span>
           <span v-if="m.provider !== 'ark'" class="gen-model-card-name">
@@ -763,7 +765,11 @@ onMounted(() => {
     <div v-if="probing && allModels.length" class="gen-hint gen-model-loading">
       档位已列出（用上次的目录），就绪状态正在探测…
     </div>
-    <a-alert v-if="currentModel?.uncensored" type="warning" class="gen-alert gen-alert--tight">
+    <a-alert
+      v-if="currentModel?.notice"
+      :type="currentModel?.uncensored ? 'warning' : 'info'"
+      class="gen-alert gen-alert--tight"
+    >
       {{ currentModel.notice || '该档位使用无内容安全过滤的权重。' }}
     </a-alert>
 
@@ -963,6 +969,7 @@ onMounted(() => {
           </div>
           <div class="gen-hint">
             云端单次固定 1 张，无 seed / 负向词 / 步数；素材图 + 姿态图会上传到火山引擎方舟。
+            当前云端流程固定为 1 张素材图 + 1 张姿态图，模型的多图融合能力不在本期界面上开放。
           </div>
         </template>
       </a-collapse-item>

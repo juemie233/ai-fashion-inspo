@@ -40,11 +40,20 @@ router = APIRouter(prefix="/api/generate", tags=["generate"])
 
 def _visible_model_specs() -> list[tuple[str, dict]]:
     """对前端可见的档位：云端档位在未启用/未配置 key 时隐藏（不建任务、不入队）。"""
+    allowed_ark = {
+        item.strip()
+        for item in (settings.ark_model_allowlist or "").split(",")
+        if item.strip()
+    }
     return [
         (key, spec)
         for key, spec in probe_service.MODEL_SPECS.items()
         if str(spec.get("provider") or "comfyui") != "ark"
-        or (settings.ark_enabled and bool(settings.ark_api_key))
+        or (
+            settings.ark_enabled
+            and bool(settings.ark_api_key)
+            and (not allowed_ark or key in allowed_ark)
+        )
     ]
 
 

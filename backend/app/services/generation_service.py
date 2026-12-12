@@ -365,15 +365,20 @@ def _ark_budget_day_start() -> datetime:
     return local_midnight.astimezone(UTC).replace(tzinfo=None)
 
 
-async def ark_budget_used(db: AsyncSession, model_key: str) -> int:
-    """当天（本地日）已创建的该档位批次数（含排队/失败，按批计费口径）。"""
+async def ark_budget_used(db: AsyncSession, model_key: str | None = None) -> int:
+    """当天（本地日）已创建的所有 Seedream 云端批次数（含排队/失败）。
+
+    预算必须跨模型合计：五款 Seedream 共用同一份 ``SEEDREAM_DAILY_BUDGET_CNY``，
+    不能每个档位各算一份（否则五款模型会把日预算放大 5 倍）。
+    ``model_key`` 仅为兼容旧调用保留，不参与过滤。
+    """
     day_start = _ark_budget_day_start()
     used = (
         await db.execute(
             select(func.count())
             .select_from(GenerationRun)
             .where(
-                GenerationRun.model_key == model_key,
+                GenerationRun.model_key.like("seedream%"),
                 GenerationRun.created_at >= day_start,
             )
         )

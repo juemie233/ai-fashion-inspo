@@ -220,14 +220,19 @@ class TestArkBudget:
         )
         assert day_start == local_midnight.astimezone(UTC).replace(tzinfo=None)
 
-    async def test_used_counts_today_same_model_only(self, client):
-        await _run(model_key="seedream")
-        await _run(model_key="seedream")
+    async def test_used_counts_all_seedream_models_today(self, client):
+        await _run(model_key="seedream_5_0_flash")
+        await _run(model_key="seedream_5_5")
+        await _run(model_key="seedream_4_5")
         await _run(model_key="z_image_int8")
-        await _run(model_key="seedream", created_at=utcnow() - timedelta(days=2))
+        await _run(
+            model_key="seedream_5_0_flash",
+            created_at=utcnow() - timedelta(days=2),
+        )
 
         async with async_session() as db:
-            assert await gen.ark_budget_used(db, "seedream") == 2
+            # 预算跨模型合计，不能五个模型各算一份
+            assert await gen.ark_budget_used(db, "seedream_5_0_flash") == 3
 
     async def test_exceeded_branches(self, client, monkeypatch):
         await _run(model_key="seedream")

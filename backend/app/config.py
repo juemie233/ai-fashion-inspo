@@ -142,7 +142,12 @@ class Settings(BaseSettings):
     ark_enabled: bool = False
     ark_api_key: str = ""
     ark_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
+    # 旧版兜底 Model ID：正常由 MODEL_SPECS 每个档位自己的 model_id 决定；
+    # 只有档位缺少 model_id 时才用它（保留给自定义/旧档位）。
     seedream_model: str = "doubao-seedream-5-0-flash-260915"
+    # 允许出现在出图页的云端档位 key，逗号分隔；留空=全部（按 MODEL_SPECS）。
+    # 方舟账户只开通部分模型时，在这里填已开通的 key，避免界面显示「已就绪」却调用失败。
+    ark_model_allowlist: str = ""
     seedream_timeout: float = 120.0
     # 单次云端生成请求的重试次数（含第一次；429/5xx/短时网络错误才重试）。
     # 下载结果单独重试（见 seedream_client.DOWNLOAD_ATTEMPTS），不重新生成、不重复计费。

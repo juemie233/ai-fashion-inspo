@@ -109,6 +109,82 @@ const CLOUD_STATUS: GenerateStatus = {
   },
 }
 
+/** 五款 Seedream 云端模型同时存在时的目录（仅 UI 渲染用，就绪状态统一为 ok） */
+const FIVE_CLOUD_STATUS: GenerateStatus = {
+  ...CLOUD_STATUS,
+  models: {
+    ...CLOUD_STATUS.models,
+    seedream_5_5: 'ok',
+    seedream_5_0_pro: 'ok',
+    seedream_5_0_lite: 'ok',
+    seedream_4_5: 'ok',
+  },
+  models_meta: {
+    ...CLOUD_STATUS.models_meta,
+    seedream_5_5: {
+      label: 'Doubao-Seedream-5.5',
+      short_label: 'Seedream 5.5',
+      description: '编辑更稳，支持透明背景与可编辑图层',
+      badge: '最新',
+      model_id: 'doubao-seedream-5-5-261028',
+      kind: 'i2i',
+      defaults: {},
+      provider: 'ark',
+      cost_per_image_cny: 0.23,
+      supports_seed: false,
+      supports_negative: false,
+      requires_upload: true,
+      max_poses: 10,
+      max_refs: 1,
+    },
+    seedream_5_0_pro: {
+      label: 'Doubao-Seedream-5.0-pro',
+      short_label: 'Seedream 5.0 Pro',
+      description: '精准图像编辑，解锁图层自由',
+      model_id: 'doubao-seedream-5-0-pro-260628',
+      kind: 'i2i',
+      defaults: {},
+      provider: 'ark',
+      cost_per_image_cny: 0.32,
+      supports_seed: false,
+      supports_negative: false,
+      requires_upload: true,
+      max_poses: 10,
+      max_refs: 1,
+    },
+    seedream_5_0_lite: {
+      label: 'Doubao-Seedream-5.0-lite',
+      short_label: 'Seedream 5.0 Lite',
+      description: '更智能可控创作，实时检索',
+      model_id: 'doubao-seedream-5-0-260128',
+      kind: 'i2i',
+      defaults: {},
+      provider: 'ark',
+      cost_per_image_cny: 0.24,
+      supports_seed: false,
+      supports_negative: false,
+      requires_upload: true,
+      max_poses: 10,
+      max_refs: 1,
+    },
+    seedream_4_5: {
+      label: 'Doubao-Seedream-4.5',
+      short_label: 'Seedream 4.5',
+      description: '多图稳定融合，4K 超高清',
+      model_id: 'doubao-seedream-4-5-251128',
+      kind: 'i2i',
+      defaults: {},
+      provider: 'ark',
+      cost_per_image_cny: 0.27,
+      supports_seed: false,
+      supports_negative: false,
+      requires_upload: true,
+      max_poses: 10,
+      max_refs: 1,
+    },
+  },
+}
+
 function mountForm(props: Record<string, unknown> = {}) {
   return mount(GenerateParamForm, {
     props: {
@@ -563,6 +639,24 @@ describe('GenerateParamForm 一键出图', () => {
 })
 
 describe('云端 Seedream 档位', () => {
+  it('同时展示五款 Seedream 模型、能力描述与「最新」角标', async () => {
+    const wrapper = mountForm({ status: FIVE_CLOUD_STATUS })
+    await flushPromises()
+
+    for (const name of [
+      'Seedream 5.5',
+      'Seedream 5.0 Flash',
+      'Seedream 5.0 Pro',
+      'Seedream 5.0 Lite',
+      'Seedream 4.5',
+    ]) {
+      expect(wrapper.text()).toContain(name)
+    }
+    expect(wrapper.text()).toContain('最新')
+    expect(wrapper.text()).toContain('支持透明背景与可编辑图层')
+    wrapper.unmount()
+  })
+
   it('选中云端档位后隐藏步数/seed，显示云端费用与隐私说明', async () => {
     const wrapper = mountForm({
       status: CLOUD_STATUS,

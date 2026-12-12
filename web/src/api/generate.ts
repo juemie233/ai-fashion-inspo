@@ -60,6 +60,10 @@ export interface GenerateStatus {
     ready: boolean
     reason: string | null
     model: string
+    /** 兼容旧字段；新代码优先用 default_model / models */
+    default_model?: string
+    /** {档位 key: 方舟 Model ID}，便于排查实际调用模型 */
+    models?: Record<string, string | null>
     base_url: string
   }
 }

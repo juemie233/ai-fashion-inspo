@@ -127,6 +127,12 @@ def _ark_probe_status() -> dict:
         "ready": ready,
         "reason": reason,
         "model": settings.seedream_model,
+        "default_model": settings.seedream_model,
+        "models": {
+            key: spec.get("model_id")
+            for key, spec in MODEL_SPECS.items()
+            if str(spec.get("provider") or "comfyui") == "ark"
+        },
         "base_url": settings.ark_base_url,
     }
 

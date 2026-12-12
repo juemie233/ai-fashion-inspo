@@ -151,7 +151,7 @@ async def test_cloud_catalog_contains_all_seedream_models(client, monkeypatch):
         "seedream_5_5": "doubao-seedream-5-5-261028",
         "seedream_5_0_flash": "doubao-seedream-5-0-flash-260915",
         "seedream_5_0_pro": "doubao-seedream-5-0-pro-260628",
-        "seedream_5_0_lite": "doubao-seedream-5-0-lite-260128",
+        "seedream_5_0_lite": "doubao-seedream-5-0-260128",
         "seedream_4_5": "doubao-seedream-4-5-251128",
     }
     assert set(expected).issubset(by_key)
@@ -226,12 +226,27 @@ async def test_cloud_daily_budget_rejects_second_run(client, upload, fake_cloud,
     assert "预算" in second.text
 
 
+async def test_cloud_allowlist_filters_models(client, monkeypatch):
+    """只展示账户已开通的云端档位；留空仍展示全部。"""
+    monkeypatch.setattr(settings, "ark_enabled", True)
+    monkeypatch.setattr(settings, "ark_api_key", "test-key")
+    monkeypatch.setattr(settings, "ark_model_allowlist", "seedream_5_0_flash")
+
+    keys = {
+        item["key"]
+        for item in client.get("/api/generate/models").json()["items"]
+        if item["provider"] == "ark"
+    }
+    assert keys == {"seedream_5_0_flash"}
+
+
 async def test_cloud_status_reports_ark_ready(client, monkeypatch):
     monkeypatch.setattr(settings, "ark_enabled", True)
     monkeypatch.setattr(settings, "ark_api_key", "test-key")
     status = client.get("/api/generate/status").json()
     assert status["ark"]["ready"] is True
     assert status["ark"]["model"] == settings.seedream_model
+    assert status["ark"]["models"]["seedream_5_5"] == "doubao-seedream-5-5-261028"
 
 
 # ── 2026-11-03 评审修复：P0-1/P0-2/P1-3/P1-4/P1-5/P2-2/P2-3/P2-4 ──
