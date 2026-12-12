@@ -1037,6 +1037,44 @@ async def test_resolve_douyin_profile_refuses_id_taken_by_another_blogger(
     assert (await _blogger_row(owner["id"])).platform_user_id == "MS4wLy_taken"
 
 
+async def test_resolve_douyin_profile_does_not_rename_if_id_taken(
+    client, upload, tmp_path, monkeypatch
+):
+    """反向校验失败时不能留下「名字已改、资料没补」的半成品。"""
+    from app.services.blogger_enrichment_service import resolve_douyin_profile
+
+    patch_f2(monkeypatch, "DEFAULT_F2_DIR", tmp_path / "无f2库")
+    aweme = "7624898240707091964"
+    _create_douyin_blogger(client, "占用者", platform_user_id="MS4wLy_taken_2")
+
+    def fake_resolve(f2_dir, aweme_id, work_url=None, **kwargs):
+        return {
+            "ok": True,
+            "sec_user_id": "MS4wLy_taken_2",
+            "nickname": "反查新名字",
+            "ip_location": "浙江",
+            "detected": "user_info_new",
+            "rc": 0,
+            "cmd": [],
+            "reason": "",
+        }
+
+    patch_f2(monkeypatch, "resolve_f2_author_by_aweme", fake_resolve)
+    blogger = _create_douyin_blogger(client, "旧名字")
+    await _attach_douyin_work(client, upload, blogger["id"], f"f2:{aweme}#image1", None)
+
+    async with async_session() as db:
+        row = await db.get(Blogger, blogger["id"])
+        result = await resolve_douyin_profile(
+            db, row, max_works=1, rename_on_mismatch=True
+        )
+
+    assert result["ok"] is False
+    saved = await _blogger_row(blogger["id"])
+    assert saved.name == "旧名字"
+    assert saved.platform_user_id is None
+
+
 async def test_resolve_douyin_profile_without_work_reports_reason(
     client, tmp_path, monkeypatch
 ):

@@ -801,14 +801,12 @@ async def resolve_douyin_profile(
         attempts.append(attempt)
         if not result.get("ok") or not sec_user_id:
             continue
-        if f2.normalize_author(f2_nickname) != key:
+        name_mismatch = f2.normalize_author(f2_nickname) != key
+        if name_mismatch:
             # 反查到的作者 ≠ 这位博主：默认不写库。
             # 显式开启 rename_on_mismatch 时，作品本身已经挂在博主名下（来自收藏/点赞），
             # 视为同名账号改名，直接以 f2 反查到的作者名为准。
-            if not (
-                rename_on_mismatch
-                and await _rename_blogger_if_safe(db, blogger, f2_nickname)
-            ):
+            if not rename_on_mismatch:
                 attempts[-1]["reason"] = (
                     f"反查到的作者是「{f2_nickname}」，与博主名「{blogger.name}」不一致，"
                     "已放弃写入（未开启自动改名）"
@@ -824,6 +822,10 @@ async def resolve_douyin_profile(
             attempts[-1]["reason"] = "该账号已绑定到另一位博主，不重复绑定"
             continue
 
+        # 改名放在所有占用/身份校验之后、_apply（内部会 commit）之前：
+        # 反查失败或被别的博主占用时不会留下「名字已改、资料没补」的半成品。
+        if name_mismatch:
+            await _rename_blogger_if_safe(db, blogger, f2_nickname)
         await _apply_resolved_profile(
             db, blogger, sec_user_id, str(result.get("ip_location") or "")
         )

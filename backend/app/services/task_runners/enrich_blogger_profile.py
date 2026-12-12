@@ -203,6 +203,11 @@ async def execute_enrich_blogger_profile(db: AsyncSession, task: TaskQueue) -> N
                 if deep_enabled and _douyin_profile_missing(blogger):
                     if deep_attempted < DEEP_ENRICH_MAX_PER_TASK:
                         deep_attempted += 1
+                        before_deep = (
+                            str(blogger.platform_user_id or "").strip(),
+                            str(blogger.profile_url or "").strip(),
+                            str(blogger.ip_location or "").strip(),
+                        )
                         deep_result = await resolve_douyin_profile(
                             db,
                             blogger,
@@ -212,17 +217,39 @@ async def execute_enrich_blogger_profile(db: AsyncSession, task: TaskQueue) -> N
                             browser_fallback=True,
                         )
                         if deep_result.get("ok"):
-                            deep_updated += 1
-                            result = {
-                                **result,
-                                "status": "updated",
-                                "reason": "",
-                                "updated_fields": sorted(
-                                    set(result.get("updated_fields") or [])
-                                    | {"sec_user_id", "profile_url", "ip_location"}
-                                ),
-                                "deep_source": deep_result.get("source") or "",
+                            await db.refresh(blogger)
+                            after_deep = (
+                                str(blogger.platform_user_id or "").strip(),
+                                str(blogger.profile_url or "").strip(),
+                                str(blogger.ip_location or "").strip(),
+                            )
+                            changed_fields = {
+                                key
+                                for key, before, after in zip(
+                                    ("sec_user_id", "profile_url", "ip_location"),
+                                    before_deep,
+                                    after_deep,
+                                    strict=True,
+                                )
+                                if after and after != before
                             }
+                            if changed_fields:
+                                deep_updated += 1
+                                merged_fields = set(
+                                    result.get("updated_fields") or []
+                                ) | changed_fields
+                                result = {
+                                    **result,
+                                    "status": "updated",
+                                    "reason": "",
+                                    "updated_fields": sorted(merged_fields),
+                                    "deep_source": deep_result.get("source") or "",
+                                }
+                            else:
+                                result = {
+                                    **result,
+                                    "deep_source": deep_result.get("source") or "",
+                                }
                         else:
                             result = {
                                 **result,

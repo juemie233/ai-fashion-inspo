@@ -147,6 +147,19 @@ function handleCardClick(event?: MouseEvent | KeyboardEvent) {
   goToDetail()
 }
 
+/** 键盘主操作：Enter 打开/勾选；Space 只有选择模式才拦截，否则保留页面滚动 */
+function handleCardKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    handleCardClick(event)
+    return
+  }
+  if (event.key === ' ' && props.selectable) {
+    event.preventDefault()
+    handleCardClick()
+  }
+}
+
 /** 鼠标中键（auxclick button===1）：非选择模式强制新标签；选择模式只勾选 */
 function handleCardAuxClick(event: MouseEvent) {
   if (event.button !== 1) return
@@ -227,8 +240,7 @@ function openDetail() {
       :aria-checked="selectable ? selected : undefined"
       :aria-label="cardAriaLabel"
       @click.prevent.stop="handleCardClick"
-      @keydown.enter.prevent.stop="handleCardClick"
-      @keydown.space.prevent="selectable && handleCardClick()"
+      @keydown="handleCardKeydown"
     />
 
     <!-- 缩略图 / 视频首帧 -->
