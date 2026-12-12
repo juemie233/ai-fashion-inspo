@@ -433,6 +433,16 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
                 # 外部已置为 cancelled：补一次终态广播（paused 不在事件契约内，不广播）
                 if task.status == "cancelled":
                     await _broadcast_task_event(task, "cancelled", error=task.error)
+                # paused/cancelled 的旧执行器在批次边界返回后，清掉认领信息：
+                # 这是「暂停已确认」的信号；恢复/删除 API 只接受已确认的 paused。
+                if task.status in ("paused", "cancelled"):
+                    ack_stmt = update(TaskQueue).where(TaskQueue.id == task.id)
+                    if worker_id:
+                        ack_stmt = ack_stmt.where(TaskQueue.claimed_by == worker_id)
+                    await db.execute(
+                        ack_stmt.values(claimed_by=None, heartbeat_at=None)
+                    )
+                    await _commit_with_retry(db)
                 await _finish_foreign_run_log(
                     db, run_log_id, task, error="任务执行期间被外部取消/暂停/接管"
                 )

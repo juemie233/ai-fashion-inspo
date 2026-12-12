@@ -3,6 +3,7 @@
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from starlette.requests import Request
 
 from app.config import settings
@@ -79,6 +80,20 @@ def test_destructive_requires_key(client, monkeypatch):
     assert r.status_code == 200
 
 
+def test_websocket_requires_same_api_key(client, monkeypatch):
+    """WS 不能绕过 HTTP 认证：配置 key 后无 key 建连 1008，带 key 可 ping/pong。"""
+    monkeypatch.setattr(settings, "api_key", TEST_KEY)
+
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/ws"):
+            pass
+    assert exc.value.code == 1008
+
+    with client.websocket_connect(f"/ws?api_key={TEST_KEY}") as ws:
+        ws.send_text("ping")
+        assert ws.receive_text() == "pong"
+
+
 def test_read_endpoints_unaffected(client, monkeypatch):
     """读接口不受认证影响。"""
     monkeypatch.setattr(settings, "api_key", TEST_KEY)
@@ -114,6 +129,20 @@ def test_other_destructive_endpoints(client, monkeypatch):
     # 任务队列历史记录删除（破坏性接口）
     r = client.delete("/api/tasks/1")
     assert r.status_code == 401
+
+    # 博主批量删除/头像/人脸、素材人脸框、标签别名：均会物理删除数据或文件
+    assert client.post("/api/bloggers/batch/delete", json={"ids": [1]}).status_code == 401
+    assert client.post("/api/bloggers/avatars/clear", json={}).status_code == 401
+    assert client.delete("/api/bloggers/1/avatar").status_code == 401
+    assert client.delete("/api/bloggers/1/face").status_code == 401
+    assert (
+        client.delete("/api/inspirations/ref-1/face-detections/1").status_code == 401
+    )
+    assert client.delete("/api/tags/aliases/1").status_code == 401
+    assert client.post("/api/scraper/f2-tasks/1/rollback", json={}).status_code == 401
+    assert client.post("/api/collections/1/merge", json={}).status_code == 401
+    assert client.post("/api/tags/merge-batch", json={}).status_code == 401
+    assert client.post("/api/tags/color-strip/apply", json={}).status_code == 401
 
 
 def test_tag_advanced_destructive_endpoints(client, monkeypatch):
@@ -272,4 +301,3 @@ class TestIsLoopbackHost:
     def test_non_loopback_values(self):
         for host in ("192.168.1.50", "203.0.113.7", "8.8.8.8", "example.com", "", None):
             assert not is_loopback_host(host), host
-

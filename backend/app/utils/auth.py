@@ -97,6 +97,9 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     ("DELETE", "/api/tags/unused"),
     ("POST", "/api/tags/batch-delete"),
     ("POST", "/api/tags/merge"),
+    # 批量合并 / 颜色条带应用：与 merge / batch-edit 同效的批量删除/覆盖
+    ("POST", "/api/tags/merge-batch"),
+    ("POST", "/api/tags/color-strip/apply"),
     ("POST", "/api/tags/{tag_id}/inspirations/batch-remove"),
     # 标签批量高级编辑（dry_run=false 改名/合并）
     ("POST", "/api/tags/batch-edit"),
@@ -119,12 +122,16 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     ("POST", "/api/scraper/tasks/{task_id}/results/batch-delete"),
     # f2 结果审查的「彻底删除」（不可恢复；同批的移入垃圾桶/还原属可恢复操作，不进清单）
     ("POST", "/api/scraper/f2-tasks/{task_id}/results/delete"),
+    # f2 结果回滚：物理删除本批素材（库行 + 文件 + 缩略图 + 关键帧）
+    ("POST", "/api/scraper/f2-tasks/{task_id}/rollback"),
     # 出图批次丢弃：删除该批次尚未入库的候选目录，文件不可恢复
     # （DELETE /api/scraper/schedules/{id} 只是删一条可重建的计划配置，
     #  与「配置修改不进清单」同口径，刻意不列入）
     ("DELETE", "/api/generate/runs/{run_id}"),
     # 合集删除：手动合集会级联删掉全部成员关系（成员清单不可恢复）
     ("DELETE", "/api/collections/{collection_id}"),
+    # 合集合并：删除源合集及其成员关系
+    ("POST", "/api/collections/{target_id}/merge"),
     # 任务队列历史记录删除（仅终态任务，物理删除）
     ("DELETE", "/api/tasks/{task_id}"),
     # 模型卸载（删除磁盘模型）
@@ -132,6 +139,16 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     # 人物删除（物理删除）：博主与模特已拆分两表
     ("DELETE", "/api/bloggers/{blogger_id}"),
     ("DELETE", "/api/models/{model_id}"),
+    # 博主批量删除 / 头像批量清理 / 单人头像与生物特征删除：
+    # 这些操作会物理删除博主行、头像文件或人脸特征，必须与单条删除同等鉴权。
+    ("POST", "/api/bloggers/batch/delete"),
+    ("POST", "/api/bloggers/avatars/clear"),
+    ("DELETE", "/api/bloggers/{blogger_id}/avatar"),
+    ("DELETE", "/api/bloggers/{blogger_id}/face"),
+    # 素材人脸检测结果删除：删除的是人脸框与特征关联数据
+    ("DELETE", "/api/inspirations/{inspiration_id}/face-detections/{detection_id}"),
+    # 标签别名删除（别名本身是人工维护的数据，删除不可恢复）
+    ("DELETE", "/api/tags/aliases/{alias_id}"),
     # 博主人物组绑定/解绑/切主（方案 B：跨平台账号合并声明，写操作）
     ("POST", "/api/bloggers/groups/link"),
     ("POST", "/api/bloggers/groups/unlink"),

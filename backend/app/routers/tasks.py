@@ -462,6 +462,15 @@ async def resume_task(
             ),
         )
 
+    # paused 只是「暂停请求已落库」；执行器可能还在当前批次里。
+    # 等执行器在批次边界返回并由 worker 清掉 claimed_by（暂停确认）后再恢复，
+    # 避免旧执行器尚未退出就被重新认领，出现同一任务两代并发。
+    if task.claimed_by is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="任务正在暂停收尾，请稍后重试恢复",
+        )
+
     # 所有可暂停类型统一放回 pending：worker 只认领 pending；置 running 会
     # 形成无人执行的僵尸（tag_network 没有可靠阶段快照，按幂等重跑）。
     values = {
@@ -474,7 +483,11 @@ async def resume_task(
     }
     result = await db.execute(
         update(TaskQueue)
-        .where(TaskQueue.id == task_id, TaskQueue.status == "paused")
+        .where(
+            TaskQueue.id == task_id,
+            TaskQueue.status == "paused",
+            TaskQueue.claimed_by.is_(None),
+        )
         .values(**values)
     )
     await db.commit()
@@ -524,13 +537,22 @@ async def delete_task(
                 status_code=409,
                 detail="任务正在执行中（心跳正常），不能删除",
             )
+    if task.status == "paused" and task.claimed_by is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="任务正在暂停收尾，请稍后重试或先取消",
+        )
     # 原子删除：二次确认状态仍落在可删范围（终态 / 僵尸 running / 暂停），
     # 防止删除瞬间正在执行 / 已被 worker 重置为 pending
     result = await db.execute(
         delete(TaskQueue).where(
             TaskQueue.id == task_id,
             or_(
-                TaskQueue.status.in_(("success", "failed", "cancelled", "paused")),
+                TaskQueue.status.in_(("success", "failed", "cancelled")),
+                and_(
+                    TaskQueue.status == "paused",
+                    TaskQueue.claimed_by.is_(None),
+                ),
                 and_(
                     TaskQueue.status == "running",
                     or_(

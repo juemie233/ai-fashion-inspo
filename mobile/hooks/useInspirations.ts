@@ -186,6 +186,13 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
   batchTrash: async (ids: string[]) => {
     const result = await apiBatchTrash(ids)
     const trashed = result.trashed ?? ids.length
+    const skipped = result.skipped ?? 0
+    // 后端可能只成功一部分（已删除/不存在）；本地不能把所有请求 ID 都移掉，
+    // 否则用户会在列表里看不到实际仍在库里的素材。部分成功时直接重拉第一页。
+    if (skipped > 0 || trashed !== ids.length) {
+      await get().fetchInspirations()
+      return trashed
+    }
     set((state) => ({
       items: state.items.filter((i) => !ids.includes(i.id)),
       total: Math.max(0, state.total - trashed),

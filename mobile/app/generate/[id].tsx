@@ -88,8 +88,12 @@ export default function GenerateRunScreen() {
       const prev = prevStatusRef.current
       const next = detail.run?.status ?? null
       prevStatusRef.current = next
-      if (prev && ['queued', 'running'].includes(prev) && next === 'done') {
-        void notifyTaskDone('出图完成', `${detail.candidates.length} 张候选图可以挑了`)
+      if (prev && ['queued', 'running'].includes(prev)) {
+        if (next === 'done') {
+          void notifyTaskDone('出图完成', `${detail.candidates.length} 张候选图可以挑了`)
+        } else if (next === 'failed') {
+          void notifyTaskDone('出图失败', detail.run?.error || '可回到出图页查看失败原因')
+        }
       }
     } catch {
       setError('加载失败，请检查网络或后端服务')

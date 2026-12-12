@@ -230,6 +230,22 @@ async def test_delete_paused_task_physically_deletes(client):
     assert client.get(f"/api/tasks/{tid}").status_code == 404
 
 
+async def test_delete_paused_waits_for_executor_ack(client):
+    """执行器尚未确认暂停时不能物理删除，否则会让它变成查不到任务行的隐形长跑。"""
+    tid = await _add_task(status="paused")
+    async with async_session() as db:
+        await db.execute(
+            update(TaskQueue)
+            .where(TaskQueue.id == tid)
+            .values(claimed_by="worker-x", heartbeat_at=utcnow())
+        )
+        await db.commit()
+
+    r = client.delete(f"/api/tasks/{tid}")
+    assert r.status_code == 409, r.text
+    assert "暂停收尾" in r.json()["detail"]
+
+
 async def test_delete_pending_running_rejected(client):
     """删除 pending 任务 → 400，记录保留（待执行任务请走取消接口移除）。"""
     tid = await _add_task(status="pending")
@@ -419,7 +435,7 @@ async def test_resume_paused_vector_backfill_requeues_pending(client):
         await db.execute(
             update(TaskQueue)
             .where(TaskQueue.id == tid)
-            .values(claimed_by="worker-x", heartbeat_at=utcnow(), done=25)
+            .values(claimed_by=None, heartbeat_at=None, done=25)
         )
         await db.commit()
 
@@ -431,6 +447,22 @@ async def test_resume_paused_vector_backfill_requeues_pending(client):
         assert row.claimed_by is None and row.heartbeat_at is None
         # done 断点必须保留：清掉就等于恢复后从头重跑（图像向量要重跑 CLIP）
         assert row.done == 25
+
+
+async def test_resume_paused_waits_for_executor_ack(client):
+    """暂停请求刚落库、执行器还没退出（claimed_by 未清）时不允许恢复。"""
+    tid = await _add_task(status="paused", type_="batch_analyze")
+    async with async_session() as db:
+        await db.execute(
+            update(TaskQueue)
+            .where(TaskQueue.id == tid)
+            .values(claimed_by="worker-x", heartbeat_at=utcnow())
+        )
+        await db.commit()
+
+    r = client.post(f"/api/tasks/{tid}/resume")
+    assert r.status_code == 409, r.text
+    assert "暂停收尾" in r.json()["detail"]
 
 
 async def test_pause_non_running_rejected(client):

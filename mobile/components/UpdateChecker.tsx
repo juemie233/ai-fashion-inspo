@@ -46,6 +46,9 @@ export default function UpdateChecker() {
       if (!alive || !fetched) return
       const release = fetched
 
+      // 发布清单可能先于 APK 上传；安装包不存在时不要弹无法完成的更新提示。
+      if (release.apk_available === false) return
+
       const current = currentVersionCode()
       if (!isNewerVersion(release.version_code, current)) return
       // 用户上次点过「暂不」的同一版本：不再弹

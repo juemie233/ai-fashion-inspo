@@ -1,7 +1,12 @@
 """WebSocket 端点：AI 分析和采集进度的实时推送。"""
 
+import hmac
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import logging
+
+from app.config import settings
+from app.utils.auth import is_loopback_host
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +56,30 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
+def _websocket_allowed(websocket: WebSocket) -> bool:
+    """WebSocket 与 HTTP 同口径鉴权。
+
+    浏览器 WebSocket API 不能自定义请求头，因此 API Key 允许走 ``api_key`` query；
+    未配置 API Key 时只允许回环来源，和 HTTP 中间件保持一致。
+    """
+    if settings.api_key:
+        provided = websocket.query_params.get("api_key") or websocket.headers.get(
+            "x-api-key"
+        )
+        return bool(provided) and hmac.compare_digest(provided, settings.api_key)
+    client_host = websocket.client.host if websocket.client else None
+    return is_loopback_host(client_host)
+
+
 @router.websocket("")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """WebSocket 连接端点：实时推送分析进度和采集状态。
 
     客户端可发送 "ping" 来保持连接活跃。
     """
+    if not _websocket_allowed(websocket):
+        await websocket.close(code=1008, reason="缺少或无效的 API 密钥")
+        return
     await manager.connect(websocket)
     try:
         while True:

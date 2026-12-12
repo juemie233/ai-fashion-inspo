@@ -14,6 +14,7 @@
 
 import { getCurrentInstance, onBeforeUnmount } from 'vue'
 import { useUiStore } from '@/stores/ui'
+import { getApiKey } from '@/api/client'
 
 /** 后端推送的消息类型（已知类型集中定义，未知类型由分发器忽略） */
 export type WsMessageType =
@@ -42,9 +43,10 @@ function backoffMs(): number {
 /** 计算 WS 端点 URL：开发环境走 vite 代理（/ws → 后端），支持 VITE_WS_URL 覆盖 */
 function resolveWsUrl(): string {
   const override = import.meta.env.VITE_WS_URL as string | undefined
-  if (override) return override
-  const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-  return `${protocol}://${location.host}/ws`
+  const base = override || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`
+  const apiKey = getApiKey()
+  if (!apiKey) return base
+  return `${base}${base.includes('?') ? '&' : '?'}api_key=${encodeURIComponent(apiKey)}`
 }
 
 function setConnected(connected: boolean) {

@@ -56,6 +56,8 @@ export default function NewGenerateScreen() {
   const [limits, setLimits] = useState<GenerateLimits | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  /** 重试读取模型目录：失败后给用户一个原地重试入口，而不是空白页 */
+  const [reloadKey, setReloadKey] = useState(0)
   const [form, setForm] = useState<GenerateFormState>({
     kind: 't2i',
     modelKey: '',
@@ -86,7 +88,7 @@ export default function NewGenerateScreen() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [reloadKey])
 
   /** 只看文生图档位（一期不做参考图改款） */
   const t2iModels = models.filter((spec) => (spec.kind || 't2i') === 't2i')
@@ -132,9 +134,19 @@ export default function NewGenerateScreen() {
         keyboardShouldPersistTaps="handled"
       >
         {loadError ? (
-          <AppText variant="body" color="dangerText">
-            {loadError}
-          </AppText>
+          <View style={styles.loadError}>
+            <AppText variant="body" color="dangerText">
+              {loadError}
+            </AppText>
+            <Button
+              title="重新加载"
+              onPress={() => {
+                setLoadError('')
+                setLoading(true)
+                setReloadKey((key) => key + 1)
+              }}
+            />
+          </View>
         ) : null}
 
         {/* 档位 */}
@@ -337,6 +349,7 @@ const makeStyles = (t: Theme) =>
     chipActive: { borderColor: t.color.brandFill, backgroundColor: t.color.bgSubtle },
     noticeRow: { flexDirection: 'row', gap: t.space.xs, alignItems: 'flex-start' },
     noticeText: { flex: 1 },
+    loadError: { gap: t.space.sm, alignItems: 'flex-start' },
     footer: {
       paddingHorizontal: t.space.lg,
       paddingTop: t.space.sm,

@@ -521,6 +521,8 @@ export interface AppRelease {
   version: string
   version_code: number
   download_url: string
+  /** 后端是否找到了与发布清单版本精确匹配的 APK */
+  apk_available?: boolean
   notes?: string | null
   released_at?: string | null
 }

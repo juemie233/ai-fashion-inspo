@@ -26,6 +26,7 @@ function release(over: Record<string, unknown> = {}) {
     version: '0.10.0',
     version_code: CURRENT + 1,
     download_url: '/api/app/download?version=0.10.0',
+    apk_available: true,
     notes: '修复若干问题',
     ...over,
   }
@@ -108,6 +109,15 @@ describe('UpdateChecker', () => {
     api.fetchAppRelease.mockResolvedValue(null)
     render(<UpdateChecker />)
     await waitFor(() => expect(api.fetchAppRelease).toHaveBeenCalled())
+    expect(Alert.alert).not.toHaveBeenCalled()
+  })
+
+  it('发布清单已更新但安装包未就绪时不弹下载提示', async () => {
+    api.fetchAppRelease.mockResolvedValue(release({ apk_available: false }))
+
+    render(<UpdateChecker />)
+    await waitFor(() => expect(api.fetchAppRelease).toHaveBeenCalled())
+
     expect(Alert.alert).not.toHaveBeenCalled()
   })
 })

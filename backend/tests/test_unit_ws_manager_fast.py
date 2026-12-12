@@ -102,9 +102,10 @@ class _ScriptedSocket:
         pass
 
 
-async def test_endpoint_replies_pong_then_disconnects():
+async def test_endpoint_replies_pong_then_disconnects(monkeypatch):
     from fastapi import WebSocketDisconnect
 
+    monkeypatch.setattr(ws_module, "_websocket_allowed", lambda _ws: True)
     socket = _ScriptedSocket(second_event=WebSocketDisconnect())
     await ws_module.websocket_endpoint(socket)  # type: ignore[arg-type]
 
@@ -113,7 +114,8 @@ async def test_endpoint_replies_pong_then_disconnects():
     assert socket not in ws_module.manager.active_connections
 
 
-async def test_endpoint_disconnects_on_unexpected_error():
+async def test_endpoint_disconnects_on_unexpected_error(monkeypatch):
+    monkeypatch.setattr(ws_module, "_websocket_allowed", lambda _ws: True)
     socket = _ScriptedSocket(second_event=TimeoutError("心跳超时"))
     await ws_module.websocket_endpoint(socket)  # type: ignore[arg-type]
 

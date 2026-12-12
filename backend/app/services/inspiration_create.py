@@ -7,6 +7,7 @@ inspiration_dedupe，两条创建路径共用同一套「先查重后落盘」�
 import asyncio
 import ipaddress
 import logging
+import os
 import shutil
 import socket
 import uuid
@@ -171,6 +172,9 @@ async def create_inspiration_from_file(
     ok = False
     try:
         await asyncio.to_thread(shutil.copy2, src_resolved, dest)
+        # copy2 会保留源文件 mtime；孤儿文件清理按 mtime 判断「是否刚入库」，
+        # 这里显式刷新为当前时间，避免把刚复制进来、尚未提交 DB 的文件误删。
+        await asyncio.to_thread(os.utime, dest, None)
         await asyncio.to_thread(file_service.validate_media, dest, None)
         thumb_path = await generate_thumbnail(dest, settings.thumbnails_dir)
         file_size = await asyncio.to_thread(_file_size, dest)

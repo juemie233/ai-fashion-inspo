@@ -83,15 +83,14 @@ async def test_latest_release_reports_apk_availability(release_env):
     assert data['apk_available'] is True
 
 
-def test_apk_for_falls_back_to_latest(release_env):
+def test_apk_for_requires_exact_version(release_env):
     _, apk_dir = release_env
     assert app_release._apk_for('9.9.9') is None
 
     (apk_dir / 'old.apk').write_bytes(b'1')
-    (apk_dir / 'new.apk').write_bytes(b'2')
-    # 没找到同名文件时取目录里最新的一个（这里不校验 mtime，只要返回一个存在的文件）
-    picked = app_release._apk_for('9.9.9')
-    assert picked is not None and picked.suffix == '.apk'
+    # 请求了具体版本但文件不匹配：必须 404，不能偷偷回退到旧版本
+    assert app_release._apk_for('9.9.9') is None
+    assert app_release._latest_apk() == apk_dir / 'old.apk'
 
 
 @pytest.mark.asyncio
@@ -125,3 +124,14 @@ async def test_download_returns_file(release_env):
     resp = await app_release.download_apk(version=None)
     assert Path(resp.path) == apk
     assert resp.media_type == 'application/vnd.android.package-archive'
+
+
+@pytest.mark.asyncio
+async def test_download_explicit_version_does_not_fallback(release_env):
+    """旧 APK 存在时请求新版本也必须 404，避免用户下载到错误版本。"""
+    _, apk_dir = release_env
+    (apk_dir / 'fashion-inspo-0.9.0.apk').write_bytes(b'old')
+
+    with pytest.raises(HTTPException) as exc:
+        await app_release.download_apk(version='0.10.0')
+    assert exc.value.status_code == 404

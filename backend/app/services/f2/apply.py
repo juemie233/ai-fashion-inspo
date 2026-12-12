@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import shutil
 import sqlite3
 import sys
@@ -109,6 +110,8 @@ def apply_import(
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / f"{uuid.uuid4().hex[:16]}{item.path.suffix.lower()}"
             shutil.copy2(item.path, dest)
+            # copy2 保留源 mtime；刷新为入库时间，孤儿清理的 10 分钟保护窗口才有效。
+            os.utime(dest, None)
 
             if make_thumbnails:
                 if item.media_type == "video":

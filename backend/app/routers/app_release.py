@@ -56,12 +56,17 @@ def _load_release() -> dict:
 
 
 def _apk_for(version: str) -> Path | None:
-    """找该版本的 APK：优先 `fashion-inspo-<version>.apk`，否则取目录里最新的 .apk。"""
+    """只找与版本号精确匹配的 APK，绝不回退到其他版本。"""
     if not APK_DIR.is_dir():
         return None
     exact = APK_DIR / f"fashion-inspo-{version}.apk"
-    if exact.is_file():
-        return exact
+    return exact if exact.is_file() else None
+
+
+def _latest_apk() -> Path | None:
+    """取 APK 目录里按 mtime 最新的安装包；仅用于不带 version 的下载。"""
+    if not APK_DIR.is_dir():
+        return None
     apks = sorted(
         (p for p in APK_DIR.glob("*.apk") if p.is_file()),
         key=lambda p: p.stat().st_mtime,
@@ -88,7 +93,17 @@ async def download_apk(
 ) -> FileResponse:
     """下载 APK（附件）。只返回 `storage/app_release/` 下的安装包。"""
     if version is None:
-        version = _load_release()["version"]
+        apk = _latest_apk()
+        if apk is None:
+            raise HTTPException(
+                status_code=404,
+                detail="安装包不存在（请把 APK 放进 storage/app_release/）",
+            )
+        return FileResponse(
+            apk,
+            media_type="application/vnd.android.package-archive",
+            filename=apk.name,
+        )
     # 拒绝任何路径分隔符：version 只用于拼文件名，不能让它逃出目录
     if "/" in version or "\\" in version or ".." in version:
         raise HTTPException(status_code=400, detail="版本号不合法")

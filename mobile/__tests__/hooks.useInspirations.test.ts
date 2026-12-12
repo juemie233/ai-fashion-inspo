@@ -239,6 +239,19 @@ describe('批量移入垃圾桶', () => {
     expect(trashed).toBe(2)
     expect(useInspirationStore.getState().total).toBe(0)
   })
+
+  it('部分成功（有 skipped）时重拉列表，不把未删除项从本地移掉', async () => {
+    resetStore({ items: [item('a'), item('b')], total: 2 })
+    api.batchTrash.mockResolvedValueOnce({ trashed: 1, skipped: 1 })
+    api.fetchInspirationPage.mockResolvedValueOnce(pageOf([item('a')], 1))
+
+    const trashed = await useInspirationStore.getState().batchTrash(['a', 'b'])
+
+    expect(trashed).toBe(1)
+    expect(api.fetchInspirationPage).toHaveBeenCalledWith(1, 30, {}, 'newest')
+    expect(useInspirationStore.getState().items.map((i) => i.id)).toEqual(['a'])
+    expect(useInspirationStore.getState().total).toBe(1)
+  })
 })
 
 describe('加载更多（无限滚动）', () => {
