@@ -11,6 +11,18 @@
   margin: 4px 0 10px;
 }
 
+/* 本地姿势区默认折叠；和主表单对齐，不要缩进一层 */
+.gen-pose-collapse {
+  margin-top: 4px;
+}
+.gen-pose-collapse :deep(.arco-collapse-item-header) {
+  padding-left: 0;
+}
+.gen-pose-collapse :deep(.arco-collapse-item-content-box) {
+  padding-left: 0;
+  padding-right: 0;
+}
+
 .gen-pose-card {
   display: flex;
   gap: 10px;

@@ -200,6 +200,8 @@ const refIdsList = computed(() => splitIds(refIdsText.value))
 // 为什么占额度：执行器把姿势图作为**最后一张参考图**上传，Qwen-Image 2.1 最多 10 张，
 // 所以选了姿势后主体参考最多 9 张（后端同样会校验，前端提前拦住给出可读提示）。
 const posePickerVisible = ref(false)
+/** 本地姿势区默认折叠隐藏；从详情「换个姿势」进来时才自动展开。 */
+const localPoseCollapse = ref<string[]>([])
 const selectedPose = ref<PoseItem | null>(null)
 
 // 用户点生成方式单选时同步档位（选中姿势后才需要切）
@@ -477,7 +479,6 @@ async function onPreviewPrompt() {
 // ── 生成 ──
 const canSubmit = computed(
   () =>
-    (!isArk.value ? !!prompt.value.trim() : true) &&
     !props.submitting &&
     !props.active &&
     modelReady.value &&
@@ -527,8 +528,11 @@ const activePreset = computed(() => sizePresets.find((p) => p.value === size.val
 
 function onSubmit() {
   // 按钮 disabled 只是 UI 保护；onQuickRun 会直接调用这里，必须在入口再校验一次
-  if (!canSubmit.value || !props.ready || props.submitting || props.active) return
-  if (!isArk.value && !prompt.value.trim()) return
+  if (!canSubmit.value || props.submitting || props.active) return
+  if (!isArk.value && !prompt.value.trim()) {
+    Message.warning('请先填写画面描述')
+    return
+  }
   if (isArk.value) {
     if (cloudPoses.value.length === 0) {
       Message.warning('云端出图需要先从姿势图库选择至少 1 个姿态')
@@ -678,7 +682,10 @@ defineExpose({ applyRunPayload })
 
 onMounted(() => {
   // 从素材详情「换个姿势」跳进来：自动打开姿势选择器（参考图由 initialRefIds 预填）
-  if (props.initialPoseLib) posePickerVisible.value = true
+  if (props.initialPoseLib) {
+    posePickerVisible.value = true
+    localPoseCollapse.value = ['pose']
+  }
   // 从素材详情跳进来：预填参考图并切到改款档位
   if (props.initialRefIds) {
     refIdsText.value = props.initialRefIds
@@ -849,62 +856,68 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-else class="gen-pose">
-      <div class="gen-section-head">
-        <span class="gen-section-title">姿势（可选）</span>
-        <span class="gen-hint">从姿势图库挑一个姿势</span>
-      </div>
-      <div class="gen-row">
-        <a-button @click="posePickerVisible = true">
-          {{ selectedPose ? '更换姿势' : '选择姿势（换姿势）' }}
-        </a-button>
-        <a-button v-if="selectedPose" type="text" @click="insertPosePrompt">插入姿势描述</a-button>
-        <a-button v-if="selectedPose" type="text" @click="clearPose">清除</a-button>
-        <span v-if="!selectedPose" class="gen-hint">
-          默认按文字描述生成（文生图）；也可切线稿参考（图生图）
-        </span>
-      </div>
-      <div v-if="selectedPose" class="gen-row">
-        <span class="gen-label gen-label--inline">姿势生成方式</span>
-        <a-radio-group v-model="poseMode" size="small">
-          <a-radio value="text">文字描述（文生图）</a-radio>
-          <a-radio value="lineart">线稿参考（图生图）</a-radio>
-        </a-radio-group>
-      </div>
-      <div v-if="selectedPose" class="gen-pose-card">
-        <img :src="selectedPose.thumb_url" :alt="selectedPose.name" loading="lazy" />
-        <div class="gen-pose-meta">
-          <div class="gen-pose-name">{{ selectedPose.name }} · {{ selectedPose.angle }}</div>
-          <div class="gen-hint">
-            {{ selectedPose.system }} / {{ selectedPose.category }} ·
-            <template v-if="poseMode === 'lineart'">
-              姿势图会作为<strong>最后一张</strong>参考图参与生成（占 1 张额度，需先选主体参考）
-            </template>
-            <template v-else>
-              姿势名/角度会写进描述，用<strong>文生图</strong>生成（不需要参考图）
-            </template>
-            <template v-if="selectedPose.usage_count !== undefined">
-              · 此前已用 {{ selectedPose.usage_count }} 次
-            </template>
+    <!-- 本地姿势默认折叠隐藏；从详情「换个姿势」进入时由 onMounted 自动展开 -->
+    <a-collapse
+      v-else
+      v-model:active-key="localPoseCollapse"
+      class="gen-pose gen-pose-collapse"
+      :bordered="false"
+    >
+      <a-collapse-item key="pose" header="姿势（可选）">
+        <div class="gen-row">
+          <a-button @click="posePickerVisible = true">
+            {{ selectedPose ? '更换姿势' : '选择姿势（换姿势）' }}
+          </a-button>
+          <a-button v-if="selectedPose" type="text" @click="insertPosePrompt">
+            插入姿势描述
+          </a-button>
+          <a-button v-if="selectedPose" type="text" @click="clearPose">清除</a-button>
+          <span v-if="!selectedPose" class="gen-hint">
+            默认按文字描述生成（文生图）；也可切线稿参考（图生图）
+          </span>
+        </div>
+        <div v-if="selectedPose" class="gen-row">
+          <span class="gen-label gen-label--inline">姿势生成方式</span>
+          <a-radio-group v-model="poseMode" size="small">
+            <a-radio value="text">文字描述（文生图）</a-radio>
+            <a-radio value="lineart">线稿参考（图生图）</a-radio>
+          </a-radio-group>
+        </div>
+        <div v-if="selectedPose" class="gen-pose-card">
+          <img :src="selectedPose.thumb_url" :alt="selectedPose.name" loading="lazy" />
+          <div class="gen-pose-meta">
+            <div class="gen-pose-name">{{ selectedPose.name }} · {{ selectedPose.angle }}</div>
+            <div class="gen-hint">
+              {{ selectedPose.system }} / {{ selectedPose.category }} ·
+              <template v-if="poseMode === 'lineart'">
+                姿势图会作为<strong>最后一张</strong>参考图参与生成（占 1 张额度，需先选主体参考）
+              </template>
+              <template v-else>
+                姿势名/角度会写进描述，用<strong>文生图</strong>生成（不需要参考图）
+              </template>
+              <template v-if="selectedPose.usage_count !== undefined">
+                · 此前已用 {{ selectedPose.usage_count }} 次
+              </template>
+            </div>
           </div>
         </div>
-      </div>
 
-      <!-- 批量轮播只服务「线稿参考（图生图）」；文生图下隐藏，避免误以为能直接批量 -->
-      <QuickPoseBatchPanel
-        v-if="kind === 'i2i'"
-        :platform-ready="ready"
-        :model-ready="quickModelReady"
-        :pose-mode="poseMode"
-        :has-references="refIdsList.length > 0"
-        :busy="submitting || active"
-        @run="onQuickRun"
-        @batch-end="onQuickBatchEnd"
-      />
-    </div>
+        <!-- 批量轮播只服务「线稿参考（图生图）」；文生图下隐藏，避免误以为能直接批量 -->
+        <QuickPoseBatchPanel
+          v-if="kind === 'i2i'"
+          :platform-ready="ready"
+          :model-ready="quickModelReady"
+          :pose-mode="poseMode"
+          :has-references="refIdsList.length > 0"
+          :busy="submitting || active"
+          @run="onQuickRun"
+          @batch-end="onQuickBatchEnd"
+        />
+      </a-collapse-item>
+    </a-collapse>
 
     <!-- ⑤ 高级参数：默认收起，减少首屏噪音；尺寸/张数在提交栏有摘要 -->
-    <a-collapse class="gen-advanced" :bordered="false">
+    <a-collapse class="gen-advanced" :bordered="false" :default-active-key="['advanced']">
       <a-collapse-item
         key="advanced"
         :header="isArk ? '高级参数（尺寸 / 水印）' : '高级参数（尺寸 / 步数 / seed / 负向）'"
