@@ -1007,6 +1007,9 @@ class PersonServiceBase:
                 "inspiration_id": iid,
                 "thumbnail_path": thumb,
                 "file_path": file_path,
+                # 作品组里可能混有视频（首图/第 N 张是 mp4）；前端开图片灯箱前要按类型过滤，
+                # 否则第一张视频会被当 <img> 加载，表现为「点了作品什么都不显示」。
+                "media_type": media_type or "image",
             }
             group = groups.get(work_id)
             if group is None:

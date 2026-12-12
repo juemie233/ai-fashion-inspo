@@ -11,6 +11,7 @@
  */
 
 import { computed } from 'vue'
+import { Message } from '@arco-design/web-vue'
 import MasonryGrid from '@/components/inspiration/MasonryGrid.vue'
 import type { InspirationOut } from '@/api/inspirations'
 import type { PersonInspiration, PersonInspirationFilters, PersonWorkGroup } from '@/api/persons'
@@ -139,10 +140,17 @@ function workThumbs(work: PersonWorkGroup): string[] {
     .map((p) => getFileUrl(p))
 }
 
-/** 打开某个作品：把该组素材路径交给灯箱（与全局「全屏浏览」共用同一个灯箱） */
+/** 打开某个作品：只把图片交给灯箱（视频不能进图片灯箱，否则第一张就是破图） */
 function openWork(work: PersonWorkGroup): void {
-  const paths = work.items.map((i) => i.file_path).filter((p): p is string => Boolean(p))
-  if (paths.length) emit('open-work', paths)
+  const paths = work.items
+    .filter((i) => i.media_type !== 'video')
+    .map((i) => i.file_path)
+    .filter((p): p is string => Boolean(p))
+  if (!paths.length) {
+    Message.info('该作品只有视频，暂不支持在图片灯箱中浏览')
+    return
+  }
+  emit('open-work', paths)
 }
 </script>
 

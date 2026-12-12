@@ -262,6 +262,7 @@ async def test_list_works_groups_by_platform_id(client, make_image):
     assert grouped[None]["count"] == 1
     # 预览项带路径（前端要铺缩略图）
     assert grouped["f2:7300000000000000001"]["cover"]["file_path"]
+    assert grouped["f2:7300000000000000001"]["items"][0]["media_type"] == "image"
 
 
 async def test_list_inspirations_filters_narrow_total(client, make_image):

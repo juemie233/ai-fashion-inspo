@@ -68,6 +68,8 @@ export interface PersonWorkGroup {
     inspiration_id: string
     thumbnail_path: string | null
     file_path: string
+    /** 组内素材类型：作品组可能混视频，图片灯箱必须过滤掉 */
+    media_type: 'image' | 'video' | string
   }>
 }
 

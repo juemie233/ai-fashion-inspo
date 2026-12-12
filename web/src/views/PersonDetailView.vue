@@ -207,6 +207,10 @@ function closeLightbox() {
 
 /** 随机浏览里「看大图」：把当前这张交给灯箱（单张，退出即回随机弹窗） */
 function openItemLightbox(item: PersonInspiration) {
+  if (item.media_type === 'video') {
+    Message.info('视频素材不支持图片灯箱预览')
+    return
+  }
   workPaths.value = [item.file_path]
   lightboxOpen.value = true
 }
