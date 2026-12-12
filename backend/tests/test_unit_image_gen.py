@@ -9,6 +9,7 @@
 
 import json
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -240,12 +241,64 @@ async def test_confirm_import_then_idempotent(client):
         assert len(rows) == 1
         assert rows[0].source_type == "generated"
         assert rows[0].is_ai_generated is True
-        assert rows[0].quality_status == "pending"
+        # 本地 ComfyUI 出图默认通过审核；云端 Seedream 仍 pending
+        assert rows[0].quality_status == "approved"
         assert rows[0].caption == "测试入库"
 
         second = await generation_service.confirm_import(db, run_id, ["01_seed-1.png"])
         assert second["imported"] == 0
         assert second["skipped"] == 1
+
+
+def test_quality_status_generated_always_approved():
+    local = SimpleNamespace(model_key="z_image_int8", workflow_name="z_image_t2i")
+    cloud = SimpleNamespace(model_key="seedream_5_0_flash", workflow_name="ark_seedream")
+    assert generation_service._quality_status_for_run(local) == "approved"
+    assert generation_service._quality_status_for_run(cloud) == "approved"
+
+
+async def test_confirm_import_copies_reference_bloggers(client):
+    """本地出图入库保留参考素材的穿搭博主归属。"""
+    from app.models.person import Blogger, InspirationBlogger
+
+    ref_id = "ref-blogger-copy"
+    await _add_reference_image(ref_id)
+    async with async_session() as db:
+        blogger = Blogger(name="归属测试博主", platform="douyin")
+        db.add(blogger)
+        await db.flush()
+        db.add(
+            InspirationBlogger(
+                inspiration_id=ref_id, blogger_id=blogger.id, confidence=0.9
+            )
+        )
+        await db.commit()
+
+        out = await generation_service.create_run(
+            db,
+            {"kind": "i2i", "prompt": "保留博主归属", "reference_ids": [ref_id], "count": 1},
+        )
+        folder = settings.storage_root / f"generated/{out['run_id']}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "01_seed-1.png").write_bytes(_png_bytes("blue"))
+        imported = await generation_service.confirm_import(
+            db, out["run_id"], ["01_seed-1.png"]
+        )
+        assert imported["imported"] == 1, imported
+
+        generated = (
+            await db.execute(
+                select(Inspiration).where(Inspiration.generation_run_id == out["run_id"])
+            )
+        ).scalar_one()
+        links = (
+            await db.execute(
+                select(InspirationBlogger.blogger_id).where(
+                    InspirationBlogger.inspiration_id == generated.id
+                )
+            )
+        ).scalars().all()
+        assert links == [blogger.id]
 
 
 async def test_list_candidates_marks_imported(client):

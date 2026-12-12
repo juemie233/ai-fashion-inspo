@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-11，共 27 个模块 / 357 个端点）。
+> **状态**：自动生成（2026-12-12，共 27 个模块 / 357 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -343,7 +343,7 @@
 | `GET` | `/api/generate/runs/stats` | `run_stats` | 近 N 天出图统计（历史区顶部数字卡）：批次/张数/入库率/平均耗时/失败率/档位分布。 |
 | `GET` | `/api/generate/runs/{run_id}` | `get_run` | 批次详情 + 候选图列表（含是否已入库）。 |
 | `GET` | `/api/generate/runs/{run_id}/candidates/{filename}` | `get_candidate` | 读取候选图文件（原图或缩略图）。 |
-| `POST` | `/api/generate/runs/{run_id}/confirm` | `confirm_import` | 把选中的候选图入库（生成图来源=generated，标记疑似 AI 生成，默认待审核）。 |
+| `POST` | `/api/generate/runs/{run_id}/confirm` | `confirm_import` | 把选中的候选图入库（生成图来源=generated，标记疑似 AI 生成）。 |
 | `POST` | `/api/generate/runs/{run_id}/retry` | `retry_run` | 同参数再生成（新建批次，历史保留）。 |
 | `POST` | `/api/generate/runs/{run_id}/regenerate` | `regenerate_candidate` | 单张换 seed 重出（新建只含 1 张的批次，不动原批次）。 |
 | `POST` | `/api/generate/runs/cleanup` | `cleanup_runs` | 清理过期候选目录（不动已入库素材与历史记录）。 |

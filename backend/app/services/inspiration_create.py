@@ -125,6 +125,7 @@ async def create_inspiration_from_file(
     is_ai_generated: bool = False,
     tag_ids: list[int] | None = None,
     caption: str | None = None,
+    quality_status: str = "pending",
 ) -> Inspiration:
     """把**磁盘上已有的图片**入库（本地出图的确认入库走这里）。
 
@@ -135,7 +136,8 @@ async def create_inspiration_from_file(
     1. 先复制再校验：源文件在候选区，复制失败/校验失败时清理副本，候选文件不受影响
        （用户可以重试或只丢副本，不该因为入库失败把生成的图也弄丢）；
     2. 内容哈希去重：同一张图重复确认入库 → 抛 409（前端按「已存在，跳过」处理）；
-    3. 生成图默认 ``quality_status='pending'``：质量参差，必须过审核，不自动通过；
+    3. 生成图默认 ``quality_status='pending'``；出图确认入库时由调用方传 ``approved``
+       （本地/云端生成结果都直接通过质量审核）；
     4. 登记向量回填：与上传一致，等打标后由任务重建文本/图像向量；
     5. 标签：可选的 ``tag_ids`` 直接挂上（从 prompt 反推时顺便带过来）。
 
@@ -146,6 +148,7 @@ async def create_inspiration_from_file(
         is_ai_generated: 是否标记「疑似 AI 生成」。
         tag_ids: 可选，入库时直接关联的标签。
         caption: 可选，正文/描述（生成图可存 prompt，便于后续检索）。
+        quality_status: 入库时的质量状态；默认 pending，出图确认入库传 approved。
 
     Raises:
         HTTPException(409): 内容已存在。
@@ -182,7 +185,7 @@ async def create_inspiration_from_file(
             thumbnail_path=thumb_path,
             content_hash=content_hash,
             media_type="image",
-            quality_status="pending",
+            quality_status=quality_status,
             is_ai_generated=is_ai_generated,
             generation_run_id=generation_run_id,
             caption=caption,

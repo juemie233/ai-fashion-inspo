@@ -32,6 +32,7 @@ import httpx
 from app.config import settings
 from app.models.generation import GenerationRun
 from app.models.inspiration import Inspiration
+from app.models.person import InspirationBlogger
 from app.models.pose_prompt import PosePrompt
 from app.models.tag import Tag
 from app.models.task import TaskQueue
@@ -274,6 +275,39 @@ _ARK_BUDGET_LOCK = asyncio.Lock()
 def _model_provider(spec: dict) -> str:
     """档位所属执行通道：comfyui（本地） / ark（云端 Seedream）。"""
     return str(spec.get("provider") or "comfyui")
+
+
+def _quality_status_for_run(_run: GenerationRun) -> str:
+    """出图入库的默认质量状态：本地 ComfyUI 与云端 Seedream 都直接通过。"""
+    return "approved"
+
+
+async def _copy_reference_bloggers(
+    db: AsyncSession, inspiration_id: str, reference_ids: list[str]
+) -> None:
+    """把参考素材的穿搭博主归属复制到新生成素材上（同一博主取最高置信度）。"""
+    if not reference_ids:
+        return
+    rows = (
+        await db.execute(
+            select(InspirationBlogger.blogger_id, InspirationBlogger.confidence).where(
+                InspirationBlogger.inspiration_id.in_(reference_ids)
+            )
+        )
+    ).all()
+    confidence_by_blogger: dict[int, float | None] = {}
+    for blogger_id, confidence in rows:
+        old = confidence_by_blogger.get(blogger_id)
+        if old is None or (confidence is not None and confidence > old):
+            confidence_by_blogger[blogger_id] = confidence
+    for blogger_id, confidence in confidence_by_blogger.items():
+        db.add(
+            InspirationBlogger(
+                inspiration_id=inspiration_id,
+                blogger_id=blogger_id,
+                confidence=confidence,
+            )
+        )
 
 
 def _ark_framing(pose: dict[str, Any]) -> str:
@@ -761,6 +795,11 @@ async def confirm_import(
 
     folder = _run_dir(run)
     imported_ids: list[str] = []
+    quality_status = _quality_status_for_run(run)
+    try:
+        reference_ids = [str(x) for x in (json.loads(run.reference_ids or "[]") or [])]
+    except (TypeError, ValueError):
+        reference_ids = []
     # 本次已入库素材的 (file_path, thumbnail_path)：任一后续条目失败时要把它们的文件删掉，
     # 否则「文件已复制、DB 行随事务回滚」→ 磁盘上留孤儿图（找不到、也占空间）
     created_files: list[tuple[str, str | None]] = []
@@ -780,9 +819,11 @@ async def confirm_import(
                 is_ai_generated=True,
                 tag_ids=tag_ids,
                 caption=run.prompt if caption_from_prompt else None,
+                quality_status=quality_status,
             )
             imported_ids.append(insp.id)
             created_files.append((insp.file_path, insp.thumbnail_path))
+            await _copy_reference_bloggers(db, insp.id, reference_ids)
         except HTTPException as exc:
             if exc.status_code == 409:
                 skipped.append({"filename": name, "reason": "已存在（内容重复）"})

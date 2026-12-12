@@ -303,7 +303,10 @@ async def get_candidate(
 async def confirm_import(
     run_id: int, payload: GenerationConfirm, db: AsyncSession = Depends(get_db)
 ) -> dict:
-    """把选中的候选图入库（生成图来源=generated，标记疑似 AI 生成，默认待审核）。"""
+    """把选中的候选图入库（生成图来源=generated，标记疑似 AI 生成）。
+
+    本地 ComfyUI 与云端 Seedream 出图均默认通过质量审核。
+    """
     return await generation_service.confirm_import(
         db,
         run_id,
