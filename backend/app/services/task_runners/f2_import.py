@@ -156,6 +156,14 @@ _RUNNING_F2_STATUSES = ("pending", "running", "paused")
 _create_lock = asyncio.Lock()
 
 
+def auto_collect_ids() -> list[str]:
+    """自动获取「我的收藏」时配置的收藏夹 ID（逗号分隔，去重保序）。"""
+    from app.config import settings
+
+    raw = str(settings.f2_import_auto_collect_ids or "")
+    return list(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
+
+
 async def _running_f2_task_id(db: AsyncSession) -> int | None:
     """返回进行中的 f2_import 任务 id（无则 None）。"""
     return (
@@ -374,19 +382,25 @@ async def maybe_schedule_auto_import(db: AsyncSession) -> int | None:
     if mode not in ("post", *PERSONAL_FETCH_MODES):
         logger.warning(f"[f2 自动获取] 配置的模式 {mode!r} 不支持，按 post 处理")
         mode = "post"
+    collect_ids: list[str] = []
     if mode in PERSONAL_FETCH_MODES:
         # 「我的列表」模式的前提是配了「我的主页链接」（点赞/收藏只有本人可见）
         if not status["like_available"]:
             logger.info(f"[f2 自动获取] 跳过本轮：{status['like_reason']}")
             return None
         if mode == "collection":
-            # 收藏模式必须**手选收藏夹**（见 execute_f2_import 的硬前置）：
-            # 自动获取没有「勾选」这回事，跑起来只会导入整个收藏目录。
-            logger.info(
-                "[f2 自动获取] 跳过本轮：收藏模式需要手选收藏夹，"
-                "请在采集卡片上点「先扫描收藏夹」手动运行"
-            )
-            return None
+            # 收藏模式必须明确选夹（见 execute_f2_import 的硬前置）：
+            # 自动获取使用界面上保存的「自动收藏夹」配置，没选就跳过，
+            # 绝不退化成平铺导入整个收藏目录。
+            collect_ids = auto_collect_ids()
+            if not collect_ids:
+                logger.info(
+                    "[f2 自动获取] 跳过本轮：收藏模式尚未选择自动收藏夹，"
+                    "请到「定时采集」卡片里点「选择自动收藏夹」"
+                )
+                return None
+        elif mode == "like":
+            collect_ids = []
     elif not status["available"]:
         # 环境没准备好（f2 未装 / 作者库为空）：跳过并留痕，不制造失败任务
         logger.info(f"[f2 自动获取] 跳过本轮：{status['reason']}")
@@ -399,6 +413,7 @@ async def maybe_schedule_auto_import(db: AsyncSession) -> int | None:
         since_days=settings.f2_fetch_since_days,
         fetch_mode=mode,
         like_user=str(settings.f2_like_user or "") or None,
+        collect_ids=collect_ids or None,
     )
     if task is None:
         # 锁内复查发现已有进行中任务（手动点击恰好抢先）：本轮静默跳过
@@ -493,7 +508,11 @@ async def get_f2_auto_status(db: AsyncSession) -> dict:
         "like_reason": info["like_reason"],
         # 收藏模式不支持自动获取（没有「手选收藏夹」这回事，自动跑只会导入整个收藏
         # 目录）：前端据此把开关说明写清楚，避免用户以为它能自动同步收藏夹
-        "collection_unsupported": auto_mode == "collection",
+        # 兼容旧前端字段：现在收藏模式已支持，但必须先配置收藏夹 ID；
+        # 这一字段表示「当前选了收藏模式但还没有夹」，调度器会跳过。
+        "collection_unsupported": auto_mode == "collection"
+        and not auto_collect_ids(),
+        "collect_ids": auto_collect_ids(),
         "authors": info["authors"],
         "last_task_at": last_created.isoformat() if last_created else None,
         "next_due_at": (

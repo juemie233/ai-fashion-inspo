@@ -7,16 +7,31 @@
  */
 
 import { computed, onMounted, ref, watch } from 'vue'
+import { Message } from '@arco-design/web-vue'
+import apiClient from '@/api/client'
 import { useF2Import } from '@/composables/useF2Import'
 import { formatDate } from '@/utils/format'
 
-const { status, statusLoading, autoSaving, loadStatus, setAuto } = useF2Import()
+const {
+  status,
+  statusLoading,
+  autoSaving,
+  collectFolders,
+  collectScanning,
+  loadStatus,
+  scanCollects,
+  setAuto,
+} = useF2Import()
 
 const autoEnabled = computed(() => status.value?.auto?.enabled ?? false)
 const intervalHours = ref(24)
 
 /** 自动获取的入口：博主主页作品 / 我的喜欢 / 我的收藏（后两者需要「我的主页链接」） */
 const autoMode = ref<'post' | 'like' | 'collection'>('post')
+/** 自动收藏模式已选的收藏夹 ID */
+const autoCollectIds = ref<string[]>([])
+/** 检测/修复按钮 loading */
+const repairing = ref(false)
 
 /** 「我的列表」模式当前是否可用（未配主页链接时禁用并说明原因） */
 const personalReady = computed(() => Boolean(status.value?.auto?.like_available))
@@ -44,6 +59,21 @@ watch(
     }
   },
   { immediate: true },
+)
+
+watch(
+  () => status.value?.auto?.collect_ids,
+  (value) => {
+    if (Array.isArray(value)) autoCollectIds.value = [...value]
+  },
+  { immediate: true },
+)
+
+const autoCollectOptions = computed(() =>
+  (collectFolders.value?.folders ?? []).map((folder) => ({
+    label: `${folder.name}（${folder.total}）`,
+    value: folder.id,
+  })),
 )
 
 /** 开关：立刻写回后端（含 .env 持久化），失败时回读状态复原开关 */
@@ -79,6 +109,47 @@ async function onModeChange(value: unknown) {
   })
 }
 
+/** 扫描收藏夹清单（自动收藏模式选夹用） */
+async function onScanAutoCollects() {
+  const data = await scanCollects()
+  if (data && !data.folders.length) {
+    Message.warning('这个账号下没有收藏夹，无法配置自动收藏')
+  }
+}
+
+/** 保存自动收藏夹；收藏模式没有选夹时调度器会跳过而不是平铺导入全部 */
+async function onSaveAutoCollects() {
+  await setAuto({
+    enabled: autoEnabled.value,
+    intervalHours: intervalHours.value,
+    persist: true,
+    mode: 'collection',
+    collectIds: autoCollectIds.value,
+  })
+}
+
+/** 一键检测配置漂移并保守修复（非法模式/空夹配置/环境不可用/ .env 漂移） */
+async function onRepairAuto() {
+  repairing.value = true
+  try {
+    const { data } = await apiClient.post<{
+      ok: boolean
+      issues: string[]
+      repairs: string[]
+    }>('/scraper/f2-auto/repair')
+    if (data.issues.length) {
+      Message.warning(`检测到 ${data.issues.length} 个问题，已修复：${data.repairs.join('；')}`)
+    } else {
+      Message.success(data.repairs.join('；') || '自动获取配置正常')
+    }
+    await loadStatus({ silent: true })
+  } catch {
+    Message.error('自动获取检测/修复失败')
+  } finally {
+    repairing.value = false
+  }
+}
+
 /** 「上次运行 / 下次到期」提示：说明自动获取现在的实际行为 */
 const autoHint = computed(() => {
   const auto = status.value?.auto
@@ -86,8 +157,8 @@ const autoHint = computed(() => {
   if (!auto.enabled) return '关闭后只有手动点击「一键获取素材 / 采集我的喜欢」时才会获取'
   // 收藏模式调度器会直接跳过（必须手选收藏夹，见后端 maybe_schedule_auto_import）：
   // 这时再说「下次 … 触发」就是骗人，宁可明说它不会跑
-  if (auto.collection_unsupported) {
-    return '当前选的「我的收藏」不支持自动获取（必须手选收藏夹），调度循环会跳过，不会自动跑'
+  if (auto.mode === 'collection' && !(auto.collect_ids ?? []).length) {
+    return '收藏模式尚未选择自动收藏夹：调度循环会跳过，请先扫描并勾选要同步的收藏夹'
   }
   if (auto.running_task_id) return `已有任务 #${auto.running_task_id} 在执行，本轮不重复触发`
   if (!auto.last_task_at) return '尚无历史任务，调度循环下一轮检查时立即触发'
@@ -118,6 +189,7 @@ onMounted(loadStatus)
           @change="onIntervalChange"
         />
         <span class="f2a-tip">小时间隔</span>
+        <a-button size="small" :loading="repairing" @click="onRepairAuto">检测并修复</a-button>
       </div>
 
       <div class="f2a-row f2a-row-mode">
@@ -125,16 +197,33 @@ onMounted(loadStatus)
         <a-select :model-value="autoMode" size="small" style="width: 220px" @change="onModeChange">
           <a-option value="post">已登记博主的主页新作品</a-option>
           <a-option value="like" :disabled="!personalReady">我的喜欢（点赞作品）</a-option>
-          <!-- 收藏模式需要手选收藏夹，自动获取做不到 → 直接禁选，而不是让它夜里
-               悄悄把整个收藏目录（含不想要的夹）全收进来 -->
-          <a-option value="collection" disabled>我的收藏（需手选收藏夹，不支持自动）</a-option>
+          <a-option value="collection" :disabled="!personalReady">
+            我的收藏（先选同步的收藏夹）
+          </a-option>
         </a-select>
         <span v-if="autoMode !== 'post' && !personalReady" class="f2a-tip">
           {{ personalReason }}
         </span>
-        <span v-else-if="autoMode === 'collection'" class="f2a-tip">
-          收藏模式必须手选收藏夹：自动获取没有「勾选」这回事，会连同你不想归档的夹一起收进来；
-          请到「采集我的收藏」卡片点「先扫描收藏夹」手动运行。
+      </div>
+
+      <div v-if="autoMode === 'collection'" class="f2a-row f2a-row-mode">
+        <a-button size="small" :loading="collectScanning" @click="onScanAutoCollects">
+          扫描收藏夹
+        </a-button>
+        <a-select
+          v-model="autoCollectIds"
+          multiple
+          allow-clear
+          size="small"
+          style="min-width: 260px; max-width: 460px"
+          :options="autoCollectOptions"
+          placeholder="选择要自动同步的收藏夹"
+        />
+        <a-button size="small" type="primary" @click="onSaveAutoCollects">
+          保存自动收藏夹
+        </a-button>
+        <span class="f2a-tip">
+          已选 {{ autoCollectIds.length }} 个；未勾选的夹不会下载、也不会入库
         </span>
       </div>
 
@@ -150,7 +239,7 @@ onMounted(loadStatus)
         「我的喜欢 / 我的收藏」是整份列表翻页（比按博主增量慢得多，且 f2 每页固定等一次
         timeout），开启前建议先在对应卡片里手动跑一次并设好「每次最多翻」；「我的收藏」
         入库后会按抖音收藏夹归位到「抖音入库自动收藏」下的二级收藏夹（一级只当分类、
-        不装素材）。收藏模式不支持自动获取：它必须手选收藏夹。
+        不装素材）。收藏模式必须先在下面勾选要同步的收藏夹。
       </div>
     </a-spin>
   </a-card>

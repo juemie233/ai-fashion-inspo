@@ -148,6 +148,60 @@ async def test_maybe_schedule_skips_collection_mode(client, auto_env, auto_setti
 
 
 
+async def test_maybe_schedule_collection_mode_with_selected_folders(
+    client, auto_env, auto_settings
+):
+    """收藏模式配置了具体夹后应创建按夹下载任务，而不是继续跳过。"""
+    from app.models.task import TaskQueue
+
+    auto_settings.f2_import_auto_enabled = True
+    auto_settings.f2_import_auto_mode = "collection"
+    auto_settings.f2_like_user = "https://www.douyin.com/user/sec1"
+    auto_settings.f2_import_auto_collect_ids = "111,222,111"
+
+    async with async_session() as db:
+        task_id = await task_runner.maybe_schedule_auto_import(db)
+        assert task_id is not None
+        task = await db.get(TaskQueue, task_id)
+        assert task.result["fetch_mode"] == "collection"
+        assert task.result["collect_ids"] == ["111", "222"]
+        assert task.result["allow_all_collect"] is False
+
+
+async def test_set_f2_auto_saves_collect_folders(client, auto_settings):
+    """PUT /f2-auto 可持久化收藏夹 ID；状态接口回读同一份配置。"""
+    auto_settings.f2_import_auto_collect_ids = ""
+    resp = client.put(
+        "/api/scraper/f2-auto",
+        params={
+            "enabled": True,
+            "mode": "collection",
+            "collect_ids": "333,444",
+            "persist": False,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["auto"]["collect_ids"] == ["333", "444"]
+    assert resp.json()["auto"]["collection_unsupported"] is False
+
+
+async def test_repair_f2_auto_disables_collection_without_folders(
+    client, auto_settings
+):
+    """检测/修复：收藏模式开着但没选夹时先关闭自动获取，避免调度空转。"""
+    auto_settings.f2_import_auto_enabled = True
+    auto_settings.f2_import_auto_mode = "collection"
+    auto_settings.f2_import_auto_collect_ids = ""
+    auto_settings.f2_like_user = "https://www.douyin.com/user/sec1"
+
+    resp = client.post("/api/scraper/f2-auto/repair", params={"persist": False})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is False
+    assert any("还没有选择自动收藏夹" in issue for issue in body["issues"])
+    assert body["auto"]["enabled"] is False
+
+
 async def test_auto_status_flags_collection_unsupported(client, auto_env, auto_settings):
     """状态接口要把「收藏模式不支持自动获取」告诉前端（否则开关看着能用却永远不跑）。"""
     auto_settings.f2_import_auto_enabled = True
@@ -921,4 +975,3 @@ def test_f2_status_like_availability_is_independent_of_blogger_whitelist(
     assert with_user["like_available"] is True
     assert with_user["like_user"] == auto_settings.f2_like_user
     assert "我的喜欢" in with_user["like_reason"]
-

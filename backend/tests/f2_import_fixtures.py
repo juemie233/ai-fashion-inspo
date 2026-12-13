@@ -256,6 +256,7 @@ def auto_settings(monkeypatch):
         settings.f2_import_interval_hours,
         settings.f2_import_auto_skip_live,
         settings.f2_import_auto_mode,
+        settings.f2_import_auto_collect_ids,
         settings.f2_fetch_since_days,
         settings.f2_like_user,
     )
@@ -265,6 +266,7 @@ def auto_settings(monkeypatch):
         settings.f2_import_interval_hours,
         settings.f2_import_auto_skip_live,
         settings.f2_import_auto_mode,
+        settings.f2_import_auto_collect_ids,
         settings.f2_fetch_since_days,
         settings.f2_like_user,
     ) = original
@@ -280,4 +282,3 @@ def f2_like_tree(tmp_path, monkeypatch):
     _jpeg(author_dir / "不养羊_2026-09-14 10-31-14_下一站再见吧#地铁jk_#jk_image_2.jpg", "blue")
     patch_f2(monkeypatch, "DEFAULT_F2_LIKE_ROOT", like_root)
     return like_root
-

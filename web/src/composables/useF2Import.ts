@@ -94,8 +94,10 @@ export interface F2AutoStatus {
   like_available: boolean
   /** 「我的列表」模式不可用的原因 */
   like_reason: string
-  /** 当前模式是 collection 时为 true：收藏模式必须手选收藏夹，调度器会跳过它 */
+  /** 当前模式是 collection 且未配置收藏夹时为 true：调度器会跳过 */
   collection_unsupported: boolean
+  /** 自动收藏模式已选的收藏夹 ID（空=未配置，调度器会跳过） */
+  collect_ids?: string[]
   /** f2 用户库里的作者数 */
   authors: number
   /** 最近一次 f2 任务的创建时间（ISO） */
@@ -501,6 +503,7 @@ export function useF2Import() {
     intervalHours?: number
     persist?: boolean
     mode?: F2Mode
+    collectIds?: string[]
   }): Promise<boolean> {
     if (autoSaving.value) return false
     autoSaving.value = true
@@ -515,6 +518,7 @@ export function useF2Import() {
             persist: options.persist ?? true,
             // 入口只在显式指定时下发（未指定＝沿用后端已保存的模式）
             ...(options.mode ? { mode: options.mode } : {}),
+            ...(options.collectIds ? { collect_ids: options.collectIds.join(',') } : {}),
           },
         },
       )

@@ -529,6 +529,14 @@ async def set_f2_auto(
             "后两者需要先配置「我的主页链接」"
         ),
     ),
+    collect_ids: str | None = Query(
+        None,
+        max_length=4000,
+        description=(
+            "自动收藏模式要同步的收藏夹 ID，逗号分隔（来自收藏夹扫描）；"
+            "空字符串=清空选择。收藏模式没有选夹时调度器会跳过，不会平铺导入全部收藏。"
+        ),
+    ),
     persist: bool = Query(True, description="是否持久化写入 .env 文件"),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -550,6 +558,17 @@ async def set_f2_auto(
         settings.f2_import_auto_skip_live = skip_live
     if mode is not None:
         settings.f2_import_auto_mode = mode
+    if collect_ids is not None:
+        normalized_ids = [
+            item.strip()
+            for item in collect_ids.split(",")
+            if item.strip()
+        ]
+        if any(not item.isdigit() for item in normalized_ids):
+            raise HTTPException(status_code=422, detail="collect_ids 必须是收藏夹数字 ID（逗号分隔）")
+        settings.f2_import_auto_collect_ids = ",".join(
+            dict.fromkeys(normalized_ids)
+        )
 
     if persist:
         updates = {"F2_IMPORT_AUTO_ENABLED": "true" if enabled else "false"}
@@ -559,6 +578,8 @@ async def set_f2_auto(
             updates["F2_IMPORT_AUTO_SKIP_LIVE"] = "true" if skip_live else "false"
         if mode is not None:
             updates["F2_IMPORT_AUTO_MODE"] = mode
+        if collect_ids is not None:
+            updates["F2_IMPORT_AUTO_COLLECT_IDS"] = settings.f2_import_auto_collect_ids
         await _update_env_file(updates)
 
     status = await get_f2_auto_status(db)
@@ -571,6 +592,78 @@ async def set_f2_auto(
         "message": f"每日自动获取素材已{'开启' if enabled else '关闭'}"
         f"（间隔 {status['interval_hours']} 小时，入口：{mode_label}）",
         "auto": status,
+    }
+
+
+@router.post("/f2-auto/repair")
+async def repair_f2_auto(
+    persist: bool = Query(True, description="是否把修复后的配置写回 .env"),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """检测并修复「每日自动获取」的配置漂移。
+
+    用于用户遇到「开关看起来开着但一直不跑 / 收藏模式没有选夹」时的一键自检：
+    - 模式非法 → 回退 post；
+    - 收藏模式没有配置收藏夹 → 关闭自动获取（避免每 30 秒空转），提示先选夹；
+    - 我的列表模式缺主页链接 / f2 不可用 → 关闭自动获取；
+    - 把当前运行时配置重新写回 .env，修复 `.env` 与进程内配置不一致。
+
+    只做保守修复，不会自动开启自动获取，也不会自动替用户选收藏夹。
+    """
+    from app.config import settings
+    from app.routers.ai_shared import _update_env_file
+    from app.services.task_runner import get_f2_auto_status
+    from app.services.task_runners.f2_import import auto_collect_ids
+
+    issues: list[str] = []
+    repairs: list[str] = []
+
+    raw_mode = str(settings.f2_import_auto_mode or "post")
+    if raw_mode not in ("post", "like", "collection"):
+        issues.append(f"自动获取模式非法：{raw_mode}")
+        settings.f2_import_auto_mode = "post"
+        repairs.append("已将自动获取模式回退为「博主主页作品」")
+
+    status = await get_f2_auto_status(db)
+    if status["enabled"]:
+        if not status["available"]:
+            issues.append(f"f2 环境不可用：{status['reason']}")
+            settings.f2_import_auto_enabled = False
+            repairs.append("已关闭自动获取（f2 环境不可用）")
+        elif status["mode"] in ("like", "collection") and not status["like_available"]:
+            issues.append(f"我的列表模式不可用：{status['like_reason']}")
+            settings.f2_import_auto_enabled = False
+            repairs.append("已关闭自动获取（缺少「我的主页链接」）")
+        elif status["mode"] == "collection" and not auto_collect_ids():
+            issues.append("收藏模式已开启，但还没有选择自动收藏夹")
+            settings.f2_import_auto_enabled = False
+            repairs.append("已先关闭自动获取；请选择自动收藏夹后再重新开启")
+        elif status["running_task_id"] is not None:
+            issues.append(f"当前已有采集任务 #{status['running_task_id']} 在执行")
+
+    # 把生效配置写回 .env，修复「界面显示 / 进程内配置 / 文件」三者漂移。
+    if persist:
+        await _update_env_file(
+            {
+                "F2_IMPORT_AUTO_ENABLED": (
+                    "true" if settings.f2_import_auto_enabled else "false"
+                ),
+                "F2_IMPORT_INTERVAL_HOURS": str(settings.f2_import_interval_hours),
+                "F2_IMPORT_AUTO_SKIP_LIVE": (
+                    "true" if settings.f2_import_auto_skip_live else "false"
+                ),
+                "F2_IMPORT_AUTO_MODE": str(settings.f2_import_auto_mode),
+                "F2_IMPORT_AUTO_COLLECT_IDS": str(
+                    settings.f2_import_auto_collect_ids or ""
+                ),
+            }
+        )
+        repairs.append("已把生效配置同步写入 .env")
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "repairs": repairs,
+        "auto": await get_f2_auto_status(db),
     }
 
 

@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-12，共 27 个模块 / 358 个端点）。
+> **状态**：自动生成（2026-12-13，共 27 个模块 / 359 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -31,7 +31,7 @@
 | [models](#models) | `/api/models` | 19 |
 | [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
-| [scraper](#scraper) | `/api/scraper` | 44 |
+| [scraper](#scraper) | `/api/scraper` | 45 |
 | [search](#search) | `/api/search` | 6 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 9 |
@@ -466,6 +466,7 @@
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/delete` | `f2_task_results_delete` | 彻底删除本批素材（不可恢复）：创建 batch_delete 任务，由 worker 执行。 |
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/register-bloggers` | `f2_task_results_register_bloggers` | 把本批未绑定博主的来源作者补登记为抖音博主并绑定素材（幂等，可重复点）。 |
 | `PUT` | `/api/scraper/f2-auto` | `set_f2_auto` | 开关 f2 每日自动获取素材（f2 增量下载 → 去重 → 入库）。 |
+| `POST` | `/api/scraper/f2-auto/repair` | `repair_f2_auto` | 检测并修复「每日自动获取」的配置漂移。 |
 | `PUT` | `/api/scraper/f2-like-user` | `set_f2_like_user` | 保存「我的喜欢」用的主页链接。 |
 | `PUT` | `/api/scraper/f2-like-max-counts` | `set_f2_like_max_counts` | 保存「我的喜欢」每次最多翻多少条点赞作品。 |
 | `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 采集话题标签存档：详情页提取的 #话题 全局去重统计。 |
