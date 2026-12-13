@@ -234,6 +234,16 @@ async def _list_folders_async(kwargs: dict, page_limit: int) -> list[dict]:
             response = await crawler.fetch_user_collects(
                 UserCollects(cursor=cursor, count=COLLECTS_FOLDER_PAGE_COUNTS)
             )
+        # 抖音未登录/风控时接口仍返回 HTTP 200，但 status_code != 0 且列表为空。
+        # 旧实现只看 ids，用户会看到「账号下没有收藏夹」的误导提示。
+        if isinstance(response, dict):
+            status_code = int(response.get("status_code") or 0)
+            if status_code:
+                status_msg = str(response.get("status_msg") or "").strip()
+                raise RuntimeError(
+                    f"抖音收藏夹接口返回错误（status_code={status_code}"
+                    f"{f'，{status_msg}' if status_msg else ''}）"
+                )
         page = UserCollectsFilter(response or {})
         ids = page.collects_id or []
         if not ids:
@@ -285,6 +295,88 @@ def list_collect_folders(
         "total_works": sum(int(f["total"] or 0) for f in folders),
         "cookie_source": cookie_source,
     }
+
+
+def diagnose_collect_folders(f2_dir: Path | str | None = None) -> dict:
+    """检查收藏夹扫描链路：Cookie、f2 运行时与收藏夹接口返回。
+
+    背景：收藏夹接口在 Cookie 失效时仍返回 HTTP 200，只是
+    ``status_code=8 / 用户未登录`` 且列表为空。旧扫描接口把这种响应当成
+    「账号下没有收藏夹」，用户无法判断是 Cookie 过期还是接口问题。
+
+    Returns:
+        ``{"state", "ok", "cookie_source", "cookie_len", "cookie_fields",
+        "has_sessionid", "folders_count", "issues", "next_steps"}``。
+    """
+    result: dict = {
+        "state": "unknown",
+        "ok": False,
+        "cookie_source": "",
+        "cookie_len": 0,
+        "cookie_fields": 0,
+        "has_sessionid": False,
+        "folders_count": 0,
+        "issues": [],
+        "next_steps": [],
+    }
+    try:
+        kwargs, cookie_source = load_f2_runtime(f2_dir)
+    except Exception as exc:  # noqa: BLE001 —— 配置缺失/打包错误都要给出可读原因
+        message = str(exc)
+        result["state"] = "config_error"
+        result["issues"].append(f"f2 配置不可用：{message}")
+        result["next_steps"].append("先确认 f2 已安装，并在 f2 配置里完成抖音登录")
+        return result
+
+    cookie = str(kwargs.get("cookie") or "")
+    result.update(
+        {
+            "cookie_source": cookie_source,
+            "cookie_len": len(cookie),
+            "cookie_fields": len([part for part in cookie.split(";") if "=" in part]),
+            "has_sessionid": "sessionid=" in cookie,
+        }
+    )
+    if not cookie:
+        result["state"] = "cookie_missing"
+        result["issues"].append(f"f2 配置里没有抖音 Cookie：{cookie_source}")
+        result["next_steps"].append("手动跑一次 f2 完成登录，或更新 f2 配置里的 Cookie")
+        return result
+    if len(cookie) < 1000 or not result["has_sessionid"]:
+        result["issues"].append("Cookie 字段偏少或缺少 sessionid，登录态可能不完整")
+
+    try:
+        folders = asyncio.run(
+            _list_folders_async(kwargs, COLLECTS_FOLDER_PAGE_LIMIT)
+        )
+    except RuntimeError as exc:
+        message = str(exc)
+        result["state"] = "cookie_expired" if "用户未登录" in message else "api_error"
+        result["issues"].append(message)
+        if result["state"] == "cookie_expired":
+            result["next_steps"].append(
+                "这是抖音登录态失效，不是「没有收藏夹」：请在 f2 目录重新登录"
+                "（或更新 f2 配置里的 Cookie）后重新扫描"
+            )
+        else:
+            result["next_steps"].append("稍后重试；若持续失败，检查抖音风控/网络和 f2 版本")
+        return result
+    except Exception as exc:  # noqa: BLE001 —— 网络/风控/接口变更
+        result["state"] = "api_error"
+        result["issues"].append(f"读取收藏夹接口失败：{exc}")
+        result["next_steps"].append("稍后重试；若持续失败，检查抖音风控/网络和 f2 版本")
+        return result
+
+    result["folders_count"] = len(folders)
+    if not folders:
+        result["state"] = "no_folders"
+        result["issues"].append("接口返回成功，但账号下确实没有收藏夹")
+        result["next_steps"].append("确认收藏夹是在当前登录的抖音账号下；可手动在抖音网页确认")
+        return result
+
+    result["state"] = "ok"
+    result["ok"] = True
+    return result
 
 
 async def _iter_folder_works(

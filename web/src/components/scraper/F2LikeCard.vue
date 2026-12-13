@@ -71,8 +71,10 @@ const {
   likeMaxSaving,
   collectFolders,
   collectScanning,
+  collectRepairing,
   loadStatus,
   scanCollects,
+  repairCollects,
   submit,
   submitDetailed,
   setLikeUser,
@@ -212,6 +214,19 @@ async function onScanFolders() {
   folderModalOpen.value = true
 }
 
+/** 检测收藏夹扫描链路：重点区分 Cookie 失效与账号确实没有收藏夹 */
+async function onRepairCollects() {
+  const diagnosis = await repairCollects()
+  if (!diagnosis) return
+  if (diagnosis.ok) {
+    Message.success(`收藏夹接口正常：检测到 ${diagnosis.folders_count} 个收藏夹`)
+    return
+  }
+  const issues = diagnosis.issues.join('；') || '未知问题'
+  const next = diagnosis.next_steps.length ? `；${diagnosis.next_steps.join('；')}` : ''
+  Message.warning(`收藏夹检测发现问题：${issues}${next}`)
+}
+
 /** 三个提交入口共用的 payload，避免以后加字段只改一处 */
 function buildPayload(extra: Record<string, unknown> = {}) {
   return {
@@ -290,6 +305,7 @@ async function onSubmit() {
         >
           {{ collectScanning ? '正在扫描收藏夹…' : '先扫描收藏夹' }}
         </a-button>
+        <a-button :loading="collectRepairing" @click="onRepairCollects"> 检测并修复 </a-button>
         <a-popconfirm
           content="这会下载并入库全部收藏夹的内容（含股票、哲学这类与穿搭无关的夹）。建议改用「先扫描收藏夹」只勾想要的夹 —— 那样未勾选的夹既不会下载，也不会入库。"
           ok-text="仍然全部下载"

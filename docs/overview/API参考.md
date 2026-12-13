@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-13，共 27 个模块 / 359 个端点）。
+> **状态**：自动生成（2026-12-13，共 27 个模块 / 360 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -31,7 +31,7 @@
 | [models](#models) | `/api/models` | 19 |
 | [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
-| [scraper](#scraper) | `/api/scraper` | 45 |
+| [scraper](#scraper) | `/api/scraper` | 46 |
 | [search](#search) | `/api/search` | 6 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 9 |
@@ -457,6 +457,7 @@
 | `GET` | `/api/scraper/f2-preview` | `f2_preview` | 入库前预览：返回「新增 N 个文件 / M 个作品、跳过明细（含原因）」，**不写库**。 |
 | `GET` | `/api/scraper/f2-status` | `f2_status` | 「一键获取素材」状态：可用性 + 每日自动获取的配置与到期信息。 |
 | `GET` | `/api/scraper/f2-collects` | `f2_collects` | **先扫描**：列出抖音收藏夹（夹名 / 夹 ID / 夹内作品数），只读、不下载任何媒体。 |
+| `POST` | `/api/scraper/f2-collects/repair` | `repair_f2_collects` | 检测收藏夹扫描链路（重点区分 Cookie 失效与「确实没有收藏夹」）。 |
 | `GET` | `/api/scraper/f2-authors` | `f2_authors` | 列出 f2 用户库里的账号，并标出哪些在「一键获取素材」的下载白名单里。 |
 | `GET` | `/api/scraper/f2-tasks/{task_id}/results` | `f2_task_results` | 浏览某次「一键获取素材」任务产出的素材（供采集管理页的结果与审查面板）。 |
 | `GET` | `/api/scraper/f2-tasks/{task_id}/rollback/preview` | `f2_task_rollback_preview` | 预览「回滚本批」（只读）：返回可删/保留数量与保留原因，**不删任何数据**。 |

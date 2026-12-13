@@ -60,6 +60,27 @@ export interface F2CollectFolders {
   cookie_source: string
 }
 
+/** 收藏夹扫描链路诊断结果（Cookie 失效 / 接口错误 / 确实无收藏夹） */
+interface F2CollectDiagnosis {
+  state:
+    | 'ok'
+    | 'cookie_missing'
+    | 'cookie_expired'
+    | 'api_error'
+    | 'no_folders'
+    | 'config_error'
+    | 'unknown'
+  ok: boolean
+  cookie_source: string
+  cookie_len: number
+  cookie_fields: number
+  has_sessionid: boolean
+  folders_count: number
+  issues: string[]
+  next_steps: string[]
+  repairs?: string[]
+}
+
 /** 进行中任务的简要信息（后端 /api/scraper/f2-status 的 auto.running） */
 export interface F2RunningTask {
   id: number
@@ -266,6 +287,7 @@ const authorsLoading = ref(false)
 /** 「先扫描」结果：收藏夹清单（供勾选，默认全选） */
 const collectFolders = ref<F2CollectFolders | null>(null)
 const collectScanning = ref(false)
+const collectRepairing = ref(false)
 /** 模块级请求序号：多实例并发时旧响应不能覆盖新响应 */
 let statusLoadSeq = 0
 let authorsLoadSeq = 0
@@ -328,6 +350,7 @@ export function __resetF2ImportStateForTests(): void {
   authorsLoading.value = false
   collectFolders.value = null
   collectScanning.value = false
+  collectRepairing.value = false
   // 递增而非归零：让重置前发起的在途响应也失效
   statusLoadSeq += 1
   authorsLoadSeq += 1
@@ -407,6 +430,26 @@ export function useF2Import() {
       return null
     } finally {
       if (seq === collectLoadSeq) collectScanning.value = false
+    }
+  }
+
+  /**
+   * 检测/修复收藏夹扫描链路。
+   *
+   * 重点区分「Cookie 失效」与「账号确实没有收藏夹」：前者不能自动登录修复，
+   * 但必须明确告诉用户去重新登录 f2，而不是显示成没有收藏夹。
+   */
+  async function repairCollects(): Promise<F2CollectDiagnosis | null> {
+    if (collectRepairing.value) return null
+    collectRepairing.value = true
+    try {
+      const { data } = await apiClient.post<F2CollectDiagnosis>('/scraper/f2-collects/repair')
+      return data
+    } catch (e) {
+      Message.error(getApiErrorMessage(e, '收藏夹检测失败'))
+      return null
+    } finally {
+      collectRepairing.value = false
     }
   }
 
@@ -608,9 +651,11 @@ export function useF2Import() {
     authorsLoading,
     collectFolders,
     collectScanning,
+    collectRepairing,
     loadStatus,
     loadAuthors,
     scanCollects,
+    repairCollects,
     submit,
     submitDetailed,
     preview,

@@ -847,6 +847,53 @@ def test_f2_collects_endpoint_reports_readable_error(client, monkeypatch):
 
 
 
+def test_diagnose_collects_classifies_cookie_expired(monkeypatch):
+    """Cookie 过期时接口 200 但 status_code=8；诊断必须归类为 Cookie 失效，不是「没有收藏夹」。"""
+    from app.services.f2 import collects as collects_mod
+
+    monkeypatch.setattr(
+        collects_mod,
+        "load_f2_runtime",
+        lambda _dir=None: (
+            {"cookie": "sessionid=" + "x" * 1200},
+            "conf/app.yaml",
+        ),
+    )
+
+    async def _expired(_kwargs, _limit):
+        raise RuntimeError("抖音收藏夹接口返回错误（status_code=8，用户未登录）")
+
+    monkeypatch.setattr(collects_mod, "_list_folders_async", _expired)
+    result = collects_mod.diagnose_collect_folders()
+
+    assert result["ok"] is False
+    assert result["state"] == "cookie_expired"
+    assert any("重新登录" in step for step in result["next_steps"])
+
+
+def test_f2_collects_repair_endpoint_returns_diagnosis(client, monkeypatch):
+    """检测/修复接口返回结构化诊断，前端据此区分 Cookie 失效和空账号。"""
+    patch_f2(
+        monkeypatch,
+        "diagnose_collect_folders",
+        lambda: {
+            "state": "cookie_expired",
+            "ok": False,
+            "cookie_source": "conf/app.yaml",
+            "cookie_len": 1200,
+            "cookie_fields": 30,
+            "has_sessionid": True,
+            "folders_count": 0,
+            "issues": ["用户未登录"],
+            "next_steps": ["请重新登录 f2"],
+        },
+    )
+
+    data = client.post("/api/scraper/f2-collects/repair").json()
+    assert data["state"] == "cookie_expired"
+    assert data["repairs"] == []
+
+
 def test_f2_like_user_endpoint_persists_and_rejects_bad_input(client, auto_settings, monkeypatch):
     """「我的主页链接」保存：归一成链接 + 写 .env + 状态回读；非法输入 400。"""
     saved: dict[str, str] = {}

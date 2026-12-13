@@ -18,8 +18,10 @@ const {
   autoSaving,
   collectFolders,
   collectScanning,
+  collectRepairing,
   loadStatus,
   scanCollects,
+  repairCollects,
   setAuto,
 } = useF2Import()
 
@@ -117,6 +119,19 @@ async function onScanAutoCollects() {
   }
 }
 
+/** 检测收藏夹扫描链路（Cookie 失效 / 接口异常 / 确实无收藏夹） */
+async function onRepairCollects() {
+  const diagnosis = await repairCollects()
+  if (!diagnosis) return
+  if (diagnosis.ok) {
+    Message.success(`收藏夹接口正常：检测到 ${diagnosis.folders_count} 个收藏夹`)
+    return
+  }
+  const issues = diagnosis.issues.join('；') || '未知问题'
+  const next = diagnosis.next_steps.length ? `；${diagnosis.next_steps.join('；')}` : ''
+  Message.warning(`收藏夹检测发现问题：${issues}${next}`)
+}
+
 /** 保存自动收藏夹；收藏模式没有选夹时调度器会跳过而不是平铺导入全部 */
 async function onSaveAutoCollects() {
   await setAuto({
@@ -209,6 +224,9 @@ onMounted(loadStatus)
       <div v-if="autoMode === 'collection'" class="f2a-row f2a-row-mode">
         <a-button size="small" :loading="collectScanning" @click="onScanAutoCollects">
           扫描收藏夹
+        </a-button>
+        <a-button size="small" :loading="collectRepairing" @click="onRepairCollects">
+          检测并修复收藏夹
         </a-button>
         <a-select
           v-model="autoCollectIds"

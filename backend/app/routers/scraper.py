@@ -393,6 +393,33 @@ async def f2_collects() -> dict:
     return data
 
 
+@router.post("/f2-collects/repair")
+async def repair_f2_collects() -> dict:
+    """检测收藏夹扫描链路（重点区分 Cookie 失效与「确实没有收藏夹」）。
+
+    只读检测：不会自动登录、不会改 Cookie。检测到接口瞬时错误时会重试一次；
+    Cookie 失效会明确提示去 f2 重新登录，而不是让用户误以为账号没有收藏夹。
+    """
+    from app.services import f2
+
+    first = await asyncio.to_thread(f2.diagnose_collect_folders)
+    if first["ok"]:
+        first["repairs"] = ["收藏夹接口可用"]
+        return first
+
+    # 接口瞬时错误重试一次；明确 Cookie 过期/没有收藏夹不重复打接口。
+    if first["state"] in ("api_error", "unknown"):
+        second = await asyncio.to_thread(f2.diagnose_collect_folders)
+        if second["ok"]:
+            second["repairs"] = ["收藏夹接口已恢复（重试成功）"]
+            return second
+        second["repairs"] = ["已重试一次，问题仍在"]
+        return second
+
+    first["repairs"] = []
+    return first
+
+
 @router.get("/f2-authors")
 async def f2_authors(db: AsyncSession = Depends(get_db)) -> dict:
     """列出 f2 用户库里的账号，并标出哪些在「一键获取素材」的下载白名单里。
