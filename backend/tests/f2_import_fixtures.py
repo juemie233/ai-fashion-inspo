@@ -18,12 +18,10 @@ from scripts import import_f2_downloads as f2
 SEC = "MS4wLjABAAAACyG6qmWLGt5BbCvwkAfMpEf3nhGwlQqSG1MjwDIGokuUHJnIkwJzxDPu-1RRrfvk"
 
 
-
 def _jpeg(path: Path, color: str = "red") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (48, 48), color).save(path, "JPEG")
     return path
-
 
 
 def _make_f2_author_db(f2_dir, rows: list[tuple[str, str, int]]) -> None:
@@ -31,26 +29,20 @@ def _make_f2_author_db(f2_dir, rows: list[tuple[str, str, int]]) -> None:
 
     f2_dir.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(f2_dir / f2.F2_AUTHOR_DB)
-    conn.execute(
-        "CREATE TABLE user_info_web (sec_user_id TEXT, nickname TEXT, aweme_count INTEGER)"
-    )
+    conn.execute("CREATE TABLE user_info_web (sec_user_id TEXT, nickname TEXT, aweme_count INTEGER)")
     conn.executemany("INSERT INTO user_info_web VALUES (?, ?, ?)", rows)
     conn.commit()
     conn.close()
-
 
 
 def _make_author_db(f2_dir: Path) -> None:
     """在临时 f2 工作目录建最小 user_info_web 表（load_f2_authors 的唯一数据源）。"""
 
     conn = sqlite3.connect(f2_dir / f2.F2_AUTHOR_DB)
-    conn.execute(
-        "CREATE TABLE user_info_web (sec_user_id TEXT, nickname TEXT, aweme_count INTEGER)"
-    )
+    conn.execute("CREATE TABLE user_info_web (sec_user_id TEXT, nickname TEXT, aweme_count INTEGER)")
     conn.execute("INSERT INTO user_info_web VALUES ('sec1', '里香1√', 171)")
     conn.commit()
     conn.close()
-
 
 
 async def _count_f2_tasks(db) -> int:
@@ -59,11 +51,8 @@ async def _count_f2_tasks(db) -> int:
     from app.models.task import TaskQueue
 
     return (
-        await db.execute(
-            select(func.count()).select_from(TaskQueue).where(TaskQueue.type == "f2_import")
-        )
+        await db.execute(select(func.count()).select_from(TaskQueue).where(TaskQueue.type == "f2_import"))
     ).scalar() or 0
-
 
 
 async def _import_once(fetch: bool = False) -> int:
@@ -73,7 +62,6 @@ async def _import_once(fetch: bool = False) -> int:
         task_id = task.id
         await task_runner.execute_f2_import(db, task)
     return task_id
-
 
 
 def _stub_like_fetch(monkeypatch, calls: dict | None = None):
@@ -93,7 +81,6 @@ def _stub_like_fetch(monkeypatch, calls: dict | None = None):
         }
 
     patch_f2(monkeypatch, "run_fetch_likes", _fake)
-
 
 
 def _stub_collect_fetch(monkeypatch, calls: dict | None = None):
@@ -116,7 +103,6 @@ def _stub_collect_fetch(monkeypatch, calls: dict | None = None):
     patch_f2(monkeypatch, "run_fetch_collects", _fake)
 
 
-
 def _write_collect_folder_map(root, folders: dict) -> None:
     """写收藏夹归属清单（格式契约见 scripts/f2_collects.py 的 ``_merge_folder_map``）。
 
@@ -131,8 +117,7 @@ def _write_collect_folder_map(root, folders: dict) -> None:
                 "version": 1,
                 "updated_at": "2026-09-23 16:00:00",
                 "folders": {
-                    str(fid): {"name": name, "aweme_ids": list(ids)}
-                    for fid, (name, ids) in folders.items()
+                    str(fid): {"name": name, "aweme_ids": list(ids)} for fid, (name, ids) in folders.items()
                 },
             },
             ensure_ascii=False,
@@ -140,7 +125,6 @@ def _write_collect_folder_map(root, folders: dict) -> None:
         ),
         encoding="utf-8",
     )
-
 
 
 def _stub_collect_folder_download(monkeypatch, calls: dict):
@@ -153,8 +137,16 @@ def _stub_collect_folder_download(monkeypatch, calls: dict):
         lambda *_a, **_k: pytest.fail("选中收藏夹时不该走平铺收藏命令"),
     )
 
-    def _fake(f2_dir, user, collect_ids, max_counts=0, should_stop=None, on_progress=None,
-              existing_aweme_ids=None, link_from_root=None):
+    def _fake(
+        f2_dir,
+        user,
+        collect_ids,
+        max_counts=0,
+        should_stop=None,
+        on_progress=None,
+        existing_aweme_ids=None,
+        link_from_root=None,
+    ):
         calls["collect_ids"] = list(collect_ids)
         calls["max_counts"] = max_counts
         calls["user"] = user
@@ -163,14 +155,13 @@ def _stub_collect_folder_download(monkeypatch, calls: dict):
         root = f2.DEFAULT_F2_COLLECT_ROOT / "我的账号"
         _jpeg(root / "不养羊_2026-09-14 10-31-14_下一站再见吧#jk_7670881947199742833_image_1.jpg")
         # 真实下载会把「作品 ID → 收藏夹」写进清单；入库阶段按它限定范围与建二级
-        _write_collect_folder_map(
-            root, {collect_ids[0]: ("秘书OL", ["7670881947199742833"])}
-        )
+        _write_collect_folder_map(root, {collect_ids[0]: ("秘书OL", ["7670881947199742833"])})
         stats = {
             "cookie_source": "假配置",
             "root": str(root),
-            "folders": [{"id": collect_ids[0], "name": "秘书OL", "total": 1, "works": 1,
-                         "skipped_existing": 0}],
+            "folders": [
+                {"id": collect_ids[0], "name": "秘书OL", "total": 1, "works": 1, "skipped_existing": 0}
+            ],
             "works": 1,
             "total_works": 1,
             "current": {},
@@ -189,17 +180,13 @@ def _stub_collect_folder_download(monkeypatch, calls: dict):
     patch_f2(monkeypatch, "download_collect_folders", _fake)
 
 
-
 async def _run_like_import(**kwargs) -> int:
     """跑一次「我的喜欢」导入（临时目录 + 临时库），返回任务 id。"""
     async with async_session() as db:
-        task = await task_runner.create_f2_import_task(
-            db, fetch=True, fetch_mode="like", **kwargs
-        )
+        task = await task_runner.create_f2_import_task(db, fetch=True, fetch_mode="like", **kwargs)
         task_id = task.id
         await task_runner.execute_f2_import(db, task)
     return task_id
-
 
 
 @pytest.fixture(autouse=True)
@@ -221,7 +208,6 @@ def isolate_personal_roots(tmp_path, monkeypatch):
     patch_f2(monkeypatch, "DEFAULT_F2_COLLECT_ROOT", collect_root)
 
 
-
 @pytest.fixture
 def f2_tree(tmp_path, monkeypatch):
     """把 f2 的工作目录/下载目录指向临时目录，并放两个作品的文件。"""
@@ -235,7 +221,6 @@ def f2_tree(tmp_path, monkeypatch):
     return f2_dir, root
 
 
-
 @pytest.fixture
 def auto_env(f2_tree, monkeypatch):
     """可用的自动获取环境：f2 视为已安装 + 作者库 1 个作者。"""
@@ -243,7 +228,6 @@ def auto_env(f2_tree, monkeypatch):
     _make_author_db(f2_dir)
     patch_f2(monkeypatch, "f2_available", lambda: True)
     return f2_dir
-
 
 
 @pytest.fixture
@@ -260,6 +244,15 @@ def auto_settings(monkeypatch):
         settings.f2_fetch_since_days,
         settings.f2_like_user,
     )
+    # 测试基线不能依赖开发机 .env：新功能会把自动获取模式/收藏夹写回 .env，
+    # 若不主动归零，功能正常使用后本机 pytest 会被真实配置污染。
+    settings.f2_import_auto_enabled = False
+    settings.f2_import_interval_hours = 24
+    settings.f2_import_auto_skip_live = False
+    settings.f2_import_auto_mode = "post"
+    settings.f2_import_auto_collect_ids = ""
+    settings.f2_fetch_since_days = 14
+    settings.f2_like_user = ""
     yield settings
     (
         settings.f2_import_auto_enabled,
@@ -270,7 +263,6 @@ def auto_settings(monkeypatch):
         settings.f2_fetch_since_days,
         settings.f2_like_user,
     ) = original
-
 
 
 @pytest.fixture

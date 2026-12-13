@@ -218,42 +218,22 @@ async def create_f2_import(
     limit = body.limit if body.limit is not None else limit
     skip_live = body.skip_live if body.skip_live is not None else skip_live
     fetch_limit = body.fetch_limit if body.fetch_limit is not None else fetch_limit
-    make_thumbnails = (
-        body.make_thumbnails if body.make_thumbnails is not None else make_thumbnails
-    )
-    prune_downloads = (
-        body.prune_downloads if body.prune_downloads is not None else prune_downloads
-    )
+    make_thumbnails = body.make_thumbnails if body.make_thumbnails is not None else make_thumbnails
+    prune_downloads = body.prune_downloads if body.prune_downloads is not None else prune_downloads
     since_days = body.since_days if body.since_days is not None else since_days
     include_unknown_authors = (
-        body.include_unknown_authors
-        if body.include_unknown_authors is not None
-        else include_unknown_authors
+        body.include_unknown_authors if body.include_unknown_authors is not None else include_unknown_authors
     )
     mode = body.mode if body.mode is not None else mode
     like_user = body.like_user if body.like_user is not None else like_user
-    register_bloggers = (
-        body.register_bloggers
-        if body.register_bloggers is not None
-        else register_bloggers
-    )
-    like_max_counts = (
-        body.like_max_counts if body.like_max_counts is not None else like_max_counts
-    )
-    allow_all_collect = (
-        body.allow_all_collect
-        if body.allow_all_collect is not None
-        else allow_all_collect
-    )
+    register_bloggers = body.register_bloggers if body.register_bloggers is not None else register_bloggers
+    like_max_counts = body.like_max_counts if body.like_max_counts is not None else like_max_counts
+    allow_all_collect = body.allow_all_collect if body.allow_all_collect is not None else allow_all_collect
 
     # 参数解析放在可用性判定之前：profiles 的可用性口径与发布模式不同（见下）
     author_list = [a.strip() for a in (authors or "").split(",") if a.strip()]
     # body 的数组是原生的（不拆逗号）；query 仍认逗号/重复键/axios `arr[]` 三种旧写法
-    profile_list = (
-        body.profiles
-        if body.profiles is not None
-        else _split_multi(profiles, profiles_array)
-    )
+    profile_list = body.profiles if body.profiles is not None else _split_multi(profiles, profiles_array)
 
     if fetch:
         status = f2_import_status()
@@ -269,11 +249,7 @@ async def create_f2_import(
             reason = status.get("profiles_reason") or status.get("reason", "")
         elif personal:
             ready = status["like_available"]
-            reason = (
-                status.get("collect_reason", "")
-                if mode == "collection"
-                else status["like_reason"]
-            )
+            reason = status.get("collect_reason", "") if mode == "collection" else status["like_reason"]
         else:
             ready = status["available"]
             reason = status["reason"]
@@ -281,9 +257,7 @@ async def create_f2_import(
             return {"message": reason, "task_id": None}
 
     collect_id_list = (
-        body.collect_ids
-        if body.collect_ids is not None
-        else _split_multi(collect_ids, collect_ids_array)
+        body.collect_ids if body.collect_ids is not None else _split_multi(collect_ids, collect_ids_array)
     )
 
     # 并发保护：同一时刻只允许一个「一键获取素材」任务（连点会起多个任务 →
@@ -436,9 +410,7 @@ async def f2_task_results(
     task_id: int,
     page: int = Query(1, ge=1),
     size: int = Query(60, ge=1, le=200),
-    state: str = Query(
-        "all", description="筛选：all/pending/approved/rejected/trash/gone"
-    ),
+    state: str = Query("all", description="筛选：all/pending/approved/rejected/trash/gone"),
     author: str = Query("", description="只保留该作者（source_author 精确匹配）"),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -529,9 +501,7 @@ async def f2_task_results_delete(
 
 
 @router.post("/f2-tasks/{task_id}/results/register-bloggers")
-async def f2_task_results_register_bloggers(
-    task_id: int, db: AsyncSession = Depends(get_db)
-) -> dict:
+async def f2_task_results_register_bloggers(task_id: int, db: AsyncSession = Depends(get_db)) -> dict:
     """把本批未绑定博主的来源作者补登记为抖音博主并绑定素材（幂等，可重复点）。
 
     自动路径在「我的喜欢 / 我的收藏」入库后（创建任务时的 ``register_bloggers``，
@@ -578,6 +548,17 @@ async def set_f2_auto(
     from app.routers.ai_shared import _update_env_file
     from app.services.task_runner import get_f2_auto_status
 
+    # 先完成全部校验再改 settings：否则 422 返回失败，但进程内开关/模式已经被改掉。
+    normalized_collect_ids: str | None = None
+    if collect_ids is not None:
+        parsed_ids = [item.strip() for item in collect_ids.split(",") if item.strip()]
+        if any(not item.isdigit() for item in parsed_ids):
+            raise HTTPException(
+                status_code=422,
+                detail="collect_ids 必须是收藏夹数字 ID（逗号分隔）",
+            )
+        normalized_collect_ids = ",".join(dict.fromkeys(parsed_ids))
+
     settings.f2_import_auto_enabled = enabled
     if interval_hours is not None:
         settings.f2_import_interval_hours = interval_hours
@@ -585,17 +566,8 @@ async def set_f2_auto(
         settings.f2_import_auto_skip_live = skip_live
     if mode is not None:
         settings.f2_import_auto_mode = mode
-    if collect_ids is not None:
-        normalized_ids = [
-            item.strip()
-            for item in collect_ids.split(",")
-            if item.strip()
-        ]
-        if any(not item.isdigit() for item in normalized_ids):
-            raise HTTPException(status_code=422, detail="collect_ids 必须是收藏夹数字 ID（逗号分隔）")
-        settings.f2_import_auto_collect_ids = ",".join(
-            dict.fromkeys(normalized_ids)
-        )
+    if normalized_collect_ids is not None:
+        settings.f2_import_auto_collect_ids = normalized_collect_ids
 
     if persist:
         updates = {"F2_IMPORT_AUTO_ENABLED": "true" if enabled else "false"}
@@ -644,6 +616,7 @@ async def repair_f2_auto(
 
     issues: list[str] = []
     repairs: list[str] = []
+    warnings: list[str] = []
 
     raw_mode = str(settings.f2_import_auto_mode or "post")
     if raw_mode not in ("post", "like", "collection"):
@@ -653,42 +626,40 @@ async def repair_f2_auto(
 
     status = await get_f2_auto_status(db)
     if status["enabled"]:
-        if not status["available"]:
-            issues.append(f"f2 环境不可用：{status['reason']}")
+        mode = str(status["mode"] or "post")
+        if mode == "post":
+            ready = bool(status["available"])
+            not_ready_reason = str(status["reason"])
+        else:
+            ready = bool(status["like_available"])
+            not_ready_reason = str(status["like_reason"])
+        if not ready:
+            issues.append(f"自动获取当前模式不可用：{not_ready_reason}")
             settings.f2_import_auto_enabled = False
-            repairs.append("已关闭自动获取（f2 环境不可用）")
-        elif status["mode"] in ("like", "collection") and not status["like_available"]:
-            issues.append(f"我的列表模式不可用：{status['like_reason']}")
-            settings.f2_import_auto_enabled = False
-            repairs.append("已关闭自动获取（缺少「我的主页链接」）")
-        elif status["mode"] == "collection" and not auto_collect_ids():
+            repairs.append("已关闭自动获取（当前模式不可用）")
+        elif mode == "collection" and not auto_collect_ids():
             issues.append("收藏模式已开启，但还没有选择自动收藏夹")
             settings.f2_import_auto_enabled = False
             repairs.append("已先关闭自动获取；请选择自动收藏夹后再重新开启")
         elif status["running_task_id"] is not None:
-            issues.append(f"当前已有采集任务 #{status['running_task_id']} 在执行")
+            warnings.append(f"当前已有采集任务 #{status['running_task_id']} 在执行")
 
     # 把生效配置写回 .env，修复「界面显示 / 进程内配置 / 文件」三者漂移。
     if persist:
         await _update_env_file(
             {
-                "F2_IMPORT_AUTO_ENABLED": (
-                    "true" if settings.f2_import_auto_enabled else "false"
-                ),
+                "F2_IMPORT_AUTO_ENABLED": ("true" if settings.f2_import_auto_enabled else "false"),
                 "F2_IMPORT_INTERVAL_HOURS": str(settings.f2_import_interval_hours),
-                "F2_IMPORT_AUTO_SKIP_LIVE": (
-                    "true" if settings.f2_import_auto_skip_live else "false"
-                ),
+                "F2_IMPORT_AUTO_SKIP_LIVE": ("true" if settings.f2_import_auto_skip_live else "false"),
                 "F2_IMPORT_AUTO_MODE": str(settings.f2_import_auto_mode),
-                "F2_IMPORT_AUTO_COLLECT_IDS": str(
-                    settings.f2_import_auto_collect_ids or ""
-                ),
+                "F2_IMPORT_AUTO_COLLECT_IDS": str(settings.f2_import_auto_collect_ids or ""),
             }
         )
         repairs.append("已把生效配置同步写入 .env")
     return {
         "ok": not issues,
         "issues": issues,
+        "warnings": warnings,
         "repairs": repairs,
         "auto": await get_f2_auto_status(db),
     }
@@ -722,18 +693,14 @@ async def set_f2_like_user(
         await _update_env_file({"F2_LIKE_USER": normalized})
 
     return {
-        "message": (
-            f"已保存「我的主页链接」：{normalized}" if normalized else "已清除「我的主页链接」"
-        ),
+        "message": (f"已保存「我的主页链接」：{normalized}" if normalized else "已清除「我的主页链接」"),
         "like_user": normalized,
     }
 
 
 @router.put("/f2-like-max-counts")
 async def set_f2_like_max_counts(
-    max_counts: int = Query(
-        0, ge=0, le=100000, description="最多翻多少条点赞（0=全量翻到底）"
-    ),
+    max_counts: int = Query(0, ge=0, le=100000, description="最多翻多少条点赞（0=全量翻到底）"),
     persist: bool = Query(True, description="是否持久化写入 .env 文件"),
 ) -> dict:
     """保存「我的喜欢」每次最多翻多少条点赞作品。
@@ -752,9 +719,7 @@ async def set_f2_like_max_counts(
 
     settings.f2_like_max_counts = max(0, int(max_counts or 0))
     if persist:
-        await _update_env_file(
-            {"F2_LIKE_MAX_COUNTS": str(settings.f2_like_max_counts)}
-        )
+        await _update_env_file({"F2_LIKE_MAX_COUNTS": str(settings.f2_like_max_counts)})
 
     return {
         "message": (
@@ -796,13 +761,9 @@ async def scraper_hashtags(
         .where(ScraperHashtag.seen_count >= min_count)
     )
     if sort == "recent":
-        stmt = stmt.order_by(
-            ScraperHashtag.last_seen_at.desc(), ScraperHashtag.seen_count.desc()
-        )
+        stmt = stmt.order_by(ScraperHashtag.last_seen_at.desc(), ScraperHashtag.seen_count.desc())
     else:
-        stmt = stmt.order_by(
-            ScraperHashtag.seen_count.desc(), ScraperHashtag.last_seen_at.desc()
-        )
+        stmt = stmt.order_by(ScraperHashtag.seen_count.desc(), ScraperHashtag.last_seen_at.desc())
     stmt = stmt.limit(limit)
     rows = (await db.execute(stmt)).all()
     return {
@@ -922,7 +883,9 @@ async def create_schedule(data: ScraperScheduleCreate, db: AsyncSession = Depend
 
 
 @router.patch("/schedules/{schedule_id}", response_model=ScraperScheduleOut)
-async def update_schedule(schedule_id: int, data: ScraperScheduleUpdate, db: AsyncSession = Depends(get_db)) -> ScraperSchedule:
+async def update_schedule(
+    schedule_id: int, data: ScraperScheduleUpdate, db: AsyncSession = Depends(get_db)
+) -> ScraperSchedule:
     """更新定时采集计划（启用/停用/改间隔/改关键词等）。"""
     return await scraper_service.update_schedule(db, schedule_id, data)
 
@@ -976,9 +939,7 @@ async def cancel_task(task_id: int, db: AsyncSession = Depends(get_db)) -> dict:
 # ============ 创建任务 ============
 
 
-@router.post(
-    "/tasks", response_model=ScraperTaskOut, status_code=status.HTTP_201_CREATED
-)
+@router.post("/tasks", response_model=ScraperTaskOut, status_code=status.HTTP_201_CREATED)
 async def create_scraper_task(
     data: ScraperTaskCreate,
     db: AsyncSession = Depends(get_db),
@@ -1001,9 +962,7 @@ async def list_scraper_tasks(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """获取采集任务列表，支持筛选、排序与分页（返回 items + total + stats）。"""
-    tasks, total, stats = await scraper_service.list_scraper_tasks(
-        db, platform, status, sort, page, size
-    )
+    tasks, total, stats = await scraper_service.list_scraper_tasks(db, platform, status, sort, page, size)
     return {
         "items": [ScraperTaskOut.model_validate(t) for t in tasks],
         "total": total,

@@ -83,9 +83,7 @@ def _params_of(run: GenerationRun) -> dict:
         return {}
 
 
-async def _mark_stage(
-    db: AsyncSession, task: TaskQueue, run: GenerationRun, stage: str, **extra
-) -> None:
+async def _mark_stage(db: AsyncSession, task: TaskQueue, run: GenerationRun, stage: str, **extra) -> None:
     """把阶段写进 ``task.result``（前端据此显示「等待显存」等），并同步 run 状态。"""
     result = dict(task.result or {})
     result["stage"] = stage
@@ -183,9 +181,7 @@ async def _execute_with_client(
     async def _on_wait(waited: int, free: float) -> None:
         nonlocal stop_requested
         stop_requested = await _is_cancelled(db, task)
-        await _mark_stage(
-            db, task, run, "waiting_vram", waited_seconds=waited, vram_free_gib=free
-        )
+        await _mark_stage(db, task, run, "waiting_vram", waited_seconds=waited, vram_free_gib=free)
 
     try:
         await wait_for_vram(
@@ -238,8 +234,10 @@ async def _execute_with_client(
         name = str(pose.get("name") or "").strip()
         if name and name not in (run.prompt or ""):
             angle = str(pose.get("angle") or "").strip()
-            framing = "上半身构图（半身照）" if "上半身" in str(pose.get("system") or "") else (
-                "双人合照" if "双人" in str(pose.get("system") or "") else "全身照"
+            framing = (
+                "上半身构图（半身照）"
+                if "上半身" in str(pose.get("system") or "")
+                else ("双人合照" if "双人" in str(pose.get("system") or "") else "全身照")
             )
             angle_part = f"（{angle}）" if angle else ""
             run.prompt = f"{(run.prompt or '').strip()}，人物姿势：{name}{angle_part}，{framing}。"
@@ -319,18 +317,14 @@ async def _execute_with_client(
             image = _pick_image(entry)
             if image is None:
                 raise ComfyUIError("ComfyUI 未返回生成结果", kind="invalid")
-            data = await client.fetch_image(
-                image.get("filename") or "", image.get("subfolder") or ""
-            )
+            data = await client.fetch_image(image.get("filename") or "", image.get("subfolder") or "")
             target = out_dir / _CANDIDATE_NAME.format(idx=idx, seed=seed)
             try:
                 target.write_bytes(data)
             except OSError as exc:
                 # 目录可能在生成期间被「丢弃」删掉 → 给出可操作的原因，
                 # 而不是让 worker 记一条看不出所以然的未知异常
-                raise ComfyUIError(
-                    f"写入候选图失败（候选目录可能已被丢弃）：{exc}", kind="http"
-                ) from exc
+                raise ComfyUIError(f"写入候选图失败（候选目录可能已被丢弃）：{exc}", kind="http") from exc
         except ComfyUIError as exc:
             # 用户取消 ≠ 失败：记成 cancelled，生成历史里才不会出现一条假的 failed
             if exc.kind == "cancelled":
@@ -375,9 +369,7 @@ def _prepare_ark_image(data: bytes, *, output_format: str, max_side: int = 2048)
     with Image.open(io.BytesIO(data)) as image:
         image.load()
         image = ImageOps.exif_transpose(image)
-        has_alpha = image.mode in ("RGBA", "LA") or (
-            image.mode == "P" and "transparency" in image.info
-        )
+        has_alpha = image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info)
         if has_alpha:
             rgba = image.convert("RGBA")
             background = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -436,16 +428,25 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
                 f"云端出图需要 1~{max_refs} 张素材图，当前 {len(ref_ids)} 张，请重新提交"
             )
 
-        # 1) 素材图：全部参考图按提交顺序读取；最后再追加姿态图
-        material_bytes_list: list[bytes] = []
+        # 1) 素材图：全部参考图按提交顺序逐张读取并预处理；最后再追加姿态图。
+        # 不一次性读入/并发解码全部图片：最多 9 张、单张 20MB 时峰值会放大 9 倍。
+        prepared_refs: list[bytes] = []
         for ref_id in ref_ids:
+            if await _is_cancelled(db, task):
+                run.status = "cancelled"
+                run.error = "已取消"
+                await db.commit()
+                return
             insp = await db.get(Inspiration, ref_id)
             if insp is None or insp.deleted_at is not None:
                 raise PermanentTaskError(f"素材不存在或被删除：{ref_id}")
             source = settings.storage_root / insp.file_path
             if not source.exists():
                 raise PermanentTaskError(f"素材文件缺失：{insp.file_path}")
-            material_bytes_list.append(await asyncio.to_thread(source.read_bytes))
+            material_bytes = await asyncio.to_thread(source.read_bytes)
+            prepared_refs.append(
+                await asyncio.to_thread(_prepare_ark_image, material_bytes, output_format="jpeg")
+            )
 
         # 2) 姿态图（姿势图库缓存；503 视为可恢复，与本地链路一致）
         try:
@@ -456,20 +457,8 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
             raise PermanentTaskError(str(exc.detail)) from exc
         pose_bytes = await asyncio.to_thread(pose_path.read_bytes)
 
-        # 3) 预处理（EXIF 转正、透明贴白底、长边 ≤2048；素材 JPEG、线稿 PNG）
-        prepared_refs = list(
-            await asyncio.gather(
-                *[
-                    asyncio.to_thread(
-                        _prepare_ark_image, material_bytes, output_format="jpeg"
-                    )
-                    for material_bytes in material_bytes_list
-                ]
-            )
-        )
-        prepared_pose = await asyncio.to_thread(
-            _prepare_ark_image, pose_bytes, output_format="png"
-        )
+        # 3) 姿态图预处理（EXIF 转正、透明贴白底、长边 ≤2048；线稿 PNG）
+        prepared_pose = await asyncio.to_thread(_prepare_ark_image, pose_bytes, output_format="png")
 
         if await _is_cancelled(db, task):
             run.status = "cancelled"
@@ -479,9 +468,7 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
 
         # P2-2：执行前二次预算检查（排队期间可能被其它批次用满当日额度）
         cost = float(params.get("cost_per_image_cny") or 0.12)
-        budget_message = await generation_service.ark_budget_exceeded(
-            db, run.model_key, cost
-        )
+        budget_message = await generation_service.ark_budget_exceeded(db, run.model_key, cost)
         if budget_message:
             raise PermanentTaskError(budget_message)
 

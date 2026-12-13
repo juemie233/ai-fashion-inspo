@@ -732,6 +732,57 @@ describe('云端 Seedream 档位', () => {
     wrapper.unmount()
   })
 
+  it('云端支持多张参考图（1~9 张），不再要求恰好 1 张', async () => {
+    const wrapper = mount(GenerateParamForm, {
+      props: {
+        status: CLOUD_STATUS,
+        ready: true,
+        submitting: false,
+        active: false,
+        initialRefIds: 'ref-a, ref-b, ref-c',
+        initialModelKey: 'seedream_5_0_flash',
+        promptFrom: vi.fn(),
+      },
+      global: { plugins: [ArcoVue], stubs: { PosePickerModal: PosePickerStub } },
+    })
+    await flushPromises()
+    wrapper.findComponent({ name: 'PosePickerModal' }).vm.$emit('selectMultiple', [POSE_FIXTURE])
+    await flushPromises()
+    sessionStorage.setItem('fashion-inspo:ark-upload-confirmed', '1')
+
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('生成 1 张'))
+    expect(btn).toBeTruthy()
+    await btn!.trigger('click')
+    await flushPromises()
+
+    const payload = wrapper.emitted('submit')?.[0]?.[0] as Record<string, unknown>
+    expect(payload.reference_ids).toEqual(['ref-a', 'ref-b', 'ref-c'])
+    expect(payload.prompt).toBe('')
+    wrapper.unmount()
+  })
+
+  it('云端参考图超过 9 张时禁止提交', async () => {
+    const wrapper = mount(GenerateParamForm, {
+      props: {
+        status: CLOUD_STATUS,
+        ready: true,
+        submitting: false,
+        active: false,
+        initialRefIds: Array.from({ length: 10 }, (_, i) => `ref-${i}`).join(','),
+        initialModelKey: 'seedream_5_0_flash',
+        promptFrom: vi.fn(),
+      },
+      global: { plugins: [ArcoVue], stubs: { PosePickerModal: PosePickerStub } },
+    })
+    await flushPromises()
+    wrapper.findComponent({ name: 'PosePickerModal' }).vm.$emit('selectMultiple', [POSE_FIXTURE])
+    await flushPromises()
+
+    const btn = wrapper.findAll('button').find((b) => b.text().includes('生成 1 张'))
+    expect(btn?.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
   it('首次云端提交先弹隐私确认，未确认不发出批次', async () => {
     sessionStorage.clear()
     const wrapper = mount(GenerateParamForm, {
@@ -965,6 +1016,29 @@ describe('GenerateParamForm 历史带入姿势的档位保持', () => {
     await flushPromises()
 
     expect(checkedValue(wrapper)).toBe('seedream_5_0_flash')
+    wrapper.unmount()
+  })
+
+  it('带入云端历史时优先回填原始 user_prompt，避免把已包装描述再包装一次', async () => {
+    const wrapper = mountForm({
+      status: CLOUD_STATUS,
+      ready: true,
+      initialRefIds: 'ref-a',
+      initialModelKey: 'seedream_5_0_flash',
+    })
+    await flushPromises()
+    ;(
+      wrapper.vm as unknown as {
+        applyRunPayload: (payload: Record<string, unknown>) => void
+      }
+    ).applyRunPayload({
+      prompt: '图1中的人物，按图2姿势重新拍摄。用户补充要求：换成红色背景',
+      model_key: 'seedream_5_0_flash',
+      reference_ids: ['ref-a'],
+      params: { pose_id: POSE_FIXTURE.id, user_prompt: '换成红色背景' },
+    })
+    await flushPromises()
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('换成红色背景')
     wrapper.unmount()
   })
 })

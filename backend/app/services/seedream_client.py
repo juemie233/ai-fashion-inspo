@@ -6,8 +6,8 @@
 - 不记录 API Key / base64 / 图片二进制；日志只留模型、尺寸、张数、耗时、request_id。
 
 接口：``POST {base_url}/images/generations``，OpenAI 风格 JSON；参考图用
-``data:image/<fmt>;base64,...``。Seedream 5.0 Flash 多图生图顺序即角色：
-``image[0]=素材图``、``image[1]=姿态图``（见接入方案 §3）。
+``data:image/<fmt>;base64,...``。多图生图顺序即角色：前 N 张是人物参考图，
+最后一张是姿态图（见接入方案 §3）。
 
 重试语义（2026-11-03 评审后修正）：
 - **生成请求**失败（429/5xx/网络）才重发，最多 ``MAX_ATTEMPTS`` 次；
@@ -102,9 +102,7 @@ def _mime_of(data: bytes) -> str | None:
 def _data_uri(data: bytes) -> str:
     """本地图片 → Ark 接受的 data URI；格式名必须小写。"""
     if len(data) > MAX_INPUT_BYTES:
-        raise SeedreamError(
-            f"参考图超过 {MAX_INPUT_BYTES // 1024 // 1024} MB 上限", retryable=False
-        )
+        raise SeedreamError(f"参考图超过 {MAX_INPUT_BYTES // 1024 // 1024} MB 上限", retryable=False)
     mime = _mime_of(data)
     if mime is None:
         raise SeedreamError("参考图格式不支持（仅 PNG/JPEG/WebP）", retryable=False)
@@ -258,9 +256,7 @@ class SeedreamClient:
             return self._client
         async with self._client_lock:
             if self._client is None:
-                self._client = httpx.AsyncClient(
-                    timeout=self.timeout, follow_redirects=True
-                )
+                self._client = httpx.AsyncClient(timeout=self.timeout, follow_redirects=True)
         return self._client
 
     async def generate(
@@ -278,7 +274,7 @@ class SeedreamClient:
 
         Args:
             prompt: 已包装好的中文提示词（完整长度由调用方控制）。
-            images: 参考图二进制，顺序必须是 [素材图, 姿态图]。
+            images: 参考图二进制，顺序必须是 [人物参考图..., 姿态图]。
             size: ``1K``/``1.5K``/``2K`` 或显式 ``宽x高``。
             output_format: ``png`` / ``jpeg``。
             watermark: 是否加水印（本地自用默认关）。
@@ -307,13 +303,9 @@ class SeedreamClient:
         result = await self._generate_with_retry(body, attempts, should_cancel)
         # 2) 取图：b64 已内联；url 只重试下载（绝不重新生成 → 不重复计费）
         if result.image is None:
-            result.image = await self._download_with_retry(
-                result.url or "", should_cancel
-            )
+            result.image = await self._download_with_retry(result.url or "", should_cancel)
         if _mime_of(result.image) is None:
-            raise SeedreamError(
-                "方舟返回的内容不是有效 PNG/JPEG 图片", retryable=False
-            )
+            raise SeedreamError("方舟返回的内容不是有效 PNG/JPEG 图片", retryable=False)
         result.elapsed_s = round(time.monotonic() - started, 2)
         logger.info(
             "Seedream 出图完成 model=%s size=%s images=%d elapsed=%.2fs request_id=%s",
@@ -345,9 +337,7 @@ class SeedreamClient:
                     raise
                 if not exc.retryable or attempt >= attempts:
                     raise
-                delay = max(
-                    _backoff_seconds(attempt), float(exc.retry_after or 0.0)
-                )
+                delay = max(_backoff_seconds(attempt), float(exc.retry_after or 0.0))
                 await asyncio.sleep(delay)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = SeedreamError(f"连接方舟失败：{exc}", retryable=True)
@@ -356,7 +346,9 @@ class SeedreamClient:
                 await asyncio.sleep(_backoff_seconds(attempt))
         raise last_error or SeedreamError("云端出图失败", retryable=True)
 
-    async def _await_cancellable(self, request: Awaitable[httpx.Response], should_cancel: CancelCheck) -> httpx.Response:
+    async def _await_cancellable(
+        self, request: Awaitable[httpx.Response], should_cancel: CancelCheck
+    ) -> httpx.Response:
         """等待 HTTP 响应，同时每 0.5 秒检查取消；取消时关闭请求并抛永久取消错误。"""
         task = asyncio.ensure_future(request)
         try:
@@ -379,9 +371,7 @@ class SeedreamClient:
                 await task
             raise
 
-    async def _request_once(
-        self, body: dict, *, should_cancel: CancelCheck | None = None
-    ) -> SeedreamResult:
+    async def _request_once(self, body: dict, *, should_cancel: CancelCheck | None = None) -> SeedreamResult:
         """发一次生成请求，返回「结果元信息 + 图片 URL/b64」，不下载 URL。"""
         client = await self._get_client()
         request = client.post(
@@ -393,9 +383,7 @@ class SeedreamClient:
             json=body,
         )
         resp = (
-            await request
-            if should_cancel is None
-            else await self._await_cancellable(request, should_cancel)
+            await request if should_cancel is None else await self._await_cancellable(request, should_cancel)
         )
         if resp.status_code >= 400:
             try:
@@ -456,15 +444,12 @@ class SeedreamClient:
                 await asyncio.sleep(_backoff_seconds(attempt))
         raise SeedreamError(
             "云端已生成但下载结果失败（为避免重复计费不自动重新生成；"
-            f"可稍后从云端 URL 手动下载）：{url}"
-            + (f"（{last_error}）" if last_error else ""),
+            f"可稍后从云端 URL 手动下载）：{url}" + (f"（{last_error}）" if last_error else ""),
             retryable=False,
             code="download_failed",
         )
 
-    async def _download(
-        self, url: str, *, should_cancel: CancelCheck | None = None
-    ) -> bytes:
+    async def _download(self, url: str, *, should_cancel: CancelCheck | None = None) -> bytes:
         """立即下载云端 URL（24h 失效）；校验 content-type、大小上限与图片魔数。"""
         client = await self._get_client()
         request = client.get(url)
@@ -477,13 +462,9 @@ class SeedreamClient:
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             # 网络抖动属于可重试的下载失败：交给 _download_with_retry 处理，
             # 不能让它冒泡成「准备阶段未知异常」而直接判永久失败
-            raise SeedreamError(
-                f"下载云端结果失败：{exc}", retryable=True
-            ) from exc
+            raise SeedreamError(f"下载云端结果失败：{exc}", retryable=True) from exc
         if resp.status_code >= 400:
-            raise SeedreamError(
-                f"下载云端结果失败（HTTP {resp.status_code}）", retryable=True
-            )
+            raise SeedreamError(f"下载云端结果失败（HTTP {resp.status_code}）", retryable=True)
         content_type = resp.headers.get("content-type", "")
         if content_type and not content_type.startswith("image/"):
             raise SeedreamError("云端结果下载返回的不是图片", retryable=True)

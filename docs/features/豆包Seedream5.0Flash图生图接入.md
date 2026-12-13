@@ -44,7 +44,7 @@
 
 #### 1.1 目标
 
-1. 在现有出图页新增「豆包 Seedream 5.0 Flash（云端）」档位：选 1 张素材图 + 1 个姿态 → 生成 1 张目标姿态图。
+1. 在现有出图页新增「豆包 Seedream 5.0 Flash（云端）」档位：选 1~9 张同人物素材图 + 1 个姿态 → 生成 1 张目标姿态图。
 2. 一次可选择多个姿态，批量提交；每个姿态独立成批，历史里能按姿态对比。
 3. 复用现有候选区、确认入库、生成历史、缩略图、清理、统计能力。
 4. 成本可预期：提交前显示「N 个姿态 × ¥0.12」，提交后记录实际张数与耗时。
@@ -83,7 +83,7 @@
 | --- | --- | --- |
 | 接口 | `POST https://ark.cn-beijing.volces.com/api/v3/images/generations` | OpenAI 风格 JSON，不是 multipart |
 | 鉴权 | `Authorization: Bearer $ARK_API_KEY` | API Key 只放后端 `.env`，不进前端 |
-| 参考图字段 | `image`: string 或 string[] | 2～10 张；本文固定 2 张 |
+| 参考图字段 | `image`: string 或 string[] | 2～10 张；本项目为 N 张素材 + 最后 1 张姿态（N≤9） |
 | 参考图格式 | URL 或 `data:image/<fmt>;base64,...` | `<fmt>` 小写；本地文件用 base64 |
 | 图片格式 | jpeg、png、webp、bmp、tiff、gif、heic、heif | 姿态线稿是 PNG，素材图常见 JPEG/PNG |
 | 单图大小 | ≤ 30 MB | base64 会膨胀约 33%，建议先压到 ≤ 5 MB |
@@ -107,18 +107,21 @@
 
 ---
 
-### 3. 两图输入的语义约定
+### 3. 多图输入的语义约定
 
 #### 3.1 顺序即角色
 
-官方多图指南用「图1、图2」按传入顺序引用。本项目固定：
+官方多图指南用「图1、图2」按传入顺序引用。本项目固定「前 N 张人物参考 +
+最后一张姿态图」：
 
 | 顺序 | 内容 | 作用 | prompt 指代 |
 | --- | --- | --- | --- |
-| `image[0]` | 素材图（人物照片） | 提供长相、发型、肤色、服装 | **图1** |
-| `image[1]` | 姿态图（线稿 / 姿势参考） | 提供身体朝向、重心、四肢位置、镜头视角 | **图2** |
+| `image[0..N-1]` | 素材图（同一人物的多张照片） | 提供长相、发型、肤色、服装 | **图1~图N** |
+| `image[N]` | 姿态图（线稿 / 姿势参考） | 提供身体朝向、重心、四肢位置、镜头视角 | **图N+1** |
 
 > 不要交换顺序。顺序反了，模型会把线稿人物当主体，输出「线稿风格的人」。
+> 多张素材图必须是同一人物/同一套服装的参考，不能把不同人物混在一起。
+> 2026-12-12 起云端档位最多 9 张素材图（`max_refs=9`），总输入图最多 10 张。
 
 #### 3.2 提示词模板
 
@@ -130,6 +133,14 @@
 不要复制图2的线稿风格、灰色背景、关节球和人体模型外观。
 写实摄影，{全身/半身}构图，自然光，皮肤与服装细节清晰，画面干净。
 姿势细节：{pose_prompts.prompt 或 pose_gallery 的 name/angle 描述}
+```
+
+多张素材图时，模板改为：
+
+```text
+图1至图N是同一人物的多张参考图，保持人物长相、发型、肤色和服装一致；图N+1是姿势参考图。
+姿势图只参考身体朝向、重心、四肢位置、手部动作和镜头视角；不要复制线稿风格、灰色背景、关节球和人体模型外观。
+写实摄影，{构图}构图，自然光，皮肤与服装细节清晰。用户补充要求：…
 ```
 
 要点：
@@ -307,7 +318,7 @@ execute_image_gen
 | 校验项 | 云端（ark）规则 |
 | --- | --- |
 | `kind` | 必须是 `i2i` |
-| `reference_ids` | 一期 **恰好 1 张素材图**；有多张素材/服装参考时再放开 |
+| `reference_ids` | 1~9 张同人物素材图（2026-12-12 起放开；姿态图另由 pose_id 追加） |
 | `pose_id` | 一期 **必填**（本需求就是换姿势） |
 | `count` | 必须为 1（云端单次只出一张） |
 | `size` | 新增可选字段；缺省用 `width x height` 拼；显式像素需满足总像素 921,600～4,624,220、宽高比 1/16～16 |
@@ -383,9 +394,9 @@ async def execute_image_gen(db, task):
 `_execute_seedream` 流程：
 
 1. `run.status = "running"`，`_mark_stage(..., "preparing_images")`。
-2. 读取素材图：`reference_ids[0]` → `Inspiration` → `storage_root / file_path`；文件缺失按永久失败。
+2. 按顺序读取全部素材图：`reference_ids` → `Inspiration` → `storage_root / file_path`；文件缺失按永久失败；逐张预处理控制内存峰值。
 3. 下载/读取姿态图：`pose_gallery.ensure_pose_image(pose_id)`；源站 503 按可恢复错误重试一次（复用现有策略）。
-4. 预处理两张图：
+4. 预处理全部输入图：
    - 转 RGB，长边压到 ≤ 2048（足够 2K 输出且控制请求体积）；
    - 素材图存 JPEG quality 90；姿态线稿保留 PNG；
    - 去掉 EXIF（隐私）；
@@ -758,15 +769,15 @@ SEEDREAM_DAILY_BUDGET_CNY=5.0
 | 配置 | `config.py` 新增 `ark_enabled` / `ark_api_key` / `ark_base_url` / `seedream_model` / `seedream_timeout` / `seedream_max_poses` / `seedream_daily_budget_cny`；`.env.example` 只放空 key |
 | 档位 | `MODEL_SPECS` 新增 `seedream_5_0_flash`（provider=ark、i2i、cost 0.12、supports_seed/negative=false、requires_upload=true）；探测跳过非 ComfyUI 档位，`/status` 增加 `ark` 状态 |
 | 客户端 | 新增 `seedream_client.py`：data URI、尺寸校验、URL/b64 解析、429/5xx/超时重试、400/401/403/404/审核拒绝永久失败、结果下载与魔数校验 |
-| 提交 | `create_run` provider=ark 分支：仅 i2i、恰好 1 张素材、pose_id 必填、count=1；固定包装模板 + pose_prompts；日预算软上限；写入 `workflow_name=ark_seedream`、`workflow_hash=ark:<model>`、params provider/size/watermark/model_id |
-| 执行 | `image_gen` 早期分支到 `_execute_seedream`：素材图/姿态图预处理（长边≤2048、去 EXIF）、调用、落盘 `01_seed-0.png`、状态流转与可重试/永久错误 |
+| 提交 | `create_run` provider=ark 分支：仅 i2i、1~9 张素材、pose_id 必填、count=1；固定包装模板 + pose_prompts；日预算软上限；写入 `workflow_name=ark_seedream`、`workflow_hash=ark:<model>`、params provider/size/watermark/model_id/user_prompt |
+| 执行 | `image_gen` 早期分支到 `_execute_seedream`：按顺序逐张预处理全部素材图 + 姿态图（长边≤2048、去 EXIF）、调用、落盘 `01_seed-0.png`、状态流转与可重试/永久错误 |
 | 前端 | 云端档位带「云端」标，隐藏 steps/cfg/seed/负向词；显示 1K/1.5K/2K 尺寸、水印、单张费用；首次会话隐私确认弹窗；单姿态提交 |
 | 测试 | `test_seedream_client.py`（MIME/data URI/尺寸/429 重试/错误映射/无 key）、`test_generation_seedream.py`（provider 分支校验/提示词/模型可见性/执行器落盘）；前端云端档位显隐用例 |
 
 #### 14.2 P3 多姿态（2026-11-02 补齐）
 
 - `PosePickerModal` 支持多选（≤10 个，按选择顺序），云端档位用「选择多个姿势」；
-- 参数面板为每个姿态生成独立 `CreateRunPayload`（固定 1 张素材 + 各自 pose_id），一次提交 N 个批次；
+- 参数面板为每个姿态生成独立 `CreateRunPayload`（1~9 张素材 + 各自 pose_id），一次提交 N 个批次；
 - `useImageGen.submitBatch`：最多 2 并发、逐批收集成功/失败，展示最后一个成功批次，失败项不重复提交；
 - 费用提示按「已选姿态数 × ¥0.12」计算；隐私确认一次覆盖整批；
 - 测试：前端新增多姿态提交用例、submitBatch 成功/部分失败用例、隐私确认未确认不发出批次用例；全量前端 886 项通过。
@@ -1264,7 +1275,7 @@ for attempt in range(1, MAX_ATTEMPTS + 1):
 | P2-9 | 已修 | 下载响应大小上限 32 MB | 超限拒绝用例 |
 | P2-10 | 已修 | prompt 上限 300 字，用户要求优先 | 截断用例 |
 | P2-11 | 已修 | `GenerateView` 增加「ComfyUI 未启动但云端就绪」横幅分支 | 前端横幅用例 |
-| P2-12 | 已修 | 云端档位 `max_refs=1`，`/models` 与 `/status` 下发，前端按它校验 | `/models` 元数据用例 |
+| P2-12 | 已修（后续扩展） | 2026-12-12 多参考放开：`max_refs=9`（9 素材 + 1 姿态 = 10 张输入），`/models` 与 `/status` 下发，前端按它校验 | `/models` 元数据用例 + 多参考边界/顺序用例 |
 | P2-13 | 已修 | 云端费用 `costPerImage || 0.12` | 前端费用提示（既有用例覆盖） |
 | P3 | 已修 | 删 `_MIME_BY_MAGIC`、`_execute_seedream` 的 `spec` 参数；`SEEDREAM_MAX_POSES` 经 `max_poses` 真正下发；能力字段被 UI 消费；`_get_client` 加锁 | 元数据用例 + lint/vulture |
 

@@ -6,6 +6,7 @@ import pytest
 from app.database import async_session
 from app.services import task_runner
 from app.services.task_runners import f2_import as f2_runner
+
 # 切片 D 之后「我的列表」下载阶段住在 f2_fetch_stages，`_watch_personal_download`
 # 由该模块读取：patch 旧模块（f2_import）不生效且不报错。
 from app.services.task_runners import f2_fetch_stages
@@ -48,7 +49,6 @@ async def test_get_f2_auto_status_exposes_running_stage(client, auto_settings):
     assert set(running) >= {"id", "status", "progress", "done", "total", "stage"}
 
 
-
 async def test_get_f2_auto_status_running_is_none_without_task(client, auto_settings):
     """没有任务在跑时不下发 running（卡片据此停掉轮询）。"""
     auto_settings.f2_import_auto_enabled = False
@@ -59,12 +59,10 @@ async def test_get_f2_auto_status_running_is_none_without_task(client, auto_sett
     assert status["running"] is None and status["running_task_id"] is None
 
 
-
 def test_f2_status_endpoint_includes_running_brief(client):
     """GET /f2-status 的 auto.running 字段存在（前端类型依赖它）。"""
     auto = client.get("/api/scraper/f2-status").json()["auto"]
     assert "running" in auto
-
 
 
 async def test_get_f2_auto_status_defaults(client, auto_settings):
@@ -80,7 +78,6 @@ async def test_get_f2_auto_status_defaults(client, auto_settings):
     assert status["last_task_at"] is None
     assert status["next_due_at"] is None
     assert status["running_task_id"] is None
-
 
 
 async def test_get_f2_auto_status_reports_last_and_next(client, auto_settings):
@@ -100,7 +97,6 @@ async def test_get_f2_auto_status_reports_last_and_next(client, auto_settings):
     assert status["running_task_id"] is not None
 
 
-
 async def test_maybe_schedule_skips_when_disabled(client, auto_settings):
     """开关关闭：不创建任何任务（用户偏好手动确认）。"""
     auto_settings.f2_import_auto_enabled = False
@@ -108,7 +104,6 @@ async def test_maybe_schedule_skips_when_disabled(client, auto_settings):
     async with async_session() as db:
         assert await task_runner.maybe_schedule_auto_import(db) is None
         assert await _count_f2_tasks(db) == 0
-
 
 
 async def test_maybe_schedule_creates_task_when_due(client, auto_env, auto_settings):
@@ -130,13 +125,11 @@ async def test_maybe_schedule_creates_task_when_due(client, auto_env, auto_setti
         assert await _count_f2_tasks(db) == 1
 
 
-
 async def test_maybe_schedule_skips_collection_mode(client, auto_env, auto_settings):
-    """自动获取**不支持**收藏模式：跳过而不是造一个「导入全部收藏」的任务。
+    """收藏模式未选收藏夹：跳过而不是造一个「导入全部收藏」的任务。
 
-    回归：收藏模式必须手选收藏夹（execute_f2_import 的硬前置），自动获取没有「勾选」
-    这回事——原来它会创建一个平铺收藏任务，把整个收藏目录（含用户不想要的夹）
-    全收进素材库。
+    回归：收藏模式必须显式选夹（execute_f2_import 的硬前置）；自动获取没有配置
+    收藏夹时绝不能退化成平铺收藏，把整个收藏目录（含用户不想要的夹）收进素材库。
     """
     auto_settings.f2_import_auto_enabled = True
     auto_settings.f2_import_auto_mode = "collection"
@@ -147,10 +140,7 @@ async def test_maybe_schedule_skips_collection_mode(client, auto_env, auto_setti
         assert await _count_f2_tasks(db) == 0
 
 
-
-async def test_maybe_schedule_collection_mode_with_selected_folders(
-    client, auto_env, auto_settings
-):
+async def test_maybe_schedule_collection_mode_with_selected_folders(client, auto_env, auto_settings):
     """收藏模式配置了具体夹后应创建按夹下载任务，而不是继续跳过。"""
     from app.models.task import TaskQueue
 
@@ -185,9 +175,7 @@ async def test_set_f2_auto_saves_collect_folders(client, auto_settings):
     assert resp.json()["auto"]["collection_unsupported"] is False
 
 
-async def test_repair_f2_auto_disables_collection_without_folders(
-    client, auto_settings
-):
+async def test_repair_f2_auto_disables_collection_without_folders(client, auto_env, auto_settings):
     """检测/修复：收藏模式开着但没选夹时先关闭自动获取，避免调度空转。"""
     auto_settings.f2_import_auto_enabled = True
     auto_settings.f2_import_auto_mode = "collection"
@@ -202,8 +190,60 @@ async def test_repair_f2_auto_disables_collection_without_folders(
     assert body["auto"]["enabled"] is False
 
 
+async def test_repair_f2_auto_keeps_personal_mode_when_post_unavailable(client, auto_settings, monkeypatch):
+    """post 模式不可用不等价于「我的列表」不可用：不能误关已选夹的自动收藏。"""
+
+    async def _status(_db):
+        return {
+            "enabled": True,
+            "mode": "collection",
+            "interval_hours": 24,
+            "skip_live": False,
+            "available": False,
+            "reason": "f2 用户库为空",
+            "like_available": True,
+            "like_reason": "已配置「我的主页链接」",
+            "collection_unsupported": False,
+            "collect_ids": ["111"],
+            "authors": 0,
+            "last_task_at": None,
+            "next_due_at": None,
+            "running_task_id": None,
+            "running": None,
+        }
+
+    monkeypatch.setattr(task_runner, "get_f2_auto_status", _status)
+    auto_settings.f2_import_auto_enabled = True
+    auto_settings.f2_import_auto_mode = "collection"
+    auto_settings.f2_import_auto_collect_ids = "111"
+
+    body = client.post("/api/scraper/f2-auto/repair", params={"persist": False}).json()
+    assert body["ok"] is True
+    assert body["issues"] == []
+    assert auto_settings.f2_import_auto_enabled is True
+
+
+async def test_set_f2_auto_invalid_collect_ids_does_not_mutate_settings(client, auto_settings):
+    """422 校验失败不能留下「开关已开、模式已切」的运行时脏状态。"""
+    auto_settings.f2_import_auto_enabled = False
+    auto_settings.f2_import_auto_mode = "post"
+
+    resp = client.put(
+        "/api/scraper/f2-auto",
+        params={
+            "enabled": True,
+            "mode": "collection",
+            "collect_ids": "111,abc",
+            "persist": False,
+        },
+    )
+    assert resp.status_code == 422
+    assert auto_settings.f2_import_auto_enabled is False
+    assert auto_settings.f2_import_auto_mode == "post"
+
+
 async def test_auto_status_flags_collection_unsupported(client, auto_env, auto_settings):
-    """状态接口要把「收藏模式不支持自动获取」告诉前端（否则开关看着能用却永远不跑）。"""
+    """状态接口要告诉前端「收藏模式还没选收藏夹」（否则开关看着能用却永远不跑）。"""
     auto_settings.f2_import_auto_enabled = True
     auto_settings.f2_import_auto_mode = "collection"
 
@@ -213,10 +253,7 @@ async def test_auto_status_flags_collection_unsupported(client, auto_env, auto_s
     assert status["collection_unsupported"] is True
 
 
-
-async def test_maybe_schedule_personal_mode_skips_without_like_user(
-    client, auto_env, auto_settings
-):
+async def test_maybe_schedule_personal_mode_skips_without_like_user(client, auto_env, auto_settings):
     """个人列表模式缺「我的主页链接」时跳过：不制造注定失败的任务。"""
     auto_settings.f2_import_auto_enabled = True
     auto_settings.f2_import_auto_mode = "like"
@@ -227,10 +264,7 @@ async def test_maybe_schedule_personal_mode_skips_without_like_user(
         assert await _count_f2_tasks(db) == 0
 
 
-
-async def test_maybe_schedule_falls_back_to_post_for_unknown_mode(
-    client, auto_env, auto_settings
-):
+async def test_maybe_schedule_falls_back_to_post_for_unknown_mode(client, auto_env, auto_settings):
     """配置里的模式值不合法时按 post 处理，不因脏配置停掉自动获取。"""
     from app.models.task import TaskQueue
 
@@ -242,7 +276,6 @@ async def test_maybe_schedule_falls_back_to_post_for_unknown_mode(
         assert task_id is not None
         task = await db.get(TaskQueue, task_id)
         assert task.result["fetch_mode"] == "post"
-
 
 
 async def test_maybe_schedule_respects_interval(client, auto_env, auto_settings):
@@ -268,10 +301,7 @@ async def test_maybe_schedule_respects_interval(client, auto_env, auto_settings)
         assert new_id is not None and new_id != first.id
 
 
-
-async def test_maybe_schedule_skips_when_f2_unavailable(
-    client, f2_tree, auto_settings, monkeypatch
-):
+async def test_maybe_schedule_skips_when_f2_unavailable(client, f2_tree, auto_settings, monkeypatch):
     """环境不可用（f2 未装）：跳过并留痕，不制造失败任务。"""
     patch_f2(monkeypatch, "f2_available", lambda: False)
     auto_settings.f2_import_auto_enabled = True
@@ -279,7 +309,6 @@ async def test_maybe_schedule_skips_when_f2_unavailable(
     async with async_session() as db:
         assert await task_runner.maybe_schedule_auto_import(db) is None
         assert await _count_f2_tasks(db) == 0
-
 
 
 def test_f2_auto_endpoint_switches_and_persists(client, auto_settings, monkeypatch):
@@ -317,12 +346,10 @@ def test_f2_auto_endpoint_switches_and_persists(client, auto_settings, monkeypat
     assert saved["F2_IMPORT_AUTO_ENABLED"] == "false"
 
 
-
 def test_f2_auto_endpoint_rejects_out_of_range_interval(client, auto_settings):
     """间隔越界由 FastAPI 参数校验拦住（1~720 小时）。"""
     resp = client.put("/api/scraper/f2-auto", params={"enabled": True, "interval_hours": 0})
     assert resp.status_code == 422
-
 
 
 def test_f2_status_endpoint_reports_default_window(client, auto_settings):
@@ -331,7 +358,6 @@ def test_f2_status_endpoint_reports_default_window(client, auto_settings):
 
     body = client.get("/api/scraper/f2-status").json()
     assert body["fetch_since_days"] == 21
-
 
 
 async def test_cancel_running_f2_import_via_api(client):
@@ -353,7 +379,6 @@ async def test_cancel_running_f2_import_via_api(client):
     assert client.get(f"/api/tasks/{task_id}").json()["status"] == "cancelled"
 
 
-
 async def test_pause_and_resume_running_f2_import(client):
     """暂停 → paused（已下载/已入库产物保留），恢复 → pending 由 worker 幂等续算。"""
     from app.models.task import TaskQueue
@@ -370,7 +395,6 @@ async def test_pause_and_resume_running_f2_import(client):
     assert client.get(f"/api/tasks/{task_id}").json()["status"] == "pending"
 
 
-
 async def test_concurrent_creation_creates_single_task(client):
     """自动调度与手动点击同时通过检查时，也只应创建一个任务（进程内锁）。"""
 
@@ -385,10 +409,7 @@ async def test_concurrent_creation_creates_single_task(client):
         assert await _count_f2_tasks(db) == 1
 
 
-
-def test_f2_status_marks_unregistered_f2_accounts(
-    client, f2_tree, create_blogger, monkeypatch
-):
+def test_f2_status_marks_unregistered_f2_accounts(client, f2_tree, create_blogger, monkeypatch):
     """状态里要列出「f2 有、库里没有」的账号：卡片据此提示默认跳过它们。"""
     import sqlite3 as _sq
 
@@ -407,7 +428,6 @@ def test_f2_status_marks_unregistered_f2_accounts(
     assert status["authors"] == 1  # 只算已登记的那个
     assert status["unknown_authors"] == ["网易第五人格"]
     assert "1 个" in status["reason"] and "未登记" in status["reason"]
-
 
 
 async def test_f2_task_results_lists_batch(client, f2_tree):
@@ -450,32 +470,22 @@ async def test_f2_task_results_lists_batch(client, f2_tree):
     assert sum(a["count"] for a in data["authors"]) == 3
 
 
-
 async def test_f2_task_results_filters(client, f2_tree):
     """筛选口径：状态与作者都能收窄，且 total 随筛选变化。"""
     task_id = await _import_once()
     data = client.get(f"/api/scraper/f2-tasks/{task_id}/results").json()
     author = data["authors"][0]["name"]
 
-    only_author = client.get(
-        f"/api/scraper/f2-tasks/{task_id}/results", params={"author": author}
-    ).json()
+    only_author = client.get(f"/api/scraper/f2-tasks/{task_id}/results", params={"author": author}).json()
     assert only_author["total"] == data["authors"][0]["count"]
     assert {i["author"] for i in only_author["items"]} == {author}
 
     assert (
-        client.get(
-            f"/api/scraper/f2-tasks/{task_id}/results", params={"state": "trash"}
-        ).json()["total"]
-        == 0
+        client.get(f"/api/scraper/f2-tasks/{task_id}/results", params={"state": "trash"}).json()["total"] == 0
     )
     assert (
-        client.get(
-            f"/api/scraper/f2-tasks/{task_id}/results", params={"state": "不支持"}
-        ).status_code
-        == 400
+        client.get(f"/api/scraper/f2-tasks/{task_id}/results", params={"state": "不支持"}).status_code == 400
     )
-
 
 
 async def test_f2_task_results_trash_then_restore(client, f2_tree):
@@ -490,24 +500,22 @@ async def test_f2_task_results_trash_then_restore(client, f2_tree):
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"requested": 2, "trashed": 2, "skipped": 0}
 
-    trashed = client.get(
-        f"/api/scraper/f2-tasks/{task_id}/results", params={"state": "trash"}
-    ).json()
+    trashed = client.get(f"/api/scraper/f2-tasks/{task_id}/results", params={"state": "trash"}).json()
     assert trashed["total"] == 2
     assert trashed["counts"]["trash"] == 2 and trashed["counts"]["live"] == 1
     assert {i["trash_reason"] for i in trashed["items"]} == {"质量差"}
     # 已不在素材库列表（与素材库口径一致）
-    assert all(i["id"] not in {x["id"] for x in client.get("/api/inspirations?size=50").json()["items"]} for i in trashed["items"])
-
-    resp = client.post(
-        f"/api/scraper/f2-tasks/{task_id}/results/restore", json={"ids": ids[:2]}
+    assert all(
+        i["id"] not in {x["id"] for x in client.get("/api/inspirations?size=50").json()["items"]}
+        for i in trashed["items"]
     )
+
+    resp = client.post(f"/api/scraper/f2-tasks/{task_id}/results/restore", json={"ids": ids[:2]})
     assert resp.status_code == 200, resp.text
     assert resp.json()["restored"] == 2
 
     back = client.get(f"/api/scraper/f2-tasks/{task_id}/results").json()
     assert back["counts"]["trash"] == 0 and back["counts"]["live"] == 3
-
 
 
 async def test_f2_task_results_restore_writes_one_summary_audit(client, f2_tree):
@@ -528,18 +536,13 @@ async def test_f2_task_results_restore_writes_one_summary_audit(client, f2_tree)
 
     async with async_session() as db:
         restore_audits = (
-            (
-                await db.execute(
-                    select(AuditLog).where(AuditLog.action.in_(("restore", "batch_restore")))
-                )
-            )
+            (await db.execute(select(AuditLog).where(AuditLog.action.in_(("restore", "batch_restore")))))
             .scalars()
             .all()
         )
     # 3 条素材只留 1 条 batch_restore（逐条的 restore 被 audit=False 抑制）
     assert [a.action for a in restore_audits] == ["batch_restore"]
     assert restore_audits[0].count == len(ids)
-
 
 
 async def test_f2_task_results_trash_rejects_bad_reason(client, f2_tree):
@@ -554,7 +557,6 @@ async def test_f2_task_results_trash_rejects_bad_reason(client, f2_tree):
 
     assert resp.status_code == 400
     assert "删除原因" in resp.json()["detail"]
-
 
 
 async def test_f2_task_results_ignores_ids_outside_batch(client, f2_tree):
@@ -573,7 +575,6 @@ async def test_f2_task_results_ignores_ids_outside_batch(client, f2_tree):
         f"/api/scraper/f2-tasks/{task_id}/results/restore", json={"ids": ["不在本批的素材"]}
     )
     assert foreign.status_code == 400
-
 
 
 async def test_f2_task_results_delete_creates_batch_delete_task(client, f2_tree):
@@ -595,13 +596,8 @@ async def test_f2_task_results_delete_creates_batch_delete_task(client, f2_tree)
         delete_task = await db.get(TaskQueue, body["task_id"])
         assert delete_task.type == "batch_delete"
         assert set(delete_task.result["inspiration_ids"]) == set(ids)
-        audits = (
-            await db.execute(
-                select(AuditLog).where(AuditLog.action == "batch_delete")
-            )
-        ).scalars().all()
+        audits = (await db.execute(select(AuditLog).where(AuditLog.action == "batch_delete"))).scalars().all()
         assert audits and audits[-1].count == 3
-
 
 
 async def test_f2_task_results_without_batch(client):
@@ -615,7 +611,6 @@ async def test_f2_task_results_without_batch(client):
     assert data["counts"]["total"] == 0
 
 
-
 async def test_f2_task_results_404_for_other_task_type(client):
     """非 f2 导入任务（如批量删除）不能借这个接口浏览结果。"""
     async with async_session() as db:
@@ -624,7 +619,6 @@ async def test_f2_task_results_404_for_other_task_type(client):
 
     assert client.get(f"/api/scraper/f2-tasks/{other_id}/results").status_code == 404
     assert client.get("/api/scraper/f2-tasks/999999/results").status_code == 404
-
 
 
 async def test_aggregate_collect_stage_keeps_root_empty(client):
@@ -667,22 +661,22 @@ async def test_aggregate_collect_stage_keeps_root_empty(client):
         assert stats["added"] == 0
 
         root = (
-            await db.execute(
-                select(Collection).where(Collection.name == "抖音入库自动收藏")
-            )
-        ).scalars().one()
+            (await db.execute(select(Collection).where(Collection.name == "抖音入库自动收藏")))
+            .scalars()
+            .one()
+        )
         by_name: dict[str, set] = {}
         for child in (
-            await db.execute(select(Collection).where(Collection.parent_id == root.id))
-        ).scalars().all():
+            (await db.execute(select(Collection).where(Collection.parent_id == root.id))).scalars().all()
+        ):
             by_name[child.name] = set(
                 (
                     await db.execute(
-                        select(CollectionItem.inspiration_id).where(
-                            CollectionItem.collection_id == child.id
-                        )
+                        select(CollectionItem.inspiration_id).where(CollectionItem.collection_id == child.id)
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
         assert by_name == {
             "穿搭": {"unc-7400000000000000011"},
@@ -690,12 +684,9 @@ async def test_aggregate_collect_stage_keeps_root_empty(client):
         }
         assert (
             await db.execute(
-                select(CollectionItem.inspiration_id).where(
-                    CollectionItem.collection_id == root.id
-                )
+                select(CollectionItem.inspiration_id).where(CollectionItem.collection_id == root.id)
             )
         ).scalars().all() == []
-
 
 
 async def test_scope_empty_fails_loudly_through_worker(client, monkeypatch):
@@ -723,14 +714,23 @@ async def test_scope_empty_fails_loudly_through_worker(client, monkeypatch):
         lambda *_a, **_k: pytest.fail("选中收藏夹时不该走平铺收藏命令"),
     )
 
-    def _fake(f2_dir, user, collect_ids, max_counts=0, should_stop=None, on_progress=None,
-              existing_aweme_ids=None, link_from_root=None):
+    def _fake(
+        f2_dir,
+        user,
+        collect_ids,
+        max_counts=0,
+        should_stop=None,
+        on_progress=None,
+        existing_aweme_ids=None,
+        link_from_root=None,
+    ):
         # 关键：**不写** _collect_folders.json（模拟清单缺失/写失败/夹是空的）
         stats = {
             "cookie_source": "假配置",
             "root": str(f2.DEFAULT_F2_COLLECT_ROOT / "我的账号"),
-            "folders": [{"id": collect_ids[0], "name": "秘书OL", "total": 3, "works": 0,
-                         "skipped_existing": 0}],
+            "folders": [
+                {"id": collect_ids[0], "name": "秘书OL", "total": 3, "works": 0, "skipped_existing": 0}
+            ],
             "works": 0,
             "total_works": 3,
             "current": {},
@@ -765,7 +765,6 @@ async def test_scope_empty_fails_loudly_through_worker(client, monkeypatch):
         assert (stored.result or {}).get("scope_empty") is True
 
 
-
 async def test_ensure_collection_survives_insert_race(client, monkeypatch):
     """并发建同一个夹时（唯一索引是最终裁决者）回退成「查询已有」，不让任务失败。
 
@@ -797,16 +796,13 @@ async def test_ensure_collection_survives_insert_race(client, monkeypatch):
     monkeypatch.setattr(collection_service, "create_collection", _racing_create)
 
     async with async_session() as db:
-        collection_id, created = await f2_runner.ensure_collection(
-            db, "并发新建的夹", auto_source="douyin"
-        )
+        collection_id, created = await f2_runner.ensure_collection(db, "并发新建的夹", auto_source="douyin")
         winner = (
-            await db.execute(select(Collection).where(Collection.name == "并发新建的夹"))
-        ).scalars().one()
+            (await db.execute(select(Collection).where(Collection.name == "并发新建的夹"))).scalars().one()
+        )
 
     assert created is False
     assert collection_id == winner.id
-
 
 
 def test_f2_collects_endpoint_returns_folder_list(client, monkeypatch):
@@ -832,9 +828,9 @@ def test_f2_collects_endpoint_returns_folder_list(client, monkeypatch):
     assert [f["name"] for f in data["folders"]] == ["秘书OL", "股票"]
 
 
-
 def test_f2_collects_endpoint_reports_readable_error(client, monkeypatch):
     """Cookie 失效 / 风控：接口返回 400 + 可读原因（而不是 500 堆栈）。"""
+
     def _boom():
         raise RuntimeError("f2 配置里没有 Cookie")
 
@@ -844,7 +840,6 @@ def test_f2_collects_endpoint_reports_readable_error(client, monkeypatch):
 
     assert response.status_code == 400
     assert "Cookie" in response.json()["detail"]
-
 
 
 def test_diagnose_collects_classifies_cookie_expired(monkeypatch):
@@ -903,23 +898,17 @@ def test_f2_like_user_endpoint_persists_and_rejects_bad_input(client, auto_setti
 
     monkeypatch.setattr("app.routers.ai_shared._update_env_file", fake_update)
 
-    body = client.put(
-        "/api/scraper/f2-like-user", params={"like_user": "MS4wLjABAAAAme"}
-    ).json()
+    body = client.put("/api/scraper/f2-like-user", params={"like_user": "MS4wLjABAAAAme"}).json()
 
     assert body["like_user"] == "https://www.douyin.com/user/MS4wLjABAAAAme"
     assert saved == {"F2_LIKE_USER": "https://www.douyin.com/user/MS4wLjABAAAAme"}
     # 状态接口回读，前端据此回填输入框
     assert client.get("/api/scraper/f2-status").json()["like_user"] == body["like_user"]
 
-    assert (
-        client.put("/api/scraper/f2-like-user", params={"like_user": "我 的主页"}).status_code
-        == 400
-    )
+    assert client.put("/api/scraper/f2-like-user", params={"like_user": "我 的主页"}).status_code == 400
 
     cleared = client.put("/api/scraper/f2-like-user", params={"like_user": ""}).json()
     assert cleared["like_user"] == "" and saved["F2_LIKE_USER"] == ""
-
 
 
 def test_personal_registers_bloggers_truth_table():
@@ -940,7 +929,6 @@ def test_personal_registers_bloggers_truth_table():
     assert personal_registers_bloggers("collection", False) is False
     assert personal_registers_bloggers("post", True) is False
     assert personal_registers_bloggers("post", False) is False
-
 
 
 async def test_f2_task_register_bloggers_endpoint_backfills_and_is_idempotent(
@@ -967,18 +955,12 @@ async def test_f2_task_register_bloggers_endpoint_backfills_and_is_idempotent(
         assert len((await db.execute(select(InspirationBlogger))).scalars().all()) == 2
 
 
-
 def test_f2_register_bloggers_endpoint_404_for_other_task_type(client):
     """非 f2 任务不能借这个接口建博主。"""
-    assert (
-        client.post("/api/scraper/f2-tasks/999999/results/register-bloggers").status_code == 404
-    )
+    assert client.post("/api/scraper/f2-tasks/999999/results/register-bloggers").status_code == 404
 
 
-
-async def test_promote_auto_registered_blogger_enters_download_whitelist(
-    client, auto_settings
-):
+async def test_promote_auto_registered_blogger_enters_download_whitelist(client, auto_settings):
     """「纳入追踪」：source 改回 manual，之后就算已登记博主（进下载白名单）。"""
     from app.models.person import Blogger
 
@@ -995,7 +977,6 @@ async def test_promote_auto_registered_blogger_enters_download_whitelist(
 
     assert body["source"] == "manual"
     assert "点赞过的作者" in f2.load_douyin_bloggers()
-
 
 
 def test_f2_status_like_availability_is_independent_of_blogger_whitelist(

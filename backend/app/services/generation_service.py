@@ -147,9 +147,7 @@ def _validate_params(payload: dict, spec: dict) -> dict:
 
     steps = _int_or(payload.get("steps"), spec["defaults"]["steps"])
     if not MIN_STEPS <= steps <= MAX_STEPS:
-        raise HTTPException(
-            status_code=400, detail=f"步数需在 {MIN_STEPS}~{MAX_STEPS} 之间"
-        )
+        raise HTTPException(status_code=400, detail=f"步数需在 {MIN_STEPS}~{MAX_STEPS} 之间")
 
     prompt = str(payload.get("prompt") or "").strip()
     if not prompt:
@@ -177,9 +175,7 @@ def _validate_params(payload: dict, spec: dict) -> dict:
     }
 
 
-async def _rollback_created(
-    db: AsyncSession, created: list[tuple[str, str | None]]
-) -> None:
+async def _rollback_created(db: AsyncSession, created: list[tuple[str, str | None]]) -> None:
     """回滚本次已创建的入库：先删磁盘文件，再回滚事务。
 
     顺序很关键——DB 行还在事务里（未提交），先回滚就不知道要删哪些文件了；
@@ -202,9 +198,7 @@ async def _db_pose_prompt(db: AsyncSession, pose_id: str) -> str:
     数据由 ``scripts/data/backfill_pose_prompts.py`` 批量回填；图生图 + 姿势时优先用它，
     保证「换姿势」使用的是 thinking 反推后的描述，而不是前端拼的固定模板。
     """
-    row = await db.execute(
-        select(PosePrompt.prompt).where(PosePrompt.pose_id == pose_id)
-    )
+    row = await db.execute(select(PosePrompt.prompt).where(PosePrompt.pose_id == pose_id))
     value = row.scalar_one_or_none()
     return str(value or "").strip()
 
@@ -239,8 +233,9 @@ async def _assert_references_exist(db: AsyncSession, ids: list[str]) -> None:
     任何一条不满足都在**提交前**报错：跑到一半才发现缺图，用户已经等了几十秒。
     """
     rows = await db.execute(
-        select(Inspiration.id, Inspiration.file_path, Inspiration.media_type, Inspiration.deleted_at)
-        .where(Inspiration.id.in_(ids))
+        select(Inspiration.id, Inspiration.file_path, Inspiration.media_type, Inspiration.deleted_at).where(
+            Inspiration.id.in_(ids)
+        )
     )
     found = {r[0]: r for r in rows.all()}
     for insp_id in ids:
@@ -282,9 +277,7 @@ def _generated_quality_status() -> str:
     return "approved"
 
 
-async def _copy_reference_bloggers(
-    db: AsyncSession, inspiration_id: str, reference_ids: list[str]
-) -> None:
+async def _copy_reference_bloggers(db: AsyncSession, inspiration_id: str, reference_ids: list[str]) -> None:
     """把参考素材的穿搭博主归属复制到新生成素材上。
 
     多张参考图来自不同博主时，生成图会同时归属这些博主（每个博主取最高置信度）；
@@ -400,9 +393,7 @@ async def ark_budget_used(db: AsyncSession, model_key: str | None = None) -> int
     return int(used or 0)
 
 
-async def ark_budget_exceeded(
-    db: AsyncSession, model_key: str, cost: float
-) -> str | None:
+async def ark_budget_exceeded(db: AsyncSession, model_key: str, cost: float) -> str | None:
     """执行前二次预算检查（P2-2）：返回超预算提示，未超则 None。
 
     创建时已拦一次，这里挡住「排队期间预算被别的批次用满」的情况；云端调用前
@@ -459,17 +450,18 @@ async def _create_ark_run(
     await _assert_references_exist(db, ref_ids)
     pose_prompt = await _db_pose_prompt(db, pose_id)
     # P0-1：用户在描述框写的要求必须进入云端请求（历史实现只拼姿势提示词，整段丢弃）
+    # 保存原始用户描述：云端会把它包进固定模板，重跑/历史回填时必须用原文，
+    # 否则会把已包装的成品 prompt 再包装一次（模板重复、用户要求被挤掉）。
+    user_prompt = str(payload.get("prompt") or "").strip()
     prompt = _ark_prompt_text(
         pose,
         pose_prompt,
         payload.get("negative"),
-        payload.get("prompt"),
+        user_prompt,
         reference_count=len(ref_ids),
     )
 
-    size_raw = payload.get("size") or (
-        f"{spec['defaults']['width']}x{spec['defaults']['height']}"
-    )
+    size_raw = payload.get("size") or (f"{spec['defaults']['width']}x{spec['defaults']['height']}")
     try:
         size, width, height = validate_seedream_size(str(size_raw))
     except SeedreamError as exc:
@@ -502,6 +494,7 @@ async def _create_ark_run(
             "shift": 0.0,
             "count": 1,
             "prompt": prompt,
+            "user_prompt": user_prompt,
             "negative": None,
             "reference_ids": ref_ids,
             "max_refs": max_refs,
@@ -545,9 +538,7 @@ async def _create_ark_run(
     }
 
 
-async def create_run(
-    db: AsyncSession, payload: dict, *, task_factory=None
-) -> dict:
+async def create_run(db: AsyncSession, payload: dict, *, task_factory=None) -> dict:
     """创建出图批次并提交任务，返回 ``{run_id, task_id, seed, batch_dir}``。
 
     Args:
@@ -588,16 +579,11 @@ async def create_run(
         # 结果却是纯文字从零画出来的图 —— 这类"看起来成功了"的错最坑
         raise HTTPException(
             status_code=400,
-            detail=(
-                "文生图不接受参考素材：如需按参考图生成，请把生成方式切换为"
-                "「参考图改款」（kind=i2i）"
-            ),
+            detail=("文生图不接受参考素材：如需按参考图生成，请把生成方式切换为「参考图改款」（kind=i2i）"),
         )
 
     if _model_provider(spec) == "ark":
-        return await _create_ark_run(
-            db, payload, spec, model_key, ref_ids, task_factory=task_factory
-        )
+        return await _create_ark_run(db, payload, spec, model_key, ref_ids, task_factory=task_factory)
 
     # 姿势参考（换姿势）支持两种方式：
     # - 默认 **文生图**：把姿势名/角度拼进描述（不传参考图），适合一键批量出图；
@@ -623,8 +609,7 @@ async def create_run(
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"选姿势后参考素材最多 {max_refs - 1} 张（姿势图占 1 张额度），"
-                        f"当前 {len(ref_ids)} 张"
+                        f"选姿势后参考素材最多 {max_refs - 1} 张（姿势图占 1 张额度），当前 {len(ref_ids)} 张"
                     ),
                 )
         elif pose:
@@ -680,9 +665,7 @@ async def create_run(
     }
 
 
-async def _default_task_factory(
-    db: AsyncSession, run: GenerationRun, params: dict
-) -> TaskQueue:
+async def _default_task_factory(db: AsyncSession, run: GenerationRun, params: dict) -> TaskQueue:
     """建 ``image_gen`` 任务（总张数、run_id、seeds 进 task.result）。
 
     云端（ark）没有 seed 列表：``params["seeds"]`` 不存在，result 里给空列表即可；
@@ -900,9 +883,7 @@ async def discard_run(db: AsyncSession, run_id: int) -> dict:
     if run.task_id:
         task = await db.get(TaskQueue, run.task_id)
         if task is not None and task.status in ("pending", "running"):
-            raise HTTPException(
-                status_code=400, detail="任务尚未停止（排队中/执行中），请先取消再丢弃"
-            )
+            raise HTTPException(status_code=400, detail="任务尚未停止（排队中/执行中），请先取消再丢弃")
 
     folder = _run_dir(run)
     removed = 0
@@ -919,9 +900,7 @@ async def discard_run(db: AsyncSession, run_id: int) -> dict:
     from sqlalchemy import update
 
     await db.execute(
-        update(Inspiration)
-        .where(Inspiration.generation_run_id == run.id)
-        .values(generation_run_id=None)
+        update(Inspiration).where(Inspiration.generation_run_id == run.id).values(generation_run_id=None)
     )
     await db.delete(run)
     await db.commit()
@@ -946,6 +925,7 @@ def _merged_run_status(runs: list[GenerationRun]) -> str:
     if statuses and all(status == "cancelled" for status in statuses):
         return "cancelled"
     return "done"
+
 
 """缩略图宽度（基准）：历史列表用 256px，约 20 KB/张"""
 THUMB_WIDTH = 256
@@ -1039,9 +1019,7 @@ def _serialize_run(
         # ── 列表增强（P0 A1）：缩略图条 + 已入库张数 + 目录是否还在 ──
         "candidates": [{"filename": name, "thumb_url": thumb_url(run.id, name)} for name in candidates],
         # 候选图总数（candidates 最多带 LIST_CANDIDATES_LIMIT 张缩略图）
-        "candidate_total": (
-            candidate_total if candidate_total is not None else len(candidates)
-        ),
+        "candidate_total": (candidate_total if candidate_total is not None else len(candidates)),
         "imported_count": imported_count,
         # ── 多姿态分组（2026-11-03）：group_id 为空即单批次 ──
         # 组内每个条目仍保留自己的 id（代表批次 = 组内最新批次，操作以它为准）；
@@ -1087,14 +1065,10 @@ def _apply_run_filters(stmt, filters: dict):
     if filters.get("q"):
         # 关键字同时匹配描述与负面词：用户记不清写在哪一边
         like = f"%{filters['q']}%"
-        stmt = stmt.where(
-            or_(GenerationRun.prompt.like(like), GenerationRun.negative.like(like))
-        )
+        stmt = stmt.where(or_(GenerationRun.prompt.like(like), GenerationRun.negative.like(like)))
     if filters.get("reference_id"):
         # reference_ids 是 JSON 数组字符串；用带引号的 LIKE 命中完整 id，避免前缀误伤
-        stmt = stmt.where(
-            GenerationRun.reference_ids.like(f'%"{filters["reference_id"]}"%')
-        )
+        stmt = stmt.where(GenerationRun.reference_ids.like(f'%"{filters["reference_id"]}"%'))
     if filters.get("since"):
         stmt = stmt.where(GenerationRun.created_at >= filters["since"])
     if filters.get("until"):
@@ -1190,12 +1164,10 @@ async def list_runs(
         .order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
     )
     group_total = int(
-        (await db.execute(select(func.count()).select_from(group_query.subquery()))).scalar()
-        or 0
+        (await db.execute(select(func.count()).select_from(group_query.subquery()))).scalar() or 0
     )
     single_total = int(
-        (await db.execute(select(func.count()).select_from(single_query.subquery()))).scalar()
-        or 0
+        (await db.execute(select(func.count()).select_from(single_query.subquery()))).scalar() or 0
     )
     total = group_total + single_total
 
@@ -1220,30 +1192,22 @@ async def list_runs(
     runs: list[GenerationRun] = []
     if group_ids:
         runs.extend(
-            (
-                await db.execute(
-                    select(GenerationRun).where(GenerationRun.group_id.in_(group_ids))
-                )
-            ).scalars().all()
+            (await db.execute(select(GenerationRun).where(GenerationRun.group_id.in_(group_ids))))
+            .scalars()
+            .all()
         )
     if single_ids:
         runs.extend(
-            (
-                await db.execute(select(GenerationRun).where(GenerationRun.id.in_(single_ids)))
-            ).scalars().all()
+            (await db.execute(select(GenerationRun).where(GenerationRun.id.in_(single_ids)))).scalars().all()
         )
     groups: dict[tuple[str, int | str], list[GenerationRun]] = {}
     for run in runs:
-        key: tuple[str, int | str] = (
-            ("group", run.group_id) if run.group_id else ("single", run.id)
-        )
+        key: tuple[str, int | str] = ("group", run.group_id) if run.group_id else ("single", run.id)
         groups.setdefault(key, []).append(run)
 
     imported_counts = await _imported_counts(db, [run.id for run in runs])
     exists_by_run: dict[int, tuple[bool, list[str]]] = {}
-    listed = await asyncio.gather(
-        *[asyncio.to_thread(_list_candidates, _run_dir(run)) for run in runs]
-    )
+    listed = await asyncio.gather(*[asyncio.to_thread(_list_candidates, _run_dir(run)) for run in runs])
     for run, item in zip(runs, listed, strict=True):
         exists_by_run[run.id] = item
 
@@ -1303,9 +1267,7 @@ async def list_runs(
                 and all(run.status in TERMINAL_STATUSES for run in run_list),
                 "expires_at": None
                 if favorite
-                else format_utc(
-                    rep.created_at + timedelta(days=settings.image_gen_keep_candidates_days)
-                ),
+                else format_utc(rep.created_at + timedelta(days=settings.image_gen_keep_candidates_days)),
             }
         )
         items.append(merged)
@@ -1374,9 +1336,7 @@ async def update_run_meta(
             raise HTTPException(status_code=400, detail="备注最多 2000 个字")
         values["note"] = text or None
 
-    result = await db.execute(
-        update(GenerationRun).where(GenerationRun.id == run_id).values(**values)
-    )
+    result = await db.execute(update(GenerationRun).where(GenerationRun.id == run_id).values(**values))
     if result.rowcount == 0:
         raise HTTPException(status_code=404, detail="出图批次不存在")
     await db.commit()
@@ -1461,12 +1421,16 @@ async def export_runs(
         "until": until,
     }
     rows = (
-        await db.execute(
-            _apply_run_filters(select(GenerationRun), filters)
-            .order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
-            .limit(EXPORT_MAX_ROWS)
+        (
+            await db.execute(
+                _apply_run_filters(select(GenerationRun), filters)
+                .order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
+                .limit(EXPORT_MAX_ROWS)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     imported = await _imported_counts(db, [run.id for run in rows])
     records = [
@@ -1572,9 +1536,7 @@ async def auto_title_for_run(db: AsyncSession, run_id: int) -> dict:
         return {"title": fallback_title(prompt), "source": "fallback"}
     except Exception as exc:  # noqa: BLE001 —— 命名失败绝不能让接口 500
         # 用 repr：连接类异常（如 ConnectError）的 str 可能是空串，日志里要能看出类型
-        logger.warning(
-            f"自动命名失败（回退为描述前 {AUTO_TITLE_MAX_CHARS} 字）：{exc!r}"
-        )
+        logger.warning(f"自动命名失败（回退为描述前 {AUTO_TITLE_MAX_CHARS} 字）：{exc!r}")
         return {"title": fallback_title(prompt), "source": "fallback"}
 
 
@@ -1613,11 +1575,7 @@ async def run_stats(db: AsyncSession, days: int = 30) -> dict:
             )
         ).scalar() or 0
 
-    durations = [
-        (r.updated_at - r.created_at).total_seconds()
-        for r in rows
-        if r.updated_at and r.created_at
-    ]
+    durations = [(r.updated_at - r.created_at).total_seconds() for r in rows if r.updated_at and r.created_at]
     failed = sum(1 for r in rows if r.status == "failed")
     by_model: dict[str, dict] = {}
     for run in rows:
@@ -1666,7 +1624,8 @@ async def retry_run(db: AsyncSession, run_id: int, seed: int = 0) -> dict:
     params = _params_of(run)
     payload = {
         "kind": run.kind,
-        "prompt": run.prompt,
+        # 云端批次保存了原始用户描述；直接用 run.prompt 会把已包装模板再包一次。
+        "prompt": (str(params.get("user_prompt") or "") if "user_prompt" in params else run.prompt),
         "negative": run.negative,
         "width": params.get("width"),
         "height": params.get("height"),
@@ -1721,7 +1680,7 @@ async def regenerate_candidate(
     params = _params_of(run)
     payload = {
         "kind": run.kind,
-        "prompt": run.prompt,
+        "prompt": (str(params.get("user_prompt") or "") if "user_prompt" in params else run.prompt),
         "negative": run.negative,
         "width": params.get("width"),
         "height": params.get("height"),
@@ -1757,9 +1716,7 @@ async def reconcile_stale_generation_runs(db: AsyncSession) -> dict:
     """
     cutoff = utcnow() - timedelta(hours=settings.image_gen_stale_run_hours)
     terminal = ("success", "failed", "cancelled")
-    rows = (
-        await db.execute(select(GenerationRun).where(GenerationRun.status == "running"))
-    ).scalars().all()
+    rows = (await db.execute(select(GenerationRun).where(GenerationRun.status == "running"))).scalars().all()
     reconciled = 0
     for run in rows:
         task = await db.get(TaskQueue, run.task_id) if run.task_id else None
@@ -1769,10 +1726,7 @@ async def reconcile_stale_generation_runs(db: AsyncSession) -> dict:
         elif task.status in terminal:
             reason = f"关联任务已是终态 {task.status}，启动对账标记失败"
         elif run.updated_at and run.updated_at < cutoff:
-            reason = (
-                f"批次 running 超过 {settings.image_gen_stale_run_hours} 小时无更新，"
-                "按停滞对账标记失败"
-            )
+            reason = f"批次 running 超过 {settings.image_gen_stale_run_hours} 小时无更新，按停滞对账标记失败"
         if reason is None:
             continue
         run.status = "failed"

@@ -11,7 +11,9 @@ class GenerationRunCreate(BaseModel):
     """提交一次出图批次。"""
 
     kind: str = Field(default="t2i", description="t2i=文生图；i2i=参考图（一期未开放）")
-    prompt: str = Field(min_length=1, max_length=2000, description="正向描述")
+    # 云端 Seedream 可以没有用户补充描述（服务端按姿态/参考图数量生成模板）；
+    # 本地链路仍由 generation_service._validate_params 拒绝空 prompt。
+    prompt: str = Field(default="", max_length=2000, description="正向描述")
     negative: str | None = Field(default=None, max_length=2000, description="负向描述")
     width: int = Field(default=1024, description="宽（像素）")
     height: int = Field(default=1024, description="高（像素）")
@@ -20,8 +22,8 @@ class GenerationRunCreate(BaseModel):
     seed: int = Field(default=0, description="0=随机；>0 则固定（可复现）")
     count: int = Field(default=1, description="本次生成张数（1~4）")
     # 不传 = 按 kind 取默认档位（t2i → z_image_int8 / i2i → qwen_2_1_i2i）。
-# 这里**不能**写成 str + 默认 "z_image_int8"：model_dump() 会把它当成用户显式选择，
-# 于是 kind=i2i 的请求会被「档位与生成方式不符」直接拒掉（2026-10 实测的图生图报错）。
+    # 这里**不能**写成 str + 默认 "z_image_int8"：model_dump() 会把它当成用户显式选择，
+    # 于是 kind=i2i 的请求会被「档位与生成方式不符」直接拒掉（2026-10 实测的图生图报错）。
     model_key: str | None = Field(default=None, description="模型档位（不传则按 kind 取默认）")
     reference_ids: list[str] = Field(default_factory=list, description="参考素材 id（i2i）")
     # 姿势参考（换姿势）：来自 /api/pose-gallery 的姿势 id。与 reference_ids 是两个概念——
@@ -36,9 +38,7 @@ class GenerationRunCreate(BaseModel):
         max_length=32,
         description="云端输出尺寸：1K/1.5K/2K 或「宽x高」（云端档位专有，本地忽略）",
     )
-    watermark: bool | None = Field(
-        default=None, description="云端是否加水印（默认关；本地忽略）"
-    )
+    watermark: bool | None = Field(default=None, description="云端是否加水印（默认关；本地忽略）")
     # 多姿态提交分组（前端生成 32 位十六进制）：同一次「一次选多个姿态」提交的
     # 多个独立批次共用一个 group_id，历史/候选区按组合并展示；任务仍各自独立。
     group_id: str | None = Field(
@@ -68,13 +68,10 @@ class GenerationConfirm(BaseModel):
 
     filenames: list[str] = Field(min_length=1, description="候选文件名列表")
     tag_ids: list[int] = Field(default_factory=list, description="入库时直接关联的标签")
-    caption_from_prompt: bool = Field(
-        default=True, description="是否把 prompt 写进素材正文（便于日后检索）"
-    )
+    caption_from_prompt: bool = Field(default=True, description="是否把 prompt 写进素材正文（便于日后检索）")
 
 
 class PromptPreviewRequest(BaseModel):
     """从素材反推 prompt。"""
 
     inspiration_ids: list[str] = Field(min_length=1, max_length=10)
-

@@ -128,9 +128,7 @@ async def create_f2_import_task(
             "include_unknown_authors": include_unknown_authors,
             "fetch_mode": fetch_mode,
             "like_user": like_user,
-            "register_bloggers": personal_registers_bloggers(
-                fetch_mode, register_bloggers
-            ),
+            "register_bloggers": personal_registers_bloggers(fetch_mode, register_bloggers),
             "like_max_counts": like_max_counts,
             "profiles": list(profiles or []),
             "collect_ids": list(collect_ids or []),
@@ -281,12 +279,10 @@ def f2_import_status() -> dict:
         info["collect_reason"] = info["like_reason"]
     else:
         info["like_reason"] = (
-            "未配置「我的主页链接」：点赞列表只有本人可见，"
-            "请先填写你自己的抖音主页链接或 sec_user_id"
+            "未配置「我的主页链接」：点赞列表只有本人可见，请先填写你自己的抖音主页链接或 sec_user_id"
         )
         info["collect_reason"] = (
-            "未配置「我的主页链接」：收藏列表只有本人可见，"
-            "请先填写你自己的抖音主页链接或 sec_user_id"
+            "未配置「我的主页链接」：收藏列表只有本人可见，请先填写你自己的抖音主页链接或 sec_user_id"
         )
 
     if not f2_ok:
@@ -298,8 +294,7 @@ def f2_import_status() -> dict:
     authors = f2.load_f2_authors(f2.DEFAULT_F2_DIR)
     if not authors:
         info["reason"] = (
-            f"f2 用户库为空（{f2.DEFAULT_F2_DIR / f2.F2_AUTHOR_DB}）："
-            "请先手动跑一次 f2 完成首次下载"
+            f"f2 用户库为空（{f2.DEFAULT_F2_DIR / f2.F2_AUTHOR_DB}）：请先手动跑一次 f2 完成首次下载"
         )
         return info
 
@@ -506,19 +501,14 @@ async def get_f2_auto_status(db: AsyncSession) -> dict:
         # 「我的列表」模式（like/collection）的前提：配了我的主页链接
         "like_available": info["like_available"],
         "like_reason": info["like_reason"],
-        # 收藏模式不支持自动获取（没有「手选收藏夹」这回事，自动跑只会导入整个收藏
-        # 目录）：前端据此把开关说明写清楚，避免用户以为它能自动同步收藏夹
-        # 兼容旧前端字段：现在收藏模式已支持，但必须先配置收藏夹 ID；
-        # 这一字段表示「当前选了收藏模式但还没有夹」，调度器会跳过。
-        "collection_unsupported": auto_mode == "collection"
-        and not auto_collect_ids(),
+        # 兼容旧前端字段：收藏模式必须配置收藏夹 ID；
+        # 该字段表示「当前选了收藏模式但还没有夹」，调度器会跳过。
+        "collection_unsupported": auto_mode == "collection" and not auto_collect_ids(),
         "collect_ids": auto_collect_ids(),
         "authors": info["authors"],
         "last_task_at": last_created.isoformat() if last_created else None,
         "next_due_at": (
-            (last_created + timedelta(hours=interval_hours)).isoformat()
-            if last_created
-            else None
+            (last_created + timedelta(hours=interval_hours)).isoformat() if last_created else None
         ),
         "running_task_id": running,
         "running": _running_task_brief(running_row),
@@ -584,9 +574,7 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
     _raw_max = opts.get("like_max_counts")
     like_max_counts = max(
         0,
-        int(_raw_max)
-        if _raw_max is not None
-        else int(settings.f2_like_max_counts or 0),
+        int(_raw_max) if _raw_max is not None else int(settings.f2_like_max_counts or 0),
     )
     # 按博主全量下载：显式点名的博主（主页链接 / sec_user_id）。非空时**只下这些**，
     # 且不需要它们已在 f2 用户库里——f2 只认自己见过的账号，这是那个限制的出口。
@@ -596,9 +584,7 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
     collect_ids = [str(c).strip() for c in (opts.get("collect_ids") or []) if str(c).strip()]
     # 同一个纯函数在建任务时也用过：直接构造的任务（测试/旧记录）在这里再兜一层，
     # 保证 like/collection 的「是否登记」口径不依赖调用方（post 恒 False）
-    register_bloggers = personal_registers_bloggers(
-        fetch_mode, bool(opts.get("register_bloggers", True))
-    )
+    register_bloggers = personal_registers_bloggers(fetch_mode, bool(opts.get("register_bloggers", True)))
     since_days = opts.get("since_days")
     if since_days is None:
         since_days = settings.f2_fetch_since_days
@@ -626,9 +612,7 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
     # 约束——要处理未登记账号请勾选「包含未登记账号」，否则会出现「下载阶段跳过、
     # 入库阶段却放行」的口径分裂。空集合表示「一个都不导入」（不是不过滤）。
     if filter_registered:
-        allowed_keys = set(bloggers) | {
-            f2.normalize_author(a["nickname"]) for a in known_authors
-        }
+        allowed_keys = set(bloggers) | {f2.normalize_author(a["nickname"]) for a in known_authors}
         plan_authors: set[str] | None = authors & allowed_keys if authors else allowed_keys
     else:
         plan_authors = authors
@@ -663,19 +647,14 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
         "skipped_authors": skipped_unknown,
     }
     if skipped_unknown:
-        logger.info(
-            f"[f2] 跳过 {len(skipped_unknown)} 个未登记到博主库的账号："
-            f"{'、'.join(skipped_unknown)}"
-        )
+        logger.info(f"[f2] 跳过 {len(skipped_unknown)} 个未登记到博主库的账号：{'、'.join(skipped_unknown)}")
 
     # 下载目标（点名博主 / 白名单命中）：仅发布模式会填充，其它模式保持空列表
     targets: list[dict] = []
 
     # 下载阶段两个分支都要求本机可用 f2（跑不起来就不必往下走）：一次校验即可
     if fetch_enabled and not f2.f2_available():
-        raise RuntimeError(
-            "未检测到 f2（python -m f2 不可用）：请先安装 f2 并手动完成一次下载"
-        )
+        raise RuntimeError("未检测到 f2（python -m f2 不可用）：请先安装 f2 并手动完成一次下载")
 
     # ── 阶段 1a：「我的喜欢 / 我的收藏」——单条命令翻页（不逐作者、不做时间窗口）──
     if not fetch_enabled and collect_ids:
@@ -716,9 +695,7 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
 
     # ── 阶段 1b：发布模式——逐作者串行下载（子进程放线程）──
     elif fetch_enabled:
-        targets = _select_post_targets(
-            profiles, known_authors, authors, opts.get("fetch_limit")
-        )
+        targets = _select_post_targets(profiles, known_authors, authors, opts.get("fetch_limit"))
         if await _fetch_posts_stage(
             db,
             task,
@@ -734,9 +711,7 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
 
     # 点名博主：反查昵称成功即以这批产物为入库范围（不再套「已登记博主」白名单）
     if profiles and fetch_enabled:
-        plan_authors = await _resolve_named_profile_keys(
-            db, task, opts, targets, fetch_summary, f2_dir
-        )
+        plan_authors = await _resolve_named_profile_keys(db, task, opts, targets, fetch_summary, f2_dir)
 
     # ── 阶段 2：扫描 + 去重计划 ──
     # 收藏模式顺手把「本次扫描到的作品 ID」带出来：合集要收的是你的收藏全集，
@@ -789,9 +764,7 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
     collect_folder_map: dict[str, list[str]] = {}
     if fetch_mode == "collection":
         collect_extras = list(collect_scope.get("aweme_ids") or [])
-        collect_extras += list(
-            (fetch_summary.get("collect") or {}).get("skipped_existing_ids") or []
-        )
+        collect_extras += list((fetch_summary.get("collect") or {}).get("skipped_existing_ids") or [])
         # 二级归属：按「作品 ID → 收藏夹名」聚合（限定范围时只保留**勾选**的夹，
         # 否则同一作品同时属于勾选夹与未勾选夹时，会给没勾的夹也建出一个二级）
         if allowed_aweme_ids is None:
@@ -844,9 +817,7 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
         )
 
     # ── 收尾 ──
-    await _finalize_import(
-        db, task, result, holder, bloggers_stats, interrupted, status_now
-    )
+    await _finalize_import(db, task, result, holder, bloggers_stats, interrupted, status_now)
 
 
 # 原样再导出（切片 B）：这些符号的函数体已搬到 f2_personal.py，这里保留同名绑定，

@@ -233,7 +233,10 @@ function stripAutoPrompt(current: string): string {
   // 兼容旧版本没有记录 lastAutoPrompt 的数据：只删整行、且行首是已知自动模板
   base = base
     .split('\n')
-    .filter((line) => !/^(保持第 ?1 ?张参考图|人物姿势：|按最后一张参考图的姿势)/.test(line.trim()))
+    .filter(
+      (line) =>
+        !/^(保持(?:第 ?1 ?|前 \d+ )张参考图|人物姿势：|按最后一张参考图的姿势)/.test(line.trim()),
+    )
     .join('\n')
   return base.trim()
 }
@@ -612,7 +615,13 @@ function onSubmit() {
  * （否则历史里的旧档位会把表单切到一个不存在的选项上）。
  */
 function applyRunPayload(payload: RunPayload): void {
-  if (typeof payload.prompt === 'string') {
+  // 云端历史保存了原始用户描述（params.user_prompt）；优先回填原文，
+  // 否则会把后端已包装的 prompt 再提交一次。
+  const savedUserPrompt = payload.params?.user_prompt
+  if (typeof savedUserPrompt === 'string') {
+    prompt.value = savedUserPrompt
+    lastAutoPrompt.value = ''
+  } else if (typeof payload.prompt === 'string') {
     prompt.value = payload.prompt
     lastAutoPrompt.value = ''
   }
@@ -786,7 +795,9 @@ onMounted(() => {
       <div class="gen-row">
         <a-input
           v-model="refIdsText"
-          :placeholder="isArk ? '参考素材 ID（1 个）' : '参考素材 ID（1~10 个，逗号分隔）'"
+          :placeholder="
+            isArk ? `参考素材 ID（1~${maxRefs} 个，逗号分隔）` : '参考素材 ID（1~10 个，逗号分隔）'
+          "
           allow-clear
         />
         <a-button type="outline" @click="pickerVisible = true">选择图片</a-button>
@@ -794,6 +805,9 @@ onMounted(() => {
       <div class="gen-hint">
         参考图决定人物、场景与版型；描述要写「改完之后的样子」（例：「同一个人、同一场景，光脚不穿鞋」），
         只写命令（如「去掉鞋子」）容易失效。出图比例跟随参考图。
+        <template v-if="isArk">
+          云端最多 {{ maxRefs }} 张素材图，必须为同一个人物；最后一张姿态图由系统自动追加。
+        </template>
       </div>
       <div v-if="(referenceItems?.length ?? 0) > 0" class="gen-ref-strip">
         <div class="gen-ref-strip-head">
@@ -827,7 +841,7 @@ onMounted(() => {
       v-model="prompt"
       :placeholder="
         isArk
-          ? '可留空；也可写「保持图1人物长相与服装，按图2姿势重新拍摄」'
+          ? '可留空；也可写「保持这些参考图中的人物一致，按最后一张参考图的姿势重新拍摄」'
           : '例：米色针织开衫配白色阔腿裤，极简工作室背景，柔和自然光，时尚编辑摄影'
       "
       :auto-size="{ minRows: 4, maxRows: 8 }"
@@ -1065,7 +1079,7 @@ onMounted(() => {
     @cancel="clearPrivacyPending"
   >
     <p>
-      本次生成会把「素材图」和「姿态图」上传到当前云端服务用于推理。
+      本次生成会把「素材图」（最多 {{ maxRefs }} 张）和「姿态图」上传到当前云端服务用于推理。
       素材涉及人物/人脸时，请确认你有权上传并接受云端处理。
     </p>
     <p>

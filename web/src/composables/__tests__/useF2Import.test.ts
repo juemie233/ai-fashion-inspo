@@ -484,6 +484,42 @@ describe('useF2Import', () => {
     success.mockRestore()
   })
 
+  it('setAuto 保存自动收藏夹：非空数组转逗号串，空数组清空，undefined 不下发', async () => {
+    const success = vi.spyOn(Message, 'success').mockImplementation((() => {}) as never)
+    mocks.get.mockResolvedValue({ data: makeStatus() })
+    mocks.put.mockResolvedValue({
+      data: { message: '已保存', auto: { ...AUTO, mode: 'collection' } },
+    })
+    const { loadStatus, setAuto } = useF2Import()
+    await loadStatus()
+
+    await setAuto({
+      enabled: true,
+      persist: true,
+      mode: 'collection',
+      collectIds: ['333', '444'],
+    })
+    expect(mocks.put).toHaveBeenCalledWith('/scraper/f2-auto', null, {
+      params: {
+        enabled: true,
+        persist: true,
+        mode: 'collection',
+        collect_ids: '333,444',
+      },
+    })
+
+    await setAuto({ enabled: true, collectIds: [] })
+    expect(mocks.put).toHaveBeenLastCalledWith('/scraper/f2-auto', null, {
+      params: { enabled: true, persist: true, collect_ids: '' },
+    })
+
+    await setAuto({ enabled: false })
+    expect(mocks.put).toHaveBeenLastCalledWith('/scraper/f2-auto', null, {
+      params: { enabled: false, persist: true },
+    })
+    success.mockRestore()
+  })
+
   it('setAuto 失败时回读状态并返回 false（避免开关停在错误位置）', async () => {
     const error = vi.spyOn(Message, 'error').mockImplementation((() => {}) as never)
     mocks.get.mockResolvedValue({ data: makeStatus() })

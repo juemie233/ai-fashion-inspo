@@ -35,6 +35,11 @@ def _png_bytes() -> bytes:
     return buf.getvalue()
 
 
+def _first_pixel(data: bytes) -> tuple[int, int, int]:
+    """取图片左上角 RGB，用于断言执行器发送顺序没有被打乱。"""
+    return Image.open(BytesIO(data)).convert("RGB").getpixel((0, 0))
+
+
 @pytest.fixture
 def fake_cloud(monkeypatch, tmp_path):
     """打开云端开关 + 假姿势目录；不发起任何真实请求。"""
@@ -159,6 +164,7 @@ async def test_cloud_catalog_contains_all_seedream_models(client, monkeypatch):
         assert by_key[key]["model_id"] == model_id
         assert by_key[key]["provider"] == "ark"
         assert by_key[key]["description"]
+        assert by_key[key]["max_refs"] == 9
     assert by_key["seedream_5_5"]["badge"] == "最新"
 
 
@@ -178,9 +184,7 @@ async def test_create_seedream_run_uses_spec_model_id(client, upload, fake_cloud
     assert run.workflow_hash == "ark:doubao-seedream-5-5-261028"
 
 
-async def test_create_seedream_run_accepts_multiple_references(
-    client, upload, fake_cloud
-):
+async def test_create_seedream_run_accepts_multiple_references(client, upload, fake_cloud):
     """云端批次允许多张参考图；提示词明确区分人物参考与最后一张姿态参考。"""
     refs = [upload().json()["id"] for _ in range(3)]
     r = client.post(
@@ -197,6 +201,44 @@ async def test_create_seedream_run_accepts_multiple_references(
     assert "图4是姿势参考图" in run.prompt
 
 
+async def test_create_seedream_run_accepts_empty_prompt(client, upload, fake_cloud):
+    """云端描述可留空：服务端模板负责描述，不能因 schema min_length 被 422。"""
+    insp = upload().json()["id"]
+    r = client.post("/api/generate/runs", json=_payload(insp, prompt=""))
+    assert r.status_code == 200, r.text
+    async with async_session() as db:
+        run = await db.get(GenerationRun, r.json()["run_id"])
+    assert "图1" in run.prompt and "图2" in run.prompt
+
+
+async def test_local_run_still_rejects_empty_prompt(client):
+    """放开云端空描述后，本地链路仍必须拒绝空 prompt。"""
+    r = client.post(
+        "/api/generate/runs",
+        json={"kind": "t2i", "prompt": "", "model_key": "z_image_int8"},
+    )
+    assert r.status_code == 400
+    assert "prompt 不能为空" in r.text
+
+
+async def test_seedream_reference_count_boundary(client, upload, fake_cloud):
+    """人物参考 9 张通过，10 张拒绝（姿态图另占 1 张）。"""
+    nine = [upload().json()["id"] for _ in range(9)]
+    r = client.post(
+        "/api/generate/runs",
+        json=_payload(nine[0], reference_ids=nine),
+    )
+    assert r.status_code == 200, r.text
+
+    ten = [upload().json()["id"] for _ in range(10)]
+    r = client.post(
+        "/api/generate/runs",
+        json=_payload(ten[0], reference_ids=ten),
+    )
+    assert r.status_code == 400
+    assert "1~9" in r.text
+
+
 async def test_execute_seedream_writes_candidate(client, upload, fake_cloud, monkeypatch):
     insp = upload().json()["id"]
     r = client.post("/api/generate/runs", json=_payload(insp))
@@ -209,9 +251,7 @@ async def test_execute_seedream_writes_candidate(client, upload, fake_cloud, mon
 
         async def generate(self, **kwargs):
             assert len(kwargs["images"]) == 2
-            return SimpleNamespace(
-                image=_png_bytes(), request_id="req-test", usage={}, elapsed_s=1.2
-            )
+            return SimpleNamespace(image=_png_bytes(), request_id="req-test", usage={}, elapsed_s=1.2)
 
         async def aclose(self) -> None:
             return None
@@ -232,11 +272,10 @@ async def test_execute_seedream_writes_candidate(client, upload, fake_cloud, mon
         assert "ark_elapsed_s" in params
 
 
-async def test_execute_seedream_sends_all_references(
-    client, upload, fake_cloud, monkeypatch
-):
+async def test_execute_seedream_sends_all_references(client, upload, fake_cloud, monkeypatch):
     """执行器按提交顺序发送全部参考图，最后追加姿态图。"""
-    refs = [upload().json()["id"] for _ in range(3)]
+    colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    refs = [upload(color=color).json()["id"] for color in colors]
     r = client.post(
         "/api/generate/runs",
         json=_payload(refs[0], reference_ids=refs),
@@ -269,6 +308,10 @@ async def test_execute_seedream_sends_all_references(
         await db.refresh(run)
     assert run.status == "done"
     assert len(captured["images"]) == 4  # 3 张参考 + 1 张姿态
+    sent_pixels = [_first_pixel(image) for image in captured["images"]]
+    for actual, expected in zip(sent_pixels[:3], colors, strict=True):
+        assert all(abs(actual[i] - expected[i]) < 30 for i in range(3))
+    assert sent_pixels[3] != sent_pixels[2]  # 最后一张必须仍是姿态图
 
 
 async def test_cloud_daily_budget_rejects_second_run(client, upload, fake_cloud, monkeypatch):
@@ -337,15 +380,28 @@ class _FakeSeedream:
 
 def test_ark_prompt_prioritizes_user_request_and_truncates():
     """P0-1 + P2-10：用户要求进入提示词；超长时保留用户要求、截断姿势细节。"""
-    text = generation_service._ark_prompt_text(
-        POSE, "原始姿势细节", "模糊", "换成红色背景"
-    )
+    text = generation_service._ark_prompt_text(POSE, "原始姿势细节", "模糊", "换成红色背景")
     assert "换成红色背景" in text
     assert len(text) <= generation_service._ARK_PROMPT_LIMIT
 
     long_user = "换成红色背景" * 80
     long_text = generation_service._ark_prompt_text(POSE, "姿" * 100, None, long_user)
     assert "换成红色背景" in long_text
+    assert len(long_text) <= generation_service._ARK_PROMPT_LIMIT
+
+
+def test_ark_prompt_multi_reference_declares_order_and_keeps_user_request():
+    """多参考模板要声明图1~图N是人物参考、图N+1是姿态，并优先保留用户要求。"""
+    text = generation_service._ark_prompt_text(POSE, "姿势细节", None, "换成酒店卧室", reference_count=3)
+    assert "图1至图3" in text
+    assert "图4是姿势参考图" in text
+    assert "换成酒店卧室" in text
+    assert len(text) <= generation_service._ARK_PROMPT_LIMIT
+
+    long_text = generation_service._ark_prompt_text(
+        POSE, "姿" * 100, None, "换成酒店卧室" * 40, reference_count=9
+    )
+    assert "换成酒店卧室" in long_text
     assert len(long_text) <= generation_service._ARK_PROMPT_LIMIT
 
 
@@ -380,7 +436,8 @@ async def test_retry_preserves_cloud_size_and_watermark(client, upload, fake_clo
     """P1-4：同参重跑不能把云端 size/watermark 悄悄退回默认值。"""
     insp = upload().json()["id"]
     first = client.post(
-        "/api/generate/runs", json=_payload(insp, size="1K", watermark=True)
+        "/api/generate/runs",
+        json=_payload(insp, size="1K", watermark=True, prompt="换成红色背景"),
     )
     assert first.status_code == 200, first.text
 
@@ -393,12 +450,13 @@ async def test_retry_preserves_cloud_size_and_watermark(client, upload, fake_clo
     assert out["seed"] is None
     assert params["size"] == "1K"
     assert params["watermark"] is True
+    assert params["user_prompt"] == "换成红色背景"
+    assert new_run.prompt.count("用户补充要求：") == 1
+    assert "换成红色背景" in new_run.prompt
 
 
 @pytest.mark.parametrize("failure", ["missing_material", "pose_503", "corrupt_material"])
-async def test_prep_failure_marks_run_failed(
-    client, upload, fake_cloud, monkeypatch, failure: str
-):
+async def test_prep_failure_marks_run_failed(client, upload, fake_cloud, monkeypatch, failure: str):
     """P0-2：准备阶段失败必须把批次写成 failed，而不是永久停在 running。"""
     insp = upload().json()["id"]
     created = client.post("/api/generate/runs", json=_payload(insp))
@@ -421,9 +479,7 @@ async def test_prep_failure_marks_run_failed(
             async def _ensure_pose_unavailable(pose_id: str):
                 raise HTTPException(status_code=503, detail="姿势图库暂不可用")
 
-            monkeypatch.setattr(
-                pose_gallery, "ensure_pose_image", _ensure_pose_unavailable
-            )
+            monkeypatch.setattr(pose_gallery, "ensure_pose_image", _ensure_pose_unavailable)
             with pytest.raises(RecoverableTaskError):
                 await runner.execute_image_gen(db, task)
         else:
@@ -436,9 +492,7 @@ async def test_prep_failure_marks_run_failed(
         assert run.error, "失败必须给出可读原因"
 
 
-async def test_execute_seedream_writes_back_actual_size(
-    client, upload, fake_cloud, monkeypatch
-):
+async def test_execute_seedream_writes_back_actual_size(client, upload, fake_cloud, monkeypatch):
     """P2-3：响应的真实尺寸要回写参数快照（档位名 ≠ 实际输出像素）。"""
     insp = upload().json()["id"]
     run_id = client.post("/api/generate/runs", json=_payload(insp)).json()["run_id"]
@@ -458,9 +512,7 @@ async def test_execute_seedream_writes_back_actual_size(
     assert params["ark_model_id"] == settings.seedream_model
 
 
-async def test_execute_seedream_uses_run_model_id(
-    client, upload, fake_cloud, monkeypatch
-):
+async def test_execute_seedream_uses_run_model_id(client, upload, fake_cloud, monkeypatch):
     """P2-4：执行时用批次参数里的 model_id，不受提交后改全局配置影响。"""
     insp = upload().json()["id"]
     run_id = client.post("/api/generate/runs", json=_payload(insp)).json()["run_id"]
@@ -477,9 +529,7 @@ async def test_execute_seedream_uses_run_model_id(
     assert _FakeSeedream.instances[0].kwargs["model"] == original_model
 
 
-async def test_execute_seedream_second_budget_check(
-    client, upload, fake_cloud, monkeypatch
-):
+async def test_execute_seedream_second_budget_check(client, upload, fake_cloud, monkeypatch):
     """P2-2：排队期间预算被用满 → 执行前二次检查拦下，不再调用云端。"""
     insp = upload().json()["id"]
     run_id = client.post("/api/generate/runs", json=_payload(insp)).json()["run_id"]
@@ -499,9 +549,7 @@ async def test_execute_seedream_second_budget_check(
     assert _FakeSeedream.instances == [], "超预算时不应发起云端请求"
 
 
-async def test_execute_seedream_marks_run_cancelled(
-    client, upload, fake_cloud, monkeypatch
-):
+async def test_execute_seedream_marks_run_cancelled(client, upload, fake_cloud, monkeypatch):
     """取消语义：任务已取消 → 批次置 cancelled，不发起云端请求。"""
     insp = upload().json()["id"]
     run_id = client.post("/api/generate/runs", json=_payload(insp)).json()["run_id"]

@@ -11,6 +11,7 @@ import { Message } from '@arco-design/web-vue'
 import apiClient from '@/api/client'
 import { useF2Import } from '@/composables/useF2Import'
 import { formatDate } from '@/utils/format'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 const {
   status,
@@ -32,6 +33,8 @@ const intervalHours = ref(24)
 const autoMode = ref<'post' | 'like' | 'collection'>('post')
 /** 自动收藏模式已选的收藏夹 ID */
 const autoCollectIds = ref<string[]>([])
+/** 用户改了收藏夹但还没点保存：避免切换开关/间隔时被状态回包覆盖 */
+const autoCollectsDirty = ref(false)
 /** 检测/修复按钮 loading */
 const repairing = ref(false)
 
@@ -39,6 +42,10 @@ const repairing = ref(false)
 const personalReady = computed(() => Boolean(status.value?.auto?.like_available))
 const personalReason = computed(
   () => status.value?.auto?.like_reason || '需先在「采集我的喜欢 / 收藏」卡片里填写我的主页链接',
+)
+/** 开关可用性按当前模式判断：post 看 available，个人列表看 like_available */
+const autoToggleDisabled = computed(() =>
+  autoMode.value === 'post' ? !status.value?.available : !personalReady.value,
 )
 
 // 状态回读后同步间隔输入框（用户改前端数字时不会被覆盖：仅值不同才写）
@@ -66,6 +73,7 @@ watch(
 watch(
   () => status.value?.auto?.collect_ids,
   (value) => {
+    if (autoCollectsDirty.value) return
     if (Array.isArray(value)) autoCollectIds.value = [...value]
   },
   { immediate: true },
@@ -114,8 +122,18 @@ async function onModeChange(value: unknown) {
 /** 扫描收藏夹清单（自动收藏模式选夹用） */
 async function onScanAutoCollects() {
   const data = await scanCollects()
-  if (data && !data.folders.length) {
+  if (!data) return
+  if (!data.folders.length) {
     Message.warning('这个账号下没有收藏夹，无法配置自动收藏')
+    return
+  }
+  // 收藏夹可能已在抖音被删除：扫描后清掉 stale ID，避免保存后任务静默空跑
+  const validIds = new Set(data.folders.map((folder) => folder.id))
+  const staleIds = autoCollectIds.value.filter((id) => !validIds.has(id))
+  if (staleIds.length) {
+    autoCollectIds.value = autoCollectIds.value.filter((id) => validIds.has(id))
+    autoCollectsDirty.value = true
+    Message.warning(`已移除 ${staleIds.length} 个不存在的收藏夹，请重新保存`)
   }
 }
 
@@ -134,13 +152,14 @@ async function onRepairCollects() {
 
 /** 保存自动收藏夹；收藏模式没有选夹时调度器会跳过而不是平铺导入全部 */
 async function onSaveAutoCollects() {
-  await setAuto({
+  const ok = await setAuto({
     enabled: autoEnabled.value,
     intervalHours: intervalHours.value,
     persist: true,
     mode: 'collection',
     collectIds: autoCollectIds.value,
   })
+  if (ok) autoCollectsDirty.value = false
 }
 
 /** 一键检测配置漂移并保守修复（非法模式/空夹配置/环境不可用/ .env 漂移） */
@@ -150,16 +169,21 @@ async function onRepairAuto() {
     const { data } = await apiClient.post<{
       ok: boolean
       issues: string[]
+      warnings: string[]
       repairs: string[]
     }>('/scraper/f2-auto/repair')
     if (data.issues.length) {
-      Message.warning(`检测到 ${data.issues.length} 个问题，已修复：${data.repairs.join('；')}`)
+      Message.warning(
+        `检测到 ${data.issues.length} 个问题：${data.issues.join('；')}；处理：${data.repairs.join('；')}`,
+      )
+    } else if ((data.warnings ?? []).length) {
+      Message.info(data.warnings.join('；'))
     } else {
       Message.success(data.repairs.join('；') || '自动获取配置正常')
     }
     await loadStatus({ silent: true })
-  } catch {
-    Message.error('自动获取检测/修复失败')
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '自动获取检测/修复失败'))
   } finally {
     repairing.value = false
   }
@@ -174,6 +198,9 @@ const autoHint = computed(() => {
   // 这时再说「下次 … 触发」就是骗人，宁可明说它不会跑
   if (auto.mode === 'collection' && !(auto.collect_ids ?? []).length) {
     return '收藏模式尚未选择自动收藏夹：调度循环会跳过，请先扫描并勾选要同步的收藏夹'
+  }
+  if (auto.mode !== 'post' && !auto.like_available) {
+    return `当前「我的列表」模式不可用：${auto.like_reason || '缺少「我的主页链接」'}`
   }
   if (auto.running_task_id) return `已有任务 #${auto.running_task_id} 在执行，本轮不重复触发`
   if (!auto.last_task_at) return '尚无历史任务，调度循环下一轮检查时立即触发'
@@ -191,7 +218,7 @@ onMounted(loadStatus)
         <a-switch
           :model-value="autoEnabled"
           :loading="autoSaving"
-          :disabled="!status?.available"
+          :disabled="autoToggleDisabled"
           @change="onToggleAuto"
         />
         <span class="f2a-label">每日自动获取</span>
@@ -236,6 +263,7 @@ onMounted(loadStatus)
           style="min-width: 260px; max-width: 460px"
           :options="autoCollectOptions"
           placeholder="选择要自动同步的收藏夹"
+          @change="autoCollectsDirty = true"
         />
         <a-button size="small" type="primary" @click="onSaveAutoCollects">
           保存自动收藏夹
