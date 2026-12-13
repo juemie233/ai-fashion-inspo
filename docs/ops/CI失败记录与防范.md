@@ -51,6 +51,15 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-13｜run #49097918859｜backend：文档漂移把运行时数据库当成仓库文件
+
+- **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/49097918859 ；失败 job：`后端（lint / 迁移 / pytest 全量）`，失败 step：`文档漂移（手写文档引用的路径 / 端点）`（第 11 步）。
+- **报错原文关键行**：`[FAIL] 文档与代码不一致 19 处（路径 693 条断言 / 端点 960 条断言）`；缺失均为 `README.md`、`docs/features/*`、`docs/ops/*`、`docs/overview/*` 引用的 `backend/fashion_inspo.db`、`face-service/face_service.db`、`backend/prompt_configs.json`、`backend/prompt_versions.json`。
+- **根因**：这些是运行时 SQLite/提示词文件，已被 `.gitignore` 排除；本机工作区存在所以本地漂移检查通过，CI 的干净 checkout 不存在，文档里的路径断言因此失败。不是代码/端点错误，是检查器把「运行时文件」误当成「应入库的仓库文件」。
+- **修复**：在 `scripts/ci/docs_drift_allowlist.txt` 增加 4 条 path 豁免，说明运行时文件不入库；不改历史文档中的部署路径。
+- **验证**：clean checkout 等价工作区执行 `python scripts/ci/check_docs_drift.py` 通过；本次提交后重跑 CI。
+- **防复发**：文档引用 `.db` / 运行时 JSON 等本地产物时，先判断是否 `git ls-files` 跟踪；未跟踪的加入 allowlist 并写原因，不把本机文件存在当作 CI 可通过的证据。
+
 ### 2026-12-13｜本地门禁：Vite 临时目录 rename UNKNOWN（基础设施抖动）
 
 - **运行**：本地 `bash scripts/ci/test.sh`（门禁第 1 次，未产生远端 run 链接）。
