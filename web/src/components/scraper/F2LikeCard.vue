@@ -21,6 +21,7 @@ import {
   restoreFolderSelection,
   saveFolderSelection,
 } from '@/utils/f2CollectSelection'
+import F2CookieRefresh from '@/components/scraper/F2CookieRefresh.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -354,6 +355,8 @@ async function onSubmit() {
       <span>{{ availabilityReason }}</span>
       <a-button type="text" size="mini" @click="loadStatus()">刷新状态</a-button>
     </div>
+
+    <F2CookieRefresh @refreshed="loadStatus()" />
 
     <div class="f2l-options">
       <a-checkbox v-model="registerBloggers">同时登记穿搭博主并绑定素材</a-checkbox>

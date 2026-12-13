@@ -98,6 +98,11 @@ from .collects import (  # noqa: F401
     list_collect_folders,
     load_f2_runtime,
 )
+from .cookie import (  # noqa: F401
+    SUPPORTED_BROWSERS,
+    CookieRefreshError,
+    refresh_douyin_cookie,
+)
 from .fetch import (  # noqa: F401
     _SEC_USER_ID_RE,
     MAX_FETCH_CONCURRENCY,
@@ -166,12 +171,15 @@ __all__ = [
     "COLLECTS_PAGE_SLEEP",
     "COLLECTS_WORKS_PAGE_COUNTS",
     "COLLECT_FOLDER_MAP_NAME",
+    "CookieRefreshError",
+    "SUPPORTED_BROWSERS",
     "diagnose_collect_folders",
     "SKIPPED_ID_LIMIT",
     "download_collect_folders",
     "index_mode_works",
     "list_collect_folders",
     "load_f2_runtime",
+    "refresh_douyin_cookie",
     "LIKE_NAMING_TEMPLATE",
     "MERGE_TMP_SUFFIX",
     "POST_NAMING_TEMPLATE",

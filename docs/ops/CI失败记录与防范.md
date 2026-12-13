@@ -51,6 +51,14 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-13｜本地门禁：Vite 临时目录 rename UNKNOWN（基础设施抖动）
+
+- **运行**：本地 `bash scripts/ci/test.sh`（门禁第 1 次，未产生远端 run 链接）。
+- **失败 job/step**：前端 vitest 阶段；8 个测试文件导入失败，典型错误：`Error: UNKNOWN: unknown error, rename 'C:\Users\...\Temp\...\client\.tmp-...' -> '...\client\...'`。
+- **根因**：Windows 临时目录下 Vite 缓存文件被并发/占用导致 rename 失败，属于基础设施抖动；同代码紧接着重跑门禁 11/16 全部通过，失败测试并非断言失败。
+- **修复**：无代码修复；清理/重试后验证。本次功能提交沿用重跑通过的结论。
+- **防复发**：门禁失败先区分断言失败与测试运行器/临时目录错误；遇到 `UNKNOWN: rename` 时清空测试临时目录/重跑，不修改业务代码掩盖；若在 CI runner 重复出现，再升级为缓存目录固定或串行执行。
+
 ### 2026-12-11｜run #573（48773999125）｜backend：PDF 字体回退用例在 Linux 读 Windows 字体
 
 - **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/48773999125 ；同类失败还出现于 run 572、574。

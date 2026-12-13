@@ -12,6 +12,7 @@ import apiClient from '@/api/client'
 import { useF2Import } from '@/composables/useF2Import'
 import { formatDate } from '@/utils/format'
 import { getApiErrorMessage } from '@/utils/apiError'
+import F2CookieRefresh from '@/components/scraper/F2CookieRefresh.vue'
 
 const {
   status,
@@ -287,6 +288,8 @@ onMounted(loadStatus)
         入库后会按抖音收藏夹归位到「抖音入库自动收藏」下的二级收藏夹（一级只当分类、
         不装素材）。收藏模式必须先在下面勾选要同步的收藏夹。
       </div>
+
+      <F2CookieRefresh @refreshed="loadStatus({ silent: true })" />
     </a-spin>
   </a-card>
 </template>

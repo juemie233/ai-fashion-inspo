@@ -17,8 +17,12 @@ from app.schemas.scraper import (
 )
 from app.services import scraper_service
 from app.services.chrome_manager import chrome_manager
+from app.utils.auth import require_api_key
 
 router = APIRouter(prefix="/api/scraper", tags=["scraper"])
+
+# Cookie 刷新会备份/替换 f2 配置文件；并发点击时串行化，避免备份互相覆盖。
+_F2_COOKIE_LOCK = asyncio.Lock()
 
 
 def _split_multi(values: list[str] | None, legacy_array: list[str] | None) -> list[str]:
@@ -365,6 +369,29 @@ async def f2_collects() -> dict:
             ),
         ) from exc
     return data
+
+
+@router.post("/f2-cookie/refresh")
+async def refresh_f2_cookie(
+    browser: str = Query(
+        "edge",
+        min_length=2,
+        max_length=20,
+        description=(
+            "从哪个本机浏览器读取抖音 Cookie：chrome / edge / firefox / chromium 等。"
+            "需要该浏览器已登录抖音且通常先完全关闭浏览器"
+        ),
+    ),
+    _api_key: str | None = Depends(require_api_key),
+) -> dict:
+    """一键读取本机浏览器抖音 Cookie 并更新 f2 配置（不返回 Cookie 原文）。"""
+    from app.services import f2
+
+    try:
+        async with _F2_COOKIE_LOCK:
+            return await asyncio.to_thread(f2.refresh_douyin_cookie, browser)
+    except f2.CookieRefreshError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/f2-collects/repair")

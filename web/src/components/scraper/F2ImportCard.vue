@@ -20,6 +20,7 @@ import { useDouyinBloggerPicker } from '@/composables/useDouyinBloggerPicker'
 import { mergeProfileKeys } from '@/utils/bloggerWorks'
 import { authorColumnSorter } from '@/utils/f2Authors'
 import { describeRunningTask } from '@/utils/taskPresentation'
+import F2CookieRefresh from '@/components/scraper/F2CookieRefresh.vue'
 
 const router = useRouter()
 
@@ -415,6 +416,8 @@ async function toggleAuthors() {
         <a-button type="text" size="mini" @click="loadStatus()">刷新状态</a-button>
       </div>
     </a-spin>
+
+    <F2CookieRefresh @refreshed="loadStatus()" />
 
     <!-- 已登记博主清单：白名单里有谁、各自已入库多少条素材（展开时才拉取） -->
     <div class="f2-authors-bar">
