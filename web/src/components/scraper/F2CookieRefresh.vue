@@ -17,6 +17,9 @@ interface CookieRefreshResult {
   cookie_source: string
   cookie_fields: number
   cookie_len: number
+  verified?: boolean | null
+  state?: string
+  message?: string
 }
 
 const emit = defineEmits<{ (e: 'refreshed', data: CookieRefreshResult): void }>()
@@ -55,9 +58,16 @@ async function refreshCookie(): Promise<void> {
     const { data } = await apiClient.post<CookieRefreshResult>('/scraper/f2-cookie/refresh', null, {
       params: { browser: browser.value },
     })
-    Message.success(
-      `已从 ${browser.value} 读取 Cookie 并更新 f2 配置（${data.cookie_fields} 个字段）`,
-    )
+    if (data.verified === false) {
+      Message.warning(
+        data.message || `Cookie 已写入，但暂时无法通过抖音接口验证（${data.state || '未知原因'}）`,
+      )
+    } else {
+      Message.success(
+        `已从 ${browser.value} 读取 Cookie 并更新 f2 配置（${data.cookie_fields} 个字段）` +
+          (data.verified ? '，登录态已验证' : ''),
+      )
+    }
     emit('refreshed', data)
   } catch (e) {
     Message.error(getApiErrorMessage(e, '获取抖音 Cookie 失败'))

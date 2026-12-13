@@ -92,4 +92,32 @@ describe('F2CookieRefresh', () => {
     error.mockRestore()
     wrapper.unmount()
   })
+
+  it('Cookie 已写入但接口暂时无法验证时给出 warning', async () => {
+    mocks.post.mockResolvedValue({
+      data: {
+        ok: true,
+        browser: 'edge',
+        cookie_source: 'conf/app.yaml',
+        cookie_fields: 68,
+        cookie_len: 7582,
+        verified: false,
+        state: 'api_error',
+        message: 'Cookie 已写入，但暂时无法通过抖音接口验证',
+      },
+    })
+    const warning = vi.spyOn(Message, 'warning').mockImplementation((() => {}) as never)
+    const wrapper = mount(F2CookieRefresh, { global: { stubs } })
+
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+
+    expect(warning).toHaveBeenCalled()
+    expect(wrapper.emitted('refreshed')?.[0]?.[0]).toMatchObject({
+      verified: false,
+      state: 'api_error',
+    })
+    warning.mockRestore()
+    wrapper.unmount()
+  })
 })

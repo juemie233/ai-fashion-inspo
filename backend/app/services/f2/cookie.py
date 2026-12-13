@@ -45,10 +45,14 @@ class CookieRefreshError(RuntimeError):
 
 def _f2_config_path(f2_dir: Path | str | None = None) -> Path:
     """定位 f2 克隆版实际使用的 ``conf/app.yaml``（与 load_f2_runtime 同口径）。"""
-    root = Path(f2_dir or DEFAULT_F2_DIR)
-    pkg_file = ensure_clone_f2_on_path(root)
-    import f2 as f2_pkg  # noqa: PLC0415 —— 必须在插路径之后导入克隆版
-
+    try:
+        root = Path(f2_dir or DEFAULT_F2_DIR)
+        pkg_file = ensure_clone_f2_on_path(root)
+        import f2 as f2_pkg  # noqa: PLC0415 —— 必须在插路径之后导入克隆版
+    except Exception as exc:  # noqa: BLE001 —— f2 未安装/路径错误都要给用户可读原因
+        raise CookieRefreshError(
+            f"定位 f2 配置失败（f2 未安装或工作目录不可用）：{type(exc).__name__}: {exc}"
+        ) from exc
     return Path(pkg_file or f2_pkg.__file__).parent / "conf" / "app.yaml"
 
 
@@ -58,6 +62,13 @@ def _read_browser_cookies(browser: str, domain: str = "douyin.com") -> dict[str,
 
     result = get_cookie_from_browser(browser, domain)
     return result if isinstance(result, dict) else {}
+
+
+def _verify_written_cookie() -> dict[str, Any]:
+    """用现有收藏夹诊断验证新 Cookie 是否真的能登录（独立函数便于测试注入）。"""
+    from .collects import diagnose_collect_folders  # noqa: PLC0415
+
+    return diagnose_collect_folders()
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -88,7 +99,12 @@ def _write_cookie(conf_path: Path, cookie: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def refresh_douyin_cookie(browser: str, f2_dir: Path | str | None = None) -> dict[str, Any]:
+def refresh_douyin_cookie(
+    browser: str,
+    f2_dir: Path | str | None = None,
+    *,
+    verify: bool = True,
+) -> dict[str, Any]:
     """从本机浏览器读取抖音 Cookie 并更新 f2 ``app.yaml``。
 
     Raises:
@@ -98,7 +114,12 @@ def refresh_douyin_cookie(browser: str, f2_dir: Path | str | None = None) -> dic
     if selected not in SUPPORTED_BROWSERS:
         raise CookieRefreshError(f"不支持的浏览器：{browser}")
 
-    conf_path = _f2_config_path(f2_dir)
+    try:
+        conf_path = _f2_config_path(f2_dir)
+    except CookieRefreshError:
+        raise
+    except Exception as exc:  # noqa: BLE001 —— 路径/导入异常统一给用户可读原因
+        raise CookieRefreshError(f"定位 f2 配置失败：{type(exc).__name__}: {exc}") from exc
     try:
         cookies = _read_browser_cookies(selected)
     except (PermissionError, sqlite3.OperationalError) as exc:
@@ -117,7 +138,14 @@ def refresh_douyin_cookie(browser: str, f2_dir: Path | str | None = None) -> dic
             "浏览器里没有抖音登录态（缺少 sessionid/sessionid_ss）：请先在浏览器登录抖音"
         )
 
-    cookie_text = "; ".join(f"{name}={value}" for name, value in cookies.items())
+    normalized_cookies = {
+        str(name): str(value)
+        for name, value in cookies.items()
+        if str(name or "").strip() and value is not None
+    }
+    if not normalized_cookies:
+        raise CookieRefreshError("浏览器 Cookie 为空，无法写入 f2 配置")
+    cookie_text = "; ".join(f"{name}={value}" for name, value in normalized_cookies.items())
     backup = conf_path.with_name(conf_path.name + ".cookie-bak")
     had_config = conf_path.exists()
     if had_config:
@@ -139,13 +167,47 @@ def refresh_douyin_cookie(browser: str, f2_dir: Path | str | None = None) -> dic
         if isinstance(exc, CookieRefreshError):
             raise
         raise CookieRefreshError(f"写入 f2 配置失败：{type(exc).__name__}: {exc}") from exc
-    else:
-        backup.unlink(missing_ok=True)
+
+    verification: dict[str, Any] = {"verified": None, "state": "skipped"}
+    if verify:
+        try:
+            diagnosis = _verify_written_cookie()
+            state = str(diagnosis.get("state") or "")
+            if state in ("ok", "no_folders"):
+                verification = {"verified": True, "state": state}
+            elif state == "cookie_expired":
+                raise CookieRefreshError(
+                    "浏览器 Cookie 已失效（抖音返回用户未登录），已恢复旧 f2 配置："
+                    "请先在浏览器重新登录抖音，再关闭浏览器后重试"
+                )
+            elif state == "config_error":
+                raise CookieRefreshError("新 Cookie 写入后 f2 配置校验失败，已恢复旧配置")
+            else:
+                verification = {
+                    "verified": False,
+                    "state": state or "unknown",
+                    "message": "Cookie 已写入，但暂时无法通过抖音接口验证（网络/风控）",
+                }
+        except CookieRefreshError:
+            if had_config and backup.exists():
+                backup.replace(conf_path)
+            elif not had_config:
+                conf_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:  # noqa: BLE001 —— 验证失败不恢复：可能只是网络问题
+            verification = {
+                "verified": False,
+                "state": "verify_error",
+                "message": f"Cookie 已写入，但验证请求失败：{type(exc).__name__}",
+            }
+
+    backup.unlink(missing_ok=True)
 
     return {
         "ok": True,
         "browser": selected,
         "cookie_source": str(conf_path),
-        "cookie_fields": len(cookies),
+        "cookie_fields": len(normalized_cookies),
         "cookie_len": len(cookie_text),
+        **verification,
     }
