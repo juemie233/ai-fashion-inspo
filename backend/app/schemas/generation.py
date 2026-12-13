@@ -67,6 +67,12 @@ class GenerationConfirm(BaseModel):
     """确认把候选图入库。"""
 
     filenames: list[str] = Field(min_length=1, description="候选文件名列表")
+    # 仅本地出图前端会提供：同一批里哪些候选需要标记为色情图片。
+    # 云端出图不提供该入口，默认全部为 false。
+    pornographic_filenames: list[str] = Field(
+        default_factory=list,
+        description="需要标记为色情图片的候选文件名（仅本地出图）",
+    )
     tag_ids: list[int] = Field(default_factory=list, description="入库时直接关联的标签")
     caption_from_prompt: bool = Field(default=True, description="是否把 prompt 写进素材正文（便于日后检索）")
 

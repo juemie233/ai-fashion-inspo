@@ -30,11 +30,14 @@ const cropOpen = defineModel<boolean>('cropOpen', { required: true })
   <div class="image-section">
     <div v-if="detail.media_type === 'video'" class="main-image-wrap">
       <video :src="getFileUrl(detail.file_path)" controls playsinline class="main-image" />
+      <!-- 详情页明确展示色情标记，但不再模糊/遮挡内容；模糊只发生在素材库缩略图 -->
+      <div v-if="detail.is_pornographic" class="porn-flag">色情图片</div>
       <!-- 关键帧缩略图条带（懒提取，失败时组件内部静默隐藏） -->
       <VideoKeyframes :inspiration-id="detail.id" />
     </div>
     <div v-else class="main-image-wrap">
       <img :src="mainImageSrc" alt="穿搭素材" @click="lightboxOpen = true" class="main-image" />
+      <div v-if="detail.is_pornographic" class="porn-flag">色情图片</div>
       <!-- 留版标记：收藏的样张四角出现朱砂裁切标记（与素材网格一致的状态语言） -->
       <div v-if="detail.is_favorite" class="crop-marks" aria-hidden="true" />
       <!-- 裁剪入口：仅图片素材显示（视频缩略图/非图片不显示） -->
@@ -96,6 +99,22 @@ const cropOpen = defineModel<boolean>('cropOpen', { required: true })
   max-height: 85vh;
   max-height: 85dvh;
   background: var(--sheet-2);
+}
+
+.porn-flag {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  z-index: 3;
+  padding: 2px 8px;
+  border: 1px solid var(--seal, #c0392b);
+  border-radius: 2px;
+  background: rgb(250 249 244 / 92%);
+  color: var(--seal, #c0392b);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  pointer-events: none;
 }
 
 /* 留版裁切标记（与素材卡片同一套状态语言） */

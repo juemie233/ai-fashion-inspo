@@ -14,6 +14,7 @@ import {
   removeTagFromInspiration,
   getFileUrl,
   analyzeInspiration,
+  updatePornographic,
   type InspirationDetailOut,
   type InspirationTagOut,
   type TrashReason,
@@ -62,6 +63,24 @@ const loading = ref(true)
 const analyzing = ref(false)
 /** 是否存在已确认（锁定）人脸：由 FaceDetectionSection 上报，锁定「穿搭博主/职业模特」关联栏 */
 const faceLocked = ref(false)
+/** 色情标记保存中（防重复点击） */
+const pornographicSaving = ref(false)
+
+async function togglePornographic() {
+  if (!detail.value || pornographicSaving.value) return
+  pornographicSaving.value = true
+  try {
+    const updated = await updatePornographic(detail.value.id, !detail.value.is_pornographic)
+    detail.value.is_pornographic = updated.is_pornographic
+    Message.success(
+      updated.is_pornographic ? '已标记为色情图片，素材库将模糊显示' : '已取消色情图片标记',
+    )
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '更新色情图片标记失败'))
+  } finally {
+    pornographicSaving.value = false
+  }
+}
 
 // ── 穿搭大标签 composable ──
 const {
@@ -469,6 +488,22 @@ async function onCorrectionRecorded(result: { applied: boolean }) {
               用这张图改款
             </a-button>
           </div>
+          <!-- 色情标记不依赖上下张浏览上下文：直链/搜索进入详情也要能补标记 -->
+          <a-button
+            v-if="!detail.deleted_at"
+            class="detail-gen-link"
+            size="mini"
+            :loading="pornographicSaving"
+            :status="detail.is_pornographic ? 'warning' : undefined"
+            :title="
+              detail.is_pornographic
+                ? '取消色情图片标记，恢复素材库正常显示'
+                : '标记为色情图片：素材库缩略图/详情会模糊显示'
+            "
+            @click="togglePornographic"
+          >
+            {{ detail.is_pornographic ? '取消色情标记' : '标记为色情图片' }}
+          </a-button>
           <!-- 图生图（未审查权重）：一键切到 Qwen-Image 2.1 未审查版，并把本素材 ID 填进「参考素材 ID」。
                放在 browse-nav 之外——直接从搜索/标签/链接打开详情（不在浏览序列里）时也要能一键过去 -->
           <a-link
@@ -518,6 +553,16 @@ async function onCorrectionRecorded(result: { applied: boolean }) {
           }}{{
             detail.quality_reason ? `（${shortenText(detail.quality_reason)}）` : ''
           }}；可在右侧操作区点击「恢复」移回素材库，或「彻底删除」永久移除。
+        </a-alert>
+
+        <a-alert
+          v-if="detail.is_pornographic"
+          type="warning"
+          title="此素材已标记为色情图片"
+          style="margin-bottom: 16px"
+        >
+          素材库缩略图已模糊处理；本详情页按你的要求展示原图，并保留此明确提示。文件本身未删除，
+          确认内容不适当时可在工具栏取消标记或移入垃圾桶。
         </a-alert>
 
         <div class="detail-layout">

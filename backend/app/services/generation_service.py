@@ -779,6 +779,7 @@ async def confirm_import(
     *,
     tag_ids: list[int] | None = None,
     caption_from_prompt: bool = True,
+    pornographic_filenames: list[str] | None = None,
 ) -> dict:
     """把选中的候选图入库（幂等：已入库的按「跳过」返回，不报错）。"""
     run = await db.get(GenerationRun, run_id)
@@ -786,6 +787,7 @@ async def confirm_import(
         raise HTTPException(status_code=404, detail="出图批次不存在")
     if not filenames:
         raise HTTPException(status_code=400, detail="请至少选择一张图")
+    pornographic = set(pornographic_filenames or [])
     # 已丢弃的批次：候选目录已被删，逐张都会走「文件不存在」skipped 却不报错 ——
     # 用户以为入库成功。这里提前拦成 400（running/queued 的半批入库是既有用法，不在此改变）。
     if run.status == "cancelled":
@@ -833,6 +835,7 @@ async def confirm_import(
                 caption=run.prompt if caption_from_prompt else None,
                 quality_status=quality_status,
                 quality_reviewed_by="auto",
+                is_pornographic=name in pornographic,
             )
             imported_ids.append(insp.id)
             created_files.append((insp.file_path, insp.thumbnail_path))

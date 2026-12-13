@@ -117,6 +117,8 @@ async def update_inspiration(
         # （与质量审核、批量翻案同一条铁律）。
         if not (data.is_ai_generated is False and inspiration.source_type == "generated"):
             inspiration.is_ai_generated = data.is_ai_generated
+    if data.is_pornographic is not None:
+        inspiration.is_pornographic = data.is_pornographic
 
     await db.flush()
     await db.refresh(inspiration)
@@ -165,6 +167,7 @@ async def batch_update_inspirations(
     rating: int | None = None,
     quality_status: str | None = None,
     is_ai_generated: bool | None = None,
+    is_pornographic: bool | None = None,
 ) -> dict[str, int]:
     """批量编辑素材元数据，仅更新显式提供的字段。
 
@@ -199,6 +202,8 @@ async def batch_update_inspirations(
         # 结构化原因码同理必须一起清，否则按原因码筛选时已通过的素材仍会被算成被拒项。
         values["quality_reason"] = None
         values["quality_reason_code"] = None
+    if is_pornographic is not None:
+        values["is_pornographic"] = is_pornographic
 
     if len(values) == 1 and is_favorite is None:  # 仅 updated_at，无任何业务字段
         return {"updated": 0, "favorite_changed": 0}

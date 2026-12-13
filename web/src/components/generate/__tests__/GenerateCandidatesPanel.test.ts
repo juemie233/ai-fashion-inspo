@@ -153,4 +153,25 @@ describe('候选区对比入口', () => {
       .find((b) => b.text().includes('确认入库'))!
     expect(submittingBtn.attributes('disabled')).toBeUndefined()
   })
+
+  it('本地出图显示「色情」标记入口，点击后按候选键发出事件', async () => {
+    const wrapper = mountPanel('t2i', {
+      localGeneration: true,
+      pornographic: new Set<string>(),
+    })
+    expect(wrapper.findAll('.gen-item-porn')).toHaveLength(candidates.length)
+
+    await wrapper.findAll('.gen-item-porn input')[1].setValue(true)
+    expect(wrapper.emitted('toggle-pornographic')?.[0]).toEqual(['1.png'])
+    wrapper.unmount()
+  })
+
+  it('云端出图不显示色情标记入口', () => {
+    const wrapper = mountPanel('t2i', {
+      localGeneration: false,
+      pornographic: new Set<string>(),
+    })
+    expect(wrapper.find('.gen-item-porn').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

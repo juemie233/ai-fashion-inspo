@@ -433,6 +433,7 @@ async def get_inspiration(inspiration_id: str, db: AsyncSession = Depends(get_db
         quality_status=inspiration.quality_status,
         quality_reason=inspiration.quality_reason,
         is_ai_generated=inspiration.is_ai_generated,
+        is_pornographic=inspiration.is_pornographic,
         deleted_at=inspiration.deleted_at,
         trash_reason=inspiration.trash_reason,
         trash_source=inspiration.trash_source,
@@ -556,6 +557,7 @@ async def batch_update(
         rating=data.rating,
         quality_status=data.quality_status,
         is_ai_generated=data.is_ai_generated,
+        is_pornographic=data.is_pornographic,
     )
 
 
@@ -725,6 +727,5 @@ async def delete_inspiration(inspiration_id: str, db: AsyncSession = Depends(get
     本端点用于垃圾桶中的「彻底删除」或内部物理清理场景。
     """
     await inspiration_service.delete_inspiration(db, inspiration_id)
-
 
 

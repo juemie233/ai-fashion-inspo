@@ -62,6 +62,7 @@ const {
   run,
   candidates,
   selected,
+  pornographic,
   active,
   stageText,
   lastSeed,
@@ -84,6 +85,7 @@ const {
   retryFailedBatches,
   lastBatchFailures,
   toggle,
+  togglePornographic,
   selectAll,
   clearSelection,
   confirm,
@@ -95,6 +97,12 @@ const {
   retry,
   regenerate,
 } = useImageGen()
+
+/** 只有本地 ComfyUI 出图提供色情标记；云端 Seedream 没有这个入口。 */
+const isLocalGeneration = computed(() => {
+  const hash = run.value?.workflow_hash || ''
+  return !hash.startsWith('ark:')
+})
 
 // ── 候选图大图浏览 ──
 /** 灯箱开关与起始索引：缩略图看不清面料/版型，点开可按 100% 看细节并左右翻整批 */
@@ -512,6 +520,8 @@ onUnmounted(stopPoll)
           :run="run"
           :candidates="candidates"
           :selected="selected"
+          :pornographic="pornographic"
+          :local-generation="isLocalGeneration"
           :stage-text="stageText"
           :last-seed="lastSeed"
           :seed-supported="seedSupported"
@@ -519,6 +529,7 @@ onUnmounted(stopPoll)
           :importing="importing"
           @preview="openLightbox"
           @toggle="toggle"
+          @toggle-pornographic="togglePornographic"
           @regenerate="regenerate"
           @select-all="selectAll"
           @clear-selection="clearSelection"

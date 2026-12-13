@@ -8,24 +8,34 @@
 import { computed } from 'vue'
 import type { GenerationCandidate, GenerationRun } from '@/api/generate'
 
-const props = defineProps<{
-  /** 当前批次（null = 还没生成过） */
-  run: GenerationRun | null
-  /** 本批候选图 */
-  candidates: GenerationCandidate[]
-  /** 已勾选的候选文件名 */
-  selected: Set<string>
-  /** 阶段文案（后端进度 / 错误说明，直接展示） */
-  stageText: string
-  /** 本次 seed 基值（0 = 随机时后端返回真实基值；为空则不显示） */
-  lastSeed: number | null
-  /** 当前档位是否支持 seed（云端 Seedream 无 seed，文案改「重新生成」） */
-  seedSupported?: boolean
-  /** 提交中（换 seed 按钮的 loading） */
-  submitting: boolean
-  /** 确认入库进行中：只让入库按钮 loading/disabled，不复用出图提交状态 */
-  importing: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** 当前批次（null = 还没生成过） */
+    run: GenerationRun | null
+    /** 本批候选图 */
+    candidates: GenerationCandidate[]
+    /** 已勾选的候选文件名 */
+    selected: Set<string>
+    /** 阶段文案（后端进度 / 错误说明，直接展示） */
+    stageText: string
+    /** 本次 seed 基值（0 = 随机时后端返回真实基值；为空则不显示） */
+    lastSeed: number | null
+    /** 当前档位是否支持 seed（云端 Seedream 无 seed，文案改「重新生成」） */
+    seedSupported?: boolean
+    /** 提交中（换 seed 按钮的 loading） */
+    submitting: boolean
+    /** 确认入库进行中：只让入库按钮 loading/disabled，不复用出图提交状态 */
+    importing: boolean
+    /** 是否本地出图：只有本地通道提供色情标记，云端出图不显示该入口 */
+    localGeneration?: boolean
+    /** 本次候选里已勾选「色情图片」的键（与 selected 同一套 candidateKey） */
+    pornographic?: Set<string>
+  }>(),
+  {
+    localGeneration: false,
+    pornographic: () => new Set<string>(),
+  },
+)
 
 const emit = defineEmits<{
   /** 点缩略图看大图（传索引，由视图打开灯箱） */
@@ -38,6 +48,8 @@ const emit = defineEmits<{
   (e: 'discard'): void
   /** 打开「对比」视图（参数为候选图索引）；与「点图看大图」是两条独立路径 */
   (e: 'compare', index: number): void
+  /** 本地出图：切换某张候选的色情标记（入库时写入 is_pornographic） */
+  (e: 'toggle-pornographic', key: string): void
 }>()
 
 const selectedCount = computed(() => props.selected.size)
@@ -104,7 +116,10 @@ const groupCount = computed(
         v-for="(item, index) in candidates"
         :key="candidateKey(item)"
         class="gen-item"
-        :class="{ 'is-selected': selected.has(candidateKey(item)) }"
+        :class="{
+          'is-selected': selected.has(candidateKey(item)),
+          'is-pornographic': pornographic.has(candidateKey(item)),
+        }"
       >
         <img
           :src="item.url"
@@ -123,6 +138,17 @@ const groupCount = computed(
           @click.stop
           @change="emit('toggle', candidateKey(item))"
         />
+        <!-- 仅本地出图提供：入库前确定这张候选是否为色情图片。云端出图没有这个入口。 -->
+        <a-checkbox
+          v-if="localGeneration && !item.imported"
+          class="gen-item-porn"
+          :model-value="pornographic.has(candidateKey(item))"
+          title="标记为色情图片：入库后在素材库中模糊显示"
+          @click.stop
+          @change="emit('toggle-pornographic', candidateKey(item))"
+        >
+          色情
+        </a-checkbox>
         <div class="gen-item-meta">
           <span>{{ seedLabel(item.seed) }}</span>
           <a-tag v-if="item.imported" size="small" color="green">已入库</a-tag>
@@ -212,6 +238,9 @@ const groupCount = computed(
 .gen-item.is-selected {
   border-color: var(--pine);
 }
+.gen-item.is-pornographic {
+  border-color: var(--danger, #c0392b);
+}
 .gen-item img {
   width: 100%;
   display: block;
@@ -226,6 +255,21 @@ const groupCount = computed(
   padding: 2px 4px;
   border-radius: var(--radius-sm);
   background: rgb(255 255 255 / 85%);
+}
+/* 色情标记放在左上角，与右上角入库勾选分开，避免误点入库 */
+.gen-item-porn {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  background: rgb(255 255 255 / 85%);
+  font-size: 11px;
+}
+.gen-item.is-pornographic .gen-item-porn {
+  color: var(--danger, #c0392b);
+  font-weight: 600;
 }
 .gen-item-meta {
   display: flex;

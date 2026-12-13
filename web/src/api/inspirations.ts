@@ -40,6 +40,8 @@ export interface InspirationOut {
   quality_status?: QualityStatus | null
   quality_reason?: string | null
   is_ai_generated?: boolean
+  /** 色情图片标记：素材库中缩略图/详情会模糊显示并给出明确提示 */
+  is_pornographic?: boolean
   deleted_at?: string | null
   trash_reason?: TrashReason | null
   trash_source?: TrashSource | null
@@ -537,6 +539,14 @@ export async function batchQualityCheck(limit?: number) {
 export async function updateQualityStatus(id: string, qualityStatus: QualityStatus) {
   const { data } = await apiClient.patch<InspirationOut>(`/inspirations/${id}`, {
     quality_status: qualityStatus,
+  })
+  return data
+}
+
+/** 标记/取消色情图片（素材库只做模糊展示与提示，不删除素材） */
+export async function updatePornographic(id: string, isPornographic: boolean) {
+  const { data } = await apiClient.patch<InspirationOut>(`/inspirations/${id}`, {
+    is_pornographic: isPornographic,
   })
   return data
 }

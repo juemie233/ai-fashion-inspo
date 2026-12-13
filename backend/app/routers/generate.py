@@ -324,12 +324,18 @@ async def confirm_import(
 
     本地 ComfyUI 与云端 Seedream 出图均默认通过质量审核。
     """
+    kwargs = {
+        "tag_ids": payload.tag_ids,
+        "caption_from_prompt": payload.caption_from_prompt,
+    }
+    # 老客户端不传该字段时保持原调用形状；只有本地出图标记了色情才追加参数。
+    if payload.pornographic_filenames:
+        kwargs["pornographic_filenames"] = payload.pornographic_filenames
     return await generation_service.confirm_import(
         db,
         run_id,
         payload.filenames,
-        tag_ids=payload.tag_ids,
-        caption_from_prompt=payload.caption_from_prompt,
+        **kwargs,
     )
 
 

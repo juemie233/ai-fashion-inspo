@@ -91,6 +91,8 @@ class InspirationUpdate(BaseModel):
     quality_status: Literal["pending", "approved", "rejected"] | None = None  # 人工复核翻案
     quality_reason: str | None = None  # 翻案为 rejected 时的自定义原因
     is_ai_generated: bool | None = None  # 人工复核翻案：标记/取消「疑似 AI」
+    # 色情图片标记：素材库缩略图/详情只显示模糊占位与明确提示，不删除素材。
+    is_pornographic: bool | None = None
 
 
 class BatchAddTagsRequest(BaseModel):
@@ -181,6 +183,7 @@ class BatchUpdateRequest(BaseModel):
     rating: int | None = Field(None, ge=0, le=5, description="用户评分 0~5")
     quality_status: Literal["pending", "approved", "rejected"] | None = None
     is_ai_generated: bool | None = None
+    is_pornographic: bool | None = None
 
 
 class InspirationOut(BaseModel):
@@ -199,6 +202,7 @@ class InspirationOut(BaseModel):
     quality_status: str | None = "pending"
     quality_reason: str | None = None
     is_ai_generated: bool = False
+    is_pornographic: bool = False
     deleted_at: datetime | None = None
     trash_reason: TrashReason | None = None
     trash_source: str | None = None  # 移入来源：manual（手动）/ auto（质量审核自动移动）
@@ -298,6 +302,7 @@ def inspiration_to_out(inspiration: "Inspiration") -> InspirationOut:
         quality_status=inspiration.quality_status,
         quality_reason=inspiration.quality_reason,
         is_ai_generated=inspiration.is_ai_generated,
+        is_pornographic=inspiration.is_pornographic,
         deleted_at=inspiration.deleted_at,
         trash_reason=inspiration.trash_reason,
         trash_source=inspiration.trash_source,

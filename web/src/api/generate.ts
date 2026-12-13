@@ -306,8 +306,13 @@ export async function fetchRun(runId: number): Promise<GenerationRunDetail> {
 export async function confirmImport(
   runId: number,
   filenames: string[],
+  pornographicFilenames: string[] = [],
 ): Promise<{ imported: number; skipped: number; ids: string[] }> {
-  const { data } = await apiClient.post(`/generate/runs/${runId}/confirm`, { filenames })
+  const body: { filenames: string[]; pornographic_filenames?: string[] } = { filenames }
+  if (pornographicFilenames.length > 0) {
+    body.pornographic_filenames = pornographicFilenames
+  }
+  const { data } = await apiClient.post(`/generate/runs/${runId}/confirm`, body)
   return data
 }
 

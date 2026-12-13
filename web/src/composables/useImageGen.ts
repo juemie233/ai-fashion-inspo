@@ -145,6 +145,8 @@ export function useImageGen() {
   const groupDetails = ref<GenerationRunDetail[]>([])
   const lastSeed = ref<number | null>(null)
   const selected = ref<Set<string>>(new Set())
+  /** 本地出图候选的「色情图片」标记（候选键；云端出图不显示入口，故为空） */
+  const pornographic = ref<Set<string>>(new Set())
   /** 最近一次 submitBatch 的失败批次（只用于用户手动「重试失败批次」，绝不自动重发） */
   const lastBatchFailures = ref<ImageGenBatchFailure[]>([])
   /** 详情请求序号：切换/重置后丢弃旧响应，避免旧批次覆盖新批次 */
@@ -160,6 +162,7 @@ export function useImageGen() {
     groupDetails.value = []
     groupRunIds.value = []
     selected.value = new Set()
+    pornographic.value = new Set()
     lastSeed.value = null
     runId.value = null
     // 旧批次的失败提示不能跨批次残留
@@ -389,6 +392,7 @@ export function useImageGen() {
       if (succeeded.length > 0) {
         // 创建成功后再清旧选择/旧分组：失败时保留用户现场
         selected.value = new Set()
+        pornographic.value = new Set()
         clearGroup()
         if (succeeded.length > 1) {
           groupRunIds.value = succeeded.map((item) => item.run_id)
@@ -434,6 +438,7 @@ export function useImageGen() {
       const out = await createRun(payload)
       // 创建成功后才清现场：参数校验/网络失败时保留用户勾选与姿态分组
       selected.value = new Set()
+      pornographic.value = new Set()
       clearGroup()
       lastBatchFailures.value = []
       runId.value = out.run_id
@@ -460,6 +465,14 @@ export function useImageGen() {
     selected.value = next
   }
 
+  /** 切换候选的色情标记；只影响入库时写入 is_pornographic，不改变候选文件 */
+  function togglePornographic(key: string): void {
+    const next = new Set(pornographic.value)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    pornographic.value = next
+  }
+
   /** 候选选择键：多姿态合并时带批次前缀，单批次沿用文件名（兼容既有交互） */
   function _candidateKey(candidate: GenerationCandidate): string {
     return candidate.select_key ?? candidate.filename
@@ -479,14 +492,17 @@ export function useImageGen() {
     if (selected.value.size === 0 || importing.value) return 0
     importing.value = true
     // 选中的可能来自多个独立批次（多姿态合并）：按 run_id 分组逐批调用确认入库接口
-    const byRun = new Map<number, string[]>()
+    const byRun = new Map<number, { filenames: string[]; pornographic: string[] }>()
     for (const candidate of candidates.value) {
       if (!selected.value.has(_candidateKey(candidate))) continue
       const batchRunId = candidate.run_id ?? runId.value
       if (batchRunId === null) continue
-      const filenames = byRun.get(batchRunId) ?? []
-      filenames.push(candidate.filename)
-      byRun.set(batchRunId, filenames)
+      const batch = byRun.get(batchRunId) ?? { filenames: [], pornographic: [] }
+      batch.filenames.push(candidate.filename)
+      if (pornographic.value.has(_candidateKey(candidate))) {
+        batch.pornographic.push(candidate.filename)
+      }
+      byRun.set(batchRunId, batch)
     }
     if (!byRun.size) {
       importing.value = false
@@ -498,9 +514,12 @@ export function useImageGen() {
     const succeededRunIds = new Set<number>()
     try {
       // 逐批 try：第 2 批失败不能抹掉第 1 批已入库的事实
-      for (const [batchRunId, filenames] of byRun) {
+      for (const [batchRunId, batch] of byRun) {
         try {
-          const out = await confirmImport(batchRunId, filenames)
+          const out =
+            batch.pornographic.length > 0
+              ? await confirmImport(batchRunId, batch.filenames, batch.pornographic)
+              : await confirmImport(batchRunId, batch.filenames)
           imported += out.imported ?? 0
           skipped += out.skipped ?? 0
           succeededRunIds.add(batchRunId)
@@ -530,6 +549,7 @@ export function useImageGen() {
       // 只清成功批次的勾选，失败批次保留供用户重试
       if (failedBatches.length === 0) {
         selected.value = new Set()
+        pornographic.value = new Set()
       } else {
         selected.value = new Set(
           [...selected.value].filter((key) => {
@@ -537,6 +557,9 @@ export function useImageGen() {
             const batchId = candidate?.run_id ?? runId.value
             return batchId !== null && !succeededRunIds.has(batchId)
           }),
+        )
+        pornographic.value = new Set(
+          [...pornographic.value].filter((key) => selected.value.has(key)),
         )
       }
       return imported
@@ -670,6 +693,7 @@ export function useImageGen() {
     try {
       const out = await retryRun(sourceRunId, seed)
       selected.value = new Set()
+      pornographic.value = new Set()
       clearGroup()
       lastBatchFailures.value = []
       runId.value = out.run_id
@@ -722,6 +746,7 @@ export function useImageGen() {
       // 的新批次（否则刚对比的整组消失）。单批次场景仍是原来的「替换为新批次」。
       const appendToGroup = groupRunIds.value.length > 1
       selected.value = new Set()
+      pornographic.value = new Set()
       lastBatchFailures.value = []
       if (appendToGroup) {
         if (!groupRunIds.value.includes(out.run_id)) {
@@ -797,6 +822,7 @@ export function useImageGen() {
     runId,
     candidates,
     selected,
+    pornographic,
     active,
     isGroup,
     groupRunIds,
@@ -823,6 +849,7 @@ export function useImageGen() {
     retryFailedBatches,
     lastBatchFailures,
     toggle,
+    togglePornographic,
     selectAll,
     clearSelection,
     confirm,

@@ -250,6 +250,32 @@ async def test_confirm_import_then_idempotent(client):
         assert second["skipped"] == 1
 
 
+async def test_confirm_import_can_mark_candidate_as_pornographic(client):
+    """本地出图入库时标记色情：只写选中文件，未标记的候选保持正常。"""
+    async with async_session() as db:
+        out = await generation_service.create_run(db, {"prompt": "色情标记入库"})
+        run_id = out["run_id"]
+        folder = settings.storage_root / f"generated/{run_id}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "01_seed-1.png").write_bytes(_png_bytes("red"))
+        (folder / "02_seed-2.png").write_bytes(_png_bytes("blue"))
+
+        result = await generation_service.confirm_import(
+            db,
+            run_id,
+            ["01_seed-1.png", "02_seed-2.png"],
+            pornographic_filenames=["01_seed-1.png"],
+        )
+        assert result["imported"] == 2
+
+        rows = (
+            await db.execute(
+                select(Inspiration).where(Inspiration.generation_run_id == run_id)
+            )
+        ).scalars().all()
+        assert sum(1 for row in rows if row.is_pornographic) == 1
+
+
 def test_quality_status_generated_always_approved():
     assert generation_service._generated_quality_status() == "approved"
 

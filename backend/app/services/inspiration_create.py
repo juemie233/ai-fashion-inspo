@@ -128,6 +128,7 @@ async def create_inspiration_from_file(
     caption: str | None = None,
     quality_status: str = "pending",
     quality_reviewed_by: str | None = None,
+    is_pornographic: bool = False,
 ) -> Inspiration:
     """把**磁盘上已有的图片**入库（本地出图的确认入库走这里）。
 
@@ -152,6 +153,7 @@ async def create_inspiration_from_file(
         caption: 可选，正文/描述（生成图可存 prompt，便于后续检索）。
         quality_status: 入库时的质量状态；默认 pending，出图确认入库传 approved。
         quality_reviewed_by: 审核来源；默认 None，出图自动通过传 auto，便于审计。
+        is_pornographic: 是否色情图片（仅本地出图候选可标记，默认 False）。
 
     Raises:
         HTTPException(409): 内容已存在。
@@ -194,6 +196,7 @@ async def create_inspiration_from_file(
             quality_status=quality_status,
             quality_reviewed_by=quality_reviewed_by,
             is_ai_generated=is_ai_generated,
+            is_pornographic=is_pornographic,
             generation_run_id=generation_run_id,
             caption=caption,
         )

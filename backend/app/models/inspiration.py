@@ -144,6 +144,11 @@ class Inspiration(Base):
     is_ai_generated: Mapped[bool] = mapped_column(
         Boolean, default=False, index=True
     )  # 疑似 AI 生成标记（只标记不拒绝，与 quality_status 正交）
+    # 色情图片标记：与质量/AI 状态正交，仅用于素材库「模糊显示 + 明确提示」，
+    # 不删除、不进垃圾桶，避免误删或污染负样本。
+    is_pornographic: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, server_default=text("0")
+    )
 
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, index=True

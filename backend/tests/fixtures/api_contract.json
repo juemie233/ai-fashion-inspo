@@ -94,6 +94,7 @@
     "id",
     "is_ai_generated",
     "is_favorite",
+    "is_pornographic",
     "media_type",
     "models",
     "quality_reason",

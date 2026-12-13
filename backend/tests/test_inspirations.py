@@ -29,6 +29,21 @@ def test_upload_and_list(client, upload, monkeypatch):
     assert detail.json()["file_path"]
 
 
+def test_patch_pornographic_flag(client, upload):
+    """色情标记可单条标记/取消，列表响应同步返回，供前端模糊展示。"""
+    insp = upload().json()
+    r = client.patch(f"/api/inspirations/{insp['id']}", json={"is_pornographic": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["is_pornographic"] is True
+
+    listed = client.get("/api/inspirations").json()["items"]
+    row = next(item for item in listed if item["id"] == insp["id"])
+    assert row["is_pornographic"] is True
+
+    r = client.patch(f"/api/inspirations/{insp['id']}", json={"is_pornographic": False})
+    assert r.json()["is_pornographic"] is False
+
+
 def test_upload_rejects_unsupported_type(client):
     """不支持的文件类型应 400。"""
     files = {"file": ("a.txt", b"hello", "text/plain")}

@@ -244,10 +244,10 @@ function openDetail() {
     />
 
     <!-- 缩略图 / 视频首帧 -->
-    <div class="card-image">
+    <div class="card-image" :class="{ 'is-pornographic': item.is_pornographic }">
       <!-- 悬停放大预览：复用通用 HoverImagePreview（仅图片素材，停留 2s 弹出原图大图） -->
       <HoverImagePreview
-        v-if="hoverZoom && item.media_type !== 'video'"
+        v-if="hoverZoom && item.media_type !== 'video' && !item.is_pornographic"
         :large-src="getFileUrl(item.file_path)"
         :delay="HOVER_ZOOM_DELAY"
       >
@@ -271,6 +271,12 @@ function openDetail() {
           decoding="async"
         />
       </template>
+
+      <!-- 色情图片：只模糊缩略图并给出明确文字提示；详情页按要求展示原图。 -->
+      <div v-if="item.is_pornographic" class="porn-overlay">
+        <span class="porn-label">色情图片</span>
+        <span class="porn-hint">内容已模糊处理</span>
+      </div>
 
       <!-- 留版标记：收藏 / 批量选中的样张四角出现朱砂裁切标记（状态即标记，不做装饰） -->
       <div
@@ -481,6 +487,40 @@ function openDetail() {
   display: block;
   object-fit: cover;
 }
+
+.card-image.is-pornographic img,
+.card-image.is-pornographic video {
+  filter: blur(22px);
+  transform: scale(1.08);
+}
+
+.porn-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: rgb(0 0 0 / 28%);
+  color: #fff;
+  pointer-events: none;
+  text-align: center;
+}
+.porn-label {
+  padding: 2px 8px;
+  border: 1px solid rgb(255 255 255 / 75%);
+  border-radius: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.porn-hint {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
 .card-image video {
   aspect-ratio: 3 / 4;
   background: #000;
