@@ -77,6 +77,7 @@ export function usePersonDetail() {
       thumbnail_path: item.thumbnail_path,
       media_type: item.media_type,
       is_favorite: false,
+      is_pornographic: Boolean(item.is_pornographic),
       created_at: item.created_at || '',
       tags: [],
       analysis_status: 'none',
@@ -85,7 +86,9 @@ export function usePersonDetail() {
 
   /** 灯箱图片列表：该人物当前分页内的图片素材 */
   const lightboxPaths = computed<string[]>(() =>
-    items.value.filter((i) => i.media_type !== 'video' && i.file_path).map((i) => i.file_path),
+    items.value
+      .filter((i) => i.media_type !== 'video' && i.file_path && !i.is_pornographic)
+      .map((i) => i.file_path),
   )
 
   async function loadInspirations() {

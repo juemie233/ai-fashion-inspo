@@ -125,6 +125,21 @@ def test_blogger_inspirations(client, create_blogger, upload):
     assert r["items"][0]["inspiration_id"] == insp_id
 
 
+def test_blogger_inspirations_exposes_pornographic_flag(client, create_blogger, upload):
+    """人物素材列表要带 is_pornographic，前端人物详情才能模糊展示。"""
+    blogger = create_blogger(name="素材标记博主")
+    insp_id = upload().json()["id"]
+    client.post(
+        f"/api/inspirations/{insp_id}/bloggers", json={"person_ids": [blogger["id"]]}
+    ).raise_for_status()
+    client.patch(
+        f"/api/inspirations/{insp_id}", json={"is_pornographic": True}
+    ).raise_for_status()
+
+    r = client.get(f"/api/bloggers/{blogger['id']}/inspirations").json()
+    assert r["items"][0]["is_pornographic"] is True
+
+
 def test_link_blogger_missing_inspiration_404(client, create_blogger):
     blogger = create_blogger(name="孤儿博主")
     r = client.post(

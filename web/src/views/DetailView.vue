@@ -72,6 +72,7 @@ async function togglePornographic() {
   try {
     const updated = await updatePornographic(detail.value.id, !detail.value.is_pornographic)
     detail.value.is_pornographic = updated.is_pornographic
+    inspirationsStore.setPornographic(detail.value.id, Boolean(updated.is_pornographic))
     Message.success(
       updated.is_pornographic ? '已标记为色情图片，素材库将模糊显示' : '已取消色情图片标记',
     )
@@ -498,7 +499,7 @@ async function onCorrectionRecorded(result: { applied: boolean }) {
             :title="
               detail.is_pornographic
                 ? '取消色情图片标记，恢复素材库正常显示'
-                : '标记为色情图片：素材库缩略图/详情会模糊显示'
+                : '标记为色情图片：素材库缩略图会模糊显示，详情页展示原图'
             "
             @click="togglePornographic"
           >
@@ -561,7 +562,7 @@ async function onCorrectionRecorded(result: { applied: boolean }) {
           title="此素材已标记为色情图片"
           style="margin-bottom: 16px"
         >
-          素材库缩略图已模糊处理；本详情页按你的要求展示原图，并保留此明确提示。文件本身未删除，
+          素材库缩略图已模糊处理；本详情页展示原图并保留此明确提示。文件本身未删除，
           确认内容不适当时可在工具栏取消标记或移入垃圾桶。
         </a-alert>
 

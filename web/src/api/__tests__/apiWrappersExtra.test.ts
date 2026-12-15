@@ -542,6 +542,13 @@ describe('generate API', () => {
       filenames: ['a.jpg', 'b.jpg'],
     })
 
+    mocks.post.mockResolvedValueOnce({ data: { imported: 1, skipped: 0, ids: ['a'] } })
+    await generateApi.confirmImport(9, ['a.jpg'], ['a.jpg'])
+    expect(mocks.post).toHaveBeenLastCalledWith('/generate/runs/9/confirm', {
+      filenames: ['a.jpg'],
+      pornographic_filenames: ['a.jpg'],
+    })
+
     await generateApi.previewPrompt(['ins-1', 'ins-2'])
     expect(mocks.post).toHaveBeenLastCalledWith('/generate/prompt/preview', {
       inspiration_ids: ['ins-1', 'ins-2'],

@@ -488,6 +488,7 @@ describe('usePersonDetail（核心）', () => {
         thumbnail_path: 'thumbs/a.jpg',
         media_type: 'image',
         is_favorite: false,
+        is_pornographic: false,
         created_at: '2026-01-01T00:00:00Z',
         tags: [],
         analysis_status: 'none',
@@ -498,8 +499,9 @@ describe('usePersonDetail（核心）', () => {
           inspiration('i'),
           inspiration('v', { media_type: 'video' }),
           inspiration('n', { file_path: '' }),
+          inspiration('p', { is_pornographic: true }),
         ],
-        total: 3,
+        total: 4,
       })
       await api.loadInspirations()
       expect(api.lightboxPaths.value).toEqual(['images/i.jpg'])

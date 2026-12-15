@@ -142,11 +142,21 @@ async function clearAvatar() {
               v-for="item in items"
               :key="item.inspiration_id"
               class="avatar-pick-cell"
-              :class="{ checked: selectedInspId === item.inspiration_id }"
-              :title="item.media_type === 'video' ? '视频素材：用首帧画面' : ''"
-              @click="selectedInspId = item.inspiration_id"
+              :class="{
+                checked: selectedInspId === item.inspiration_id,
+                'is-pornographic': item.is_pornographic,
+              }"
+              :title="
+                item.is_pornographic
+                  ? '色情图片不可设为头像'
+                  : item.media_type === 'video'
+                    ? '视频素材：用首帧画面'
+                    : ''
+              "
+              @click="!item.is_pornographic && (selectedInspId = item.inspiration_id)"
             >
               <img :src="getFileUrl(item.thumbnail_path || item.file_path)" alt="素材" />
+              <span v-if="item.is_pornographic" class="avatar-porn-flag">色情图片</span>
               <a-tag v-if="item.media_type === 'video'" class="avatar-pick-badge" size="small">
                 视频首帧
               </a-tag>
@@ -221,6 +231,26 @@ async function clearAvatar() {
   cursor: pointer;
   border: 2px solid transparent;
   background: var(--sheet-2);
+}
+.avatar-pick-cell.is-pornographic {
+  cursor: not-allowed;
+}
+.avatar-pick-cell.is-pornographic img {
+  filter: blur(14px);
+  transform: scale(1.08);
+}
+.avatar-porn-flag {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  background: rgb(0 0 0 / 30%);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .avatar-pick-cell img {

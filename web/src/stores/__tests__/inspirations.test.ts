@@ -179,4 +179,13 @@ describe('inspirations store 收藏筛选与防连点（2026-11-12）', () => {
     await Promise.all([first, second])
     expect(store.items[0].is_favorite).toBe(true)
   })
+
+  it('详情页标记色情后同步列表缓存', async () => {
+    mockFetch.mockResolvedValueOnce(list([makeItem('a')]))
+    const store = useInspirationsStore()
+    await store.load()
+
+    store.setPornographic('a', true)
+    expect(store.items[0].is_pornographic).toBe(true)
+  })
 })

@@ -42,6 +42,8 @@ const previewSrc = computed(() => {
 
 /** 大图地址：视频用原文件（浏览器直接播也能看），图片用原图 */
 const isVideo = computed(() => props.item?.media_type === 'video')
+/** 色情图片不在随机浏览里直接展示；到素材详情页看 */
+const isSensitive = computed(() => Boolean(props.item?.is_pornographic))
 
 const metaText = computed(() => {
   const item = props.item
@@ -101,7 +103,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
     <a-spin :loading="loading" style="display: block">
       <div class="rb-stage">
-        <img v-if="previewSrc && !isVideo" :src="previewSrc" alt="" class="rb-img" />
+        <div v-if="isSensitive" class="rb-sensitive">
+          <span class="rb-sensitive-label">色情图片</span>
+          <span class="rb-hint">请到素材详情页查看</span>
+        </div>
+        <img v-else-if="previewSrc && !isVideo" :src="previewSrc" alt="" class="rb-img" />
         <video
           v-else-if="previewSrc"
           :src="getFileUrl(item?.file_path || '')"
@@ -128,7 +134,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           换一张
         </a-button>
         <a-button
-          v-if="item && !isVideo"
+          v-if="item && !isVideo && !isSensitive"
           size="small"
           :disabled="!item"
           @click="item && emit('open-fullscreen', item)"
@@ -169,6 +175,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   max-height: 100%;
   object-fit: contain;
   display: block;
+}
+.rb-sensitive {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-3);
+}
+.rb-sensitive-label {
+  padding: 2px 10px;
+  border: 1px solid var(--seal, #c0392b);
+  border-radius: 2px;
+  color: var(--seal, #c0392b);
+  font-size: 13px;
+  font-weight: 600;
 }
 .rb-empty {
   color: var(--color-text-3);

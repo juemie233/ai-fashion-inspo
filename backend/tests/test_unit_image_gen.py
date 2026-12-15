@@ -276,6 +276,38 @@ async def test_confirm_import_can_mark_candidate_as_pornographic(client):
         assert sum(1 for row in rows if row.is_pornographic) == 1
 
 
+async def test_confirm_import_rejects_porn_flag_for_cloud_run(client):
+    """云端出图没有色情标记入口，直接调 API 也不能写。"""
+    async with async_session() as db:
+        out = await generation_service.create_run(db, {"prompt": "云端色情标记"})
+        run = await db.get(GenerationRun, out["run_id"])
+        run.workflow_hash = "ark:test-model"
+        await db.commit()
+
+        with pytest.raises(HTTPException) as exc:
+            await generation_service.confirm_import(
+                db,
+                out["run_id"],
+                ["01_seed-1.png"],
+                pornographic_filenames=["01_seed-1.png"],
+            )
+        assert "云端出图不支持" in str(exc.value.detail)
+
+
+async def test_confirm_import_rejects_unknown_pornographic_filename(client):
+    """标记文件名必须是本次入库列表的子集，避免静默忽略。"""
+    async with async_session() as db:
+        out = await generation_service.create_run(db, {"prompt": "未知色情文件"})
+        with pytest.raises(HTTPException) as exc:
+            await generation_service.confirm_import(
+                db,
+                out["run_id"],
+                ["01_seed-1.png"],
+                pornographic_filenames=["02_seed-2.png"],
+            )
+        assert "不在本次入库列表" in str(exc.value.detail)
+
+
 def test_quality_status_generated_always_approved():
     assert generation_service._generated_quality_status() == "approved"
 

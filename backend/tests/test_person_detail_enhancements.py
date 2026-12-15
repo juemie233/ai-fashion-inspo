@@ -249,6 +249,7 @@ async def test_list_works_groups_by_platform_id(client, make_image):
         for idx, iid in enumerate(ids):
             row = await db.get(Inspiration, iid)
             row.source_platform_id = f"f2:7300000000000000001#image{idx + 1}"
+        (await db.get(Inspiration, ids[0])).is_pornographic = True
         await db.commit()
 
     async with async_session() as db:
@@ -263,6 +264,10 @@ async def test_list_works_groups_by_platform_id(client, make_image):
     # 预览项带路径（前端要铺缩略图）
     assert grouped["f2:7300000000000000001"]["cover"]["file_path"]
     assert grouped["f2:7300000000000000001"]["items"][0]["media_type"] == "image"
+    assert any(
+        item["is_pornographic"]
+        for item in grouped["f2:7300000000000000001"]["items"]
+    )
 
 
 async def test_list_inspirations_filters_narrow_total(client, make_image):

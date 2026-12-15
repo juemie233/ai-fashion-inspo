@@ -107,6 +107,7 @@ function toInspirationOut(item: PersonInspiration): InspirationOut {
     media_type: item.media_type,
     is_favorite: Boolean(item.is_favorite),
     rating: item.rating ?? 0,
+    is_pornographic: Boolean(item.is_pornographic),
     created_at: item.created_at || '',
     tags: [],
     analysis_status: 'none',
@@ -132,22 +133,29 @@ function patchFilters(patch: Partial<PersonInspirationFilters>): void {
 }
 
 /** 作品卡内缩略图（最多 6 张，避免一屏塞满） */
-function workThumbs(work: PersonWorkGroup): string[] {
+function workThumbs(work: PersonWorkGroup): Array<{ src: string; sensitive: boolean }> {
   return work.items
     .slice(0, 6)
-    .map((i) => i.thumbnail_path || i.file_path)
-    .filter((p): p is string => Boolean(p))
-    .map((p) => getFileUrl(p))
+    .map((i) => ({
+      src: getFileUrl(i.thumbnail_path || i.file_path),
+      sensitive: Boolean(i.is_pornographic),
+    }))
+    .filter((i) => Boolean(i.src))
+}
+
+/** 作品组内是否含色情图片：封面或任意缩略图命中都要给出明确提示 */
+function workHasSensitive(work: PersonWorkGroup): boolean {
+  return Boolean(work.cover.is_pornographic) || work.items.some((i) => i.is_pornographic)
 }
 
 /** 打开某个作品：只把图片交给灯箱（视频不能进图片灯箱，否则第一张就是破图） */
 function openWork(work: PersonWorkGroup): void {
   const paths = work.items
-    .filter((i) => i.media_type !== 'video')
+    .filter((i) => i.media_type !== 'video' && !i.is_pornographic)
     .map((i) => i.file_path)
     .filter((p): p is string => Boolean(p))
   if (!paths.length) {
-    Message.info('该作品只有视频，暂不支持在图片灯箱中浏览')
+    Message.info('该作品只有视频或色情图片，请在素材详情页查看')
     return
   }
   emit('open-work', paths)
@@ -373,6 +381,7 @@ function openWork(work: PersonWorkGroup): void {
             v-for="work in works"
             :key="work.work_id || work.cover.inspiration_id"
             class="work-card"
+            :class="{ 'is-pornographic': workHasSensitive(work) }"
             :title="`${work.count} 张${work.work_id ? '' : '（无作品 ID，单独一组）'}`"
             @click="openWork(work)"
           >
@@ -380,15 +389,18 @@ function openWork(work: PersonWorkGroup): void {
               :src="getFileUrl(work.cover.thumbnail_path || work.cover.file_path)"
               alt=""
               loading="lazy"
+              :class="{ 'is-blurred': work.cover.is_pornographic }"
             />
+            <span v-if="workHasSensitive(work)" class="work-porn-flag">含色情图片</span>
             <span class="work-count">{{ work.count }} 张</span>
             <div v-if="workThumbs(work).length > 1" class="work-thumbs">
               <img
-                v-for="src in workThumbs(work).slice(0, 4)"
-                :key="src"
-                :src="src"
+                v-for="thumb in workThumbs(work).slice(0, 4)"
+                :key="thumb.src"
+                :src="thumb.src"
                 alt=""
                 loading="lazy"
+                :class="{ 'is-blurred': thumb.sensitive }"
               />
             </div>
           </div>
@@ -456,6 +468,23 @@ function openWork(work: PersonWorkGroup): void {
   aspect-ratio: 3 / 4;
   object-fit: cover;
   display: block;
+}
+.work-card img.is-blurred {
+  filter: blur(16px);
+  transform: scale(1.08);
+}
+.work-porn-flag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / 75%);
+  border-radius: var(--radius-sm);
+  background: rgb(0 0 0 / 58%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
 }
 .work-count {
   position: absolute;

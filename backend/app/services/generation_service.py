@@ -788,6 +788,18 @@ async def confirm_import(
     if not filenames:
         raise HTTPException(status_code=400, detail="请至少选择一张图")
     pornographic = set(pornographic_filenames or [])
+    if pornographic:
+        if str(run.workflow_hash or "").startswith("ark:"):
+            raise HTTPException(
+                status_code=400,
+                detail="云端出图不支持色情图片标记",
+            )
+        unknown = sorted(pornographic - set(filenames))
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"色情标记的文件不在本次入库列表：{', '.join(unknown)}",
+            )
     # 已丢弃的批次：候选目录已被删，逐张都会走「文件不存在」skipped 却不报错 ——
     # 用户以为入库成功。这里提前拦成 400（running/queued 的半批入库是既有用法，不在此改变）。
     if run.status == "cancelled":

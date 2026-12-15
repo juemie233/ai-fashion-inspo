@@ -204,6 +204,15 @@ export const useInspirationsStore = defineStore('inspirations', () => {
     }
   }
 
+  /** 同步色情图片标记：详情页 PATCH 后回写列表缓存，返回素材库时不显示旧状态 */
+  function setPornographic(id: string, isPornographic: boolean) {
+    const item = items.value.find((i) => i.id === id)
+    if (item) item.is_pornographic = isPornographic
+    if (currentDetail.value?.id === id) {
+      currentDetail.value.is_pornographic = isPornographic
+    }
+  }
+
   /** 移入垃圾桶（软删除，可恢复）；reason 缺省时由后端推断为「不喜欢」 */
   async function remove(id: string, reason?: TrashReason) {
     await moveToTrashApi(id, reason)
@@ -226,6 +235,7 @@ export const useInspirationsStore = defineStore('inspirations', () => {
     setFavorite,
     pendingFavoriteIds,
     setRating,
+    setPornographic,
     remove,
   }
 })

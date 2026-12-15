@@ -817,6 +817,7 @@ class PersonServiceBase:
                 Inspiration.quality_status,
                 Inspiration.rating,
                 Inspiration.is_favorite,
+                Inspiration.is_pornographic,
             )
             .join(Inspiration, link_model.inspiration_id == Inspiration.id)
             .where(*base_where)
@@ -843,6 +844,7 @@ class PersonServiceBase:
                 "quality_status": row[6],
                 "rating": row[7],
                 "is_favorite": bool(row[8]),
+                "is_pornographic": bool(row[9]),
             }
             for row in rows
         ]
@@ -930,6 +932,7 @@ class PersonServiceBase:
                     Inspiration.quality_status,
                     Inspiration.rating,
                     Inspiration.is_favorite,
+                    Inspiration.is_pornographic,
                 )
                 .join(Inspiration, Inspiration.id == link_model.inspiration_id)
                 .where(*where)
@@ -951,6 +954,7 @@ class PersonServiceBase:
                     "quality_status": row[6],
                     "rating": row[7],
                     "is_favorite": bool(row[8]),
+                    "is_pornographic": bool(row[9]),
                 }
                 for row in rows
             ],
@@ -989,6 +993,7 @@ class PersonServiceBase:
                     Inspiration.file_path,
                     Inspiration.media_type,
                     Inspiration.created_at,
+                    Inspiration.is_pornographic,
                 )
                 .join(link_model, link_model.inspiration_id == Inspiration.id)
                 .where(link_id == person_id, Inspiration.deleted_at.is_(None))
@@ -997,7 +1002,7 @@ class PersonServiceBase:
         ).all()
 
         groups: dict[str | None, dict] = {}
-        for iid, platform_id, thumb, file_path, media_type, created_at in rows:
+        for iid, platform_id, thumb, file_path, media_type, created_at, is_pornographic in rows:
             work_id = None
             if platform_id:
                 work_id = str(platform_id).split("#", 1)[0] or None
@@ -1010,6 +1015,7 @@ class PersonServiceBase:
                 # 作品组里可能混有视频（首图/第 N 张是 mp4）；前端开图片灯箱前要按类型过滤，
                 # 否则第一张视频会被当 <img> 加载，表现为「点了作品什么都不显示」。
                 "media_type": media_type or "image",
+                "is_pornographic": bool(is_pornographic),
             }
             group = groups.get(work_id)
             if group is None:

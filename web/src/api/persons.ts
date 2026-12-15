@@ -44,6 +44,8 @@ export interface PersonInspiration {
   quality_status?: 'approved' | 'pending' | 'rejected' | null
   rating?: number | null
   is_favorite?: boolean
+  /** 色情图片标记：人物素材网格与作品组缩略图需模糊展示 */
+  is_pornographic?: boolean
 }
 
 /** 素材区筛选（详情页工具条；全部走后端参数，前端不二次过滤） */
@@ -60,7 +62,12 @@ export interface PersonInspirationFilters {
 export interface PersonWorkGroup {
   work_id: string | null
   count: number
-  cover: { inspiration_id: string; thumbnail_path: string | null; file_path: string }
+  cover: {
+    inspiration_id: string
+    thumbnail_path: string | null
+    file_path: string
+    is_pornographic?: boolean
+  }
   media_type: string
   created_at: string | null
   /** 组内前 12 张素材（预览用：带缩略图/原图路径，前端可直接铺图与开灯箱） */
@@ -68,6 +75,7 @@ export interface PersonWorkGroup {
     inspiration_id: string
     thumbnail_path: string | null
     file_path: string
+    is_pornographic?: boolean
     /** 组内素材类型：作品组可能混视频，图片灯箱必须过滤掉 */
     media_type: 'image' | 'video' | string
   }>
