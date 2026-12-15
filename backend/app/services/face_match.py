@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
 import numpy as np
 from sqlalchemy import or_, select, update
@@ -25,6 +26,7 @@ from app.models.face import (
     InspirationFaceDetection,
     ModelFaceEmbedding,
 )
+from app.models.inspiration import Inspiration
 from app.models.person import Blogger, Model
 
 logger = logging.getLogger(__name__)
@@ -193,6 +195,7 @@ async def match_all_faces(
     person_ids: list[int] | None = None,
     threshold: float | None = None,
     chunk_size: int = MATCH_CHUNK_SIZE,
+    should_cancel: Callable[[], Awaitable[bool]] | None = None,
 ) -> dict:
     """全库候选匹配：所有检测人脸 × 人物特征库矩阵比对，写入 pending 候选。
 
@@ -237,10 +240,12 @@ async def match_all_faces(
             # 锁定（已确认）记录不参与全库匹配，避免覆盖人工确认结果
             # （!= 'confirmed' 对 NULL 不成立，需显式补 NULL 分支）
             or_(
-                InspirationFaceDetection.match_status != "confirmed",
                 InspirationFaceDetection.match_status.is_(None),
+                InspirationFaceDetection.match_status.notin_(("confirmed", "manual")),
             ),
         )
+        .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
+        .where(Inspiration.deleted_at.is_(None))
     )
     detections = rows.all()
 
@@ -265,8 +270,12 @@ async def match_all_faces(
     matched = 0
     unmatched = 0
     changes: list[dict] = []
+    cancelled = False
 
     for start in range(0, total, chunk_size):
+        if should_cancel is not None and await should_cancel():
+            cancelled = True
+            break
         chunk = valid[start : start + chunk_size]
         faces = np.stack([emb for _det, emb in chunk], axis=0).astype(np.float32)
         results = matrix_match_faces(faces, library, thr)
@@ -308,18 +317,40 @@ async def match_all_faces(
             else:
                 matched += 1
 
-    if changes:
-        await db.execute(
-            update(InspirationFaceDetection),
-            changes,
-        )
-        await db.commit()
+    updated = 0
+    if changes and not cancelled:
+        # 计算期间人工可能已把某行确认（confirmed）或驳回（excluded）；不能按
+        # 旧快照直接按主键覆盖。逐条带状态条件更新，只统计真正写成功的行，
+        # 避免把已确认候选静默改回 pending/NULL（锁定语义被并发任务绕过）。
+        for change in changes:
+            result = await db.execute(
+                update(InspirationFaceDetection)
+                .where(
+                    InspirationFaceDetection.id == change["id"],
+                    InspirationFaceDetection.match_excluded.is_(False),
+                    or_(
+                        InspirationFaceDetection.match_status.is_(None),
+                        InspirationFaceDetection.match_status.notin_(
+                            ("confirmed", "manual")
+                        ),
+                    ),
+                )
+                .values(
+                    matched_blogger_id=change["matched_blogger_id"],
+                    matched_model_id=change["matched_model_id"],
+                    confidence=change["confidence"],
+                    match_status=change["match_status"],
+                )
+            )
+            updated += result.rowcount or 0
+        if updated:
+            await db.commit()
 
     return {
         "total_faces": total,
         "matched": matched,
         "unmatched": unmatched,
-        "updated": len(changes),
+        "updated": updated,
         "library_size": len(library),
         "threshold": thr,
         "default_threshold": thr,
@@ -328,4 +359,5 @@ async def match_all_faces(
         "scope": scope,
         # 被跳过的异常维度嵌入数（脏数据不参与比对，也不计入 total_faces）
         "bad_embeddings": bad_embeddings,
+        "cancelled": cancelled,
     }

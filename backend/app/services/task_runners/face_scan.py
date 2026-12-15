@@ -42,9 +42,19 @@ from app.models.face import InspirationFaceDetection
 from app.models.inspiration import Inspiration, NOT_DELETED
 from app.models.task import TaskQueue
 from app.services import video_service
-from app.services.face_client import FaceServiceUnavailableError, face_client
+from app.services.face_client import (
+    FaceServiceHttpError,
+    FaceServiceUnavailableError,
+    face_client,
+)
 from app.services.face_match import match_all_faces
-from app.services.task_runners.common import is_cancelled, RecoverableTaskError, _chunked, utcnow
+from app.services.task_runners.common import (
+    is_cancelled,
+    PermanentTaskError,
+    RecoverableTaskError,
+    _chunked,
+    utcnow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -269,15 +279,24 @@ async def execute_face_scan(db: AsyncSession, task: TaskQueue) -> None:
         try:
             faces_list = await _embed_and_merge(batch_images)
             await _write_detections(db, batch_ids, faces_list)
+        except FaceServiceHttpError as e:
+            # 子服务返回非 2xx：多为配置/协议错误，重试不会好转；按永久失败终止，
+            # 避免 worker 连续重跑 3 次仍失败并浪费整库扫描时间。
+            raise PermanentTaskError(
+                f"人脸识别子服务返回错误 {e.status_code}，扫描终止: {e}"
+            ) from e
         except FaceServiceUnavailableError as e:
             consecutive_failures += 1
             if consecutive_failures >= MAX_CONSECUTIVE_FAILED_BATCHES:
                 raise RecoverableTaskError(
                     f"人脸识别子服务连续 {consecutive_failures} 批不可用，任务终止: {e}"
                 ) from e
-            raise RecoverableTaskError(
-                f"人脸识别子服务不可用，任务将重试: {e}"
-            ) from e
+            # 不推进 start：下一轮重试同一批；连续失败达到阈值后交 worker 重试。
+            task.error = f"人脸识别子服务不可用，第 {consecutive_failures} 次重试本批: {e}"
+            task.updated_at = utcnow()
+            await db.commit()
+            await asyncio.sleep(1)
+            continue
         consecutive_failures = 0
         scanned += len(batch_ids)
         faces_total += sum(len(faces) for faces in faces_list)
@@ -302,6 +321,8 @@ async def execute_face_scan(db: AsyncSession, task: TaskQueue) -> None:
         "match_task_id": match_task_id,
         "cancelled": cancelled,
     }
+    if not cancelled:
+        task.error = None
     if cancelled:
         task.status = "cancelled"  # worker 见 status != running 不会覆盖为 success
     task.updated_at = utcnow()
@@ -380,7 +401,10 @@ async def _write_detections(
     locked_rows = await db.execute(
         select(InspirationFaceDetection).where(
             InspirationFaceDetection.inspiration_id.in_(inspiration_ids),
-            InspirationFaceDetection.match_status == "confirmed",
+            or_(
+                InspirationFaceDetection.match_status == "confirmed",
+                InspirationFaceDetection.match_status == "manual",
+            ),
         )
     )
     locked_by_insp: dict[str, list[InspirationFaceDetection]] = {}
@@ -405,8 +429,8 @@ async def _write_detections(
             InspirationFaceDetection.inspiration_id.in_(inspiration_ids),
             InspirationFaceDetection.match_excluded.is_(False),
             or_(
-                InspirationFaceDetection.match_status != "confirmed",
                 InspirationFaceDetection.match_status.is_(None),
+                InspirationFaceDetection.match_status.notin_(("confirmed", "manual")),
             ),
         )
     )
@@ -469,6 +493,7 @@ async def execute_face_match(db: AsyncSession, task: TaskQueue) -> None:
         scope=payload.get("scope", "all"),
         person_ids=payload.get("person_ids"),
         threshold=payload.get("threshold"),
+        should_cancel=lambda: is_cancelled(db, task),
     )
     task.progress = 100
     task.done = stats["total_faces"]

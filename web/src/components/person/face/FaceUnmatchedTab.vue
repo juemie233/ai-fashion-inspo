@@ -82,10 +82,19 @@ const { items, loading, page, total, checked, assignOptions, assignLoading, assi
         v-for="item in items"
         :key="item.detection_id"
         class="detail-item"
+        role="button"
+        tabindex="0"
         @click="emit('openInspiration', item.inspiration_id)"
+        @keydown.enter.self="emit('openInspiration', item.inspiration_id)"
+        @keydown.space.prevent="emit('openInspiration', item.inspiration_id)"
       >
         <HoverImagePreview class="image-wrap" :large-src="largePreviewUrl(item)">
-          <img :src="thumbUrl(item)" loading="lazy" />
+          <img
+            v-if="thumbUrl(item)"
+            :src="thumbUrl(item)"
+            :alt="`素材 ${item.inspiration_id}`"
+            loading="lazy"
+          />
           <!-- 视频素材角标：缩略图可能无动态大图，提示可跳详情页播放 -->
           <span
             v-if="isVideoItem(item)"

@@ -15,7 +15,7 @@ import asyncio
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -117,6 +117,15 @@ async def face_service_status() -> dict:
             "reachable": False,
             "url": url,
             "message": f"人脸识别子服务未启动或不可达：{e}",
+        }
+    if detail.get("model_loaded") is False:
+        # 子服务进程活着但模型没加载成功：后续 embed 会 503，事前按不可用提示
+        return {
+            "enabled": True,
+            "reachable": False,
+            "url": url,
+            "message": "人脸识别子服务已启动，但人脸模型未加载（请检查 buffalo_l 模型文件）",
+            "detail": detail,
         }
     return {
         "enabled": True,
@@ -229,7 +238,8 @@ async def _person_aggregate_page(
             func.max(InspirationFaceDetection.confidence).label("best_conf"),
             func.avg(InspirationFaceDetection.confidence).label("avg_conf"),
         )
-        .where(*filters)
+        .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
+        .where(*filters, Inspiration.deleted_at.is_(None))
         .group_by("person_type", "person_id")
         .subquery()
     )
@@ -248,10 +258,35 @@ async def _person_aggregate_page(
             .limit(size)
         )
     ).all()
+    blogger_ids = {pid for p_type, pid, *_ in rows if p_type == "blogger"}
+    model_ids = {pid for p_type, pid, *_ in rows if p_type == "model"}
+    bloggers = (
+        {
+            b.id: b
+            for b in (
+                await db.execute(select(Blogger).where(Blogger.id.in_(blogger_ids)))
+            )
+            .scalars()
+            .all()
+        }
+        if blogger_ids
+        else {}
+    )
+    models = (
+        {
+            m.id: m
+            for m in (
+                await db.execute(select(Model).where(Model.id.in_(model_ids)))
+            )
+            .scalars()
+            .all()
+        }
+        if model_ids
+        else {}
+    )
     items = []
     for p_type, person_id, cnt, best_conf, avg_conf in rows:
-        name_model = Blogger if p_type == "blogger" else Model
-        person = await db.get(name_model, person_id)
+        person = bloggers.get(person_id) if p_type == "blogger" else models.get(person_id)
         items.append(
             {
                 "person_type": p_type,
@@ -292,6 +327,7 @@ async def _person_detail_page(
             # 人工「不匹配」的人脸不再显示在候选区
             InspirationFaceDetection.match_excluded.is_(False),
             col == person_id,
+            Inspiration.deleted_at.is_(None),
         )
         .subquery()
     )
@@ -320,21 +356,32 @@ async def _unmatched_page(
 ) -> tuple[list[dict], int]:
     """未匹配人脸明细分页（按素材去重：同一素材多张人脸仅显示一条）。
 
-    子查询按 inspiration_id 分组取最小 detection_id，外层关联素材路径。
+    未匹配人脸的新写入状态是 ``match_status=NULL``（NULL 也代表历史/手动结果），
+    不能只按 ``status='pending'`` 查；``pending`` 页面应包含 NULL 与 pending，
+    仅排除已确认（confirmed）。同时排除垃圾桶素材，total 与「按素材去重」同口径。
     """
+    if status == "confirmed":
+        status_filter = InspirationFaceDetection.match_status == "confirmed"
+    else:
+        status_filter = or_(
+            InspirationFaceDetection.match_status.is_(None),
+            InspirationFaceDetection.match_status == "pending",
+        )
+    filters = [
+        status_filter,
+        InspirationFaceDetection.embedding != b"",
+        InspirationFaceDetection.match_excluded.is_(False),
+        InspirationFaceDetection.matched_blogger_id.is_(None),
+        InspirationFaceDetection.matched_model_id.is_(None),
+        Inspiration.deleted_at.is_(None),
+    ]
     subq = (
         select(
             InspirationFaceDetection.inspiration_id,
             func.min(InspirationFaceDetection.id).label("detection_id"),
         )
-        .where(
-            InspirationFaceDetection.match_status == status,
-            InspirationFaceDetection.embedding != b"",
-            # 人工「不匹配」的人脸不再显示在未匹配区域
-            InspirationFaceDetection.match_excluded.is_(False),
-            InspirationFaceDetection.matched_blogger_id.is_(None),
-            InspirationFaceDetection.matched_model_id.is_(None),
-        )
+        .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
+        .where(*filters)
         .group_by(InspirationFaceDetection.inspiration_id)
         .subquery()
     )
@@ -347,6 +394,7 @@ async def _unmatched_page(
             Inspiration.media_type,
         )
         .join(Inspiration, Inspiration.id == subq.c.inspiration_id)
+        .where(Inspiration.deleted_at.is_(None))
         .order_by(subq.c.inspiration_id)
         .offset((page - 1) * size)
         .limit(size)
@@ -354,14 +402,10 @@ async def _unmatched_page(
     )
     total = (
         await db.execute(
-            select(func.count()).where(
-                InspirationFaceDetection.match_status == status,
-                InspirationFaceDetection.embedding != b"",
-                # 人工「不匹配」的人脸不再显示在未匹配区域
-                InspirationFaceDetection.match_excluded.is_(False),
-                InspirationFaceDetection.matched_blogger_id.is_(None),
-                InspirationFaceDetection.matched_model_id.is_(None),
-            )
+            select(func.count())
+            .select_from(subq)
+            .join(Inspiration, Inspiration.id == subq.c.inspiration_id)
+            .where(Inspiration.deleted_at.is_(None))
         )
     ).scalar() or 0
     rows = (
@@ -425,7 +469,7 @@ async def detection_face_crop(
                             min(width, x2 + pad_x),
                             min(height, y2 + pad_y),
                         )
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     box = None
             if box is None:
                 # 老数据没有 bbox：取中心 60% 区域，至少给出「疑似人脸位置」
@@ -499,17 +543,61 @@ async def confirm(
     """
     ids = list(dict.fromkeys(item.detection_id for item in data.items))
     rows = await db.execute(
-        select(InspirationFaceDetection).where(InspirationFaceDetection.id.in_(ids))
+        select(InspirationFaceDetection)
+        .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
+        .where(
+            InspirationFaceDetection.id.in_(ids),
+            Inspiration.deleted_at.is_(None),
+        )
     )
     detections = {d.id: d for d in rows.scalars().all()}
     stats = {"confirmed": 0, "rejected": 0, "undone": 0, "skipped": 0}
 
     if data.action == "confirm":
         # 按 (素材, 人物) 分组，复用 link_batch 幂等写关联表
+        blogger_ids = {
+            item.person_id
+            for item in data.items
+            if item.person_type == "blogger" and item.person_id is not None
+        }
+        model_ids = {
+            item.person_id
+            for item in data.items
+            if item.person_type == "model" and item.person_id is not None
+        }
+        existing_bloggers = (
+            set(
+                (
+                    await db.execute(
+                        select(Blogger.id).where(Blogger.id.in_(blogger_ids))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if blogger_ids
+            else set()
+        )
+        existing_models = (
+            set(
+                (
+                    await db.execute(select(Model.id).where(Model.id.in_(model_ids)))
+                )
+                .scalars()
+                .all()
+            )
+            if model_ids
+            else set()
+        )
         blogger_groups: dict[str, list[int]] = {}
         model_groups: dict[str, list[int]] = {}
         valid: list[tuple[InspirationFaceDetection, str, int]] = []
+        seen: set[int] = set()
         for item in data.items:
+            if item.detection_id in seen:
+                stats["skipped"] += 1
+                continue
+            seen.add(item.detection_id)
             det = detections.get(item.detection_id)
             # 可确认条件：待审核候选（pending），或聚合分组内的未匹配人脸
             # （matched_* 为空且非人工「不匹配」——整组指派复用本接口）。
@@ -528,7 +616,13 @@ async def confirm(
             if not confirmable:
                 stats["skipped"] += 1
                 continue
-            if item.person_type not in ("blogger", "model") or not item.person_id:
+            if item.person_type == "blogger":
+                exists = item.person_id in existing_bloggers
+            elif item.person_type == "model":
+                exists = item.person_id in existing_models
+            else:
+                exists = False
+            if not exists or item.person_id is None:
                 stats["skipped"] += 1
                 continue
             target = blogger_groups if item.person_type == "blogger" else model_groups
@@ -651,22 +745,23 @@ async def cluster_groups(
         detection_ids = g.get("detection_ids") or []
         if not detection_ids:
             continue
-        # 剩余未确认人脸数：matched_* 为空且非人工「不匹配」（整组指派后
-        # 组会变小，全确认后消失；被驳回的脸不占位，避免幽灵组）
-        unmatched_count = (
+        # 只保留仍可审核的未匹配人脸（排除已确认/已驳回/垃圾桶素材），
+        # 并直接返回这批剩余 ID：前端「全选/整组」不再把已确认记录重复提交。
+        remaining = (
             await db.execute(
-                select(func.count())
-                .select_from(InspirationFaceDetection)
+                select(InspirationFaceDetection.id)
+                .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
                 .where(
                     InspirationFaceDetection.id.in_(detection_ids),
                     InspirationFaceDetection.matched_blogger_id.is_(None),
                     InspirationFaceDetection.matched_model_id.is_(None),
                     InspirationFaceDetection.match_excluded.is_(False),
+                    Inspiration.deleted_at.is_(None),
                 )
             )
-        ).scalar() or 0
-        if unmatched_count > 0:
-            filtered_groups.append((orig_idx, g, unmatched_count))
+        ).scalars().all()
+        if remaining:
+            filtered_groups.append((orig_idx, g, len(remaining)))
 
     total = len(filtered_groups)
     start = (page - 1) * size
@@ -675,11 +770,10 @@ async def cluster_groups(
     # 每组取「最高置信度人脸」作为代表：批量拉取 det_score / 素材路径
     # 只查询未确认的人脸作为代表
     items: list[dict] = []
-    for orig_idx, g, unmatched_count in page_groups:
-        detection_ids = g.get("detection_ids") or []
-        if not detection_ids:
-            continue
-        rep_row = (
+    for orig_idx, g, _unmatched_count in page_groups:
+        original_ids = g.get("detection_ids") or []
+        # 与上面同口径：只取当前仍可审核的 ID（按 det_score 取代表脸）
+        remaining_rows = (
             await db.execute(
                 select(
                     InspirationFaceDetection.id,
@@ -691,25 +785,29 @@ async def cluster_groups(
                 )
                 .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
                 .where(
-                    InspirationFaceDetection.id.in_(detection_ids),
+                    InspirationFaceDetection.id.in_(original_ids),
                     InspirationFaceDetection.matched_blogger_id.is_(None),
                     InspirationFaceDetection.matched_model_id.is_(None),
                     InspirationFaceDetection.match_excluded.is_(False),
+                    Inspiration.deleted_at.is_(None),
                 )
                 .order_by(InspirationFaceDetection.det_score.desc())
-                .limit(1)
             )
-        ).first()
+        ).all()
+        if not remaining_rows:
+            continue
+        remaining_ids = [r[0] for r in remaining_rows]
+        rep_row = remaining_rows[0]
         items.append(
             {
                 "group_id": orig_idx,
-                "size": unmatched_count,
-                "detection_ids": detection_ids,
-                "rep_detection_id": rep_row.id if rep_row else None,
-                "rep_inspiration_id": rep_row.inspiration_id if rep_row else None,
-                "rep_file_path": rep_row.file_path if rep_row else None,
-                "rep_thumbnail_path": rep_row.thumbnail_path if rep_row else None,
-                "rep_media_type": rep_row.media_type if rep_row else None,
+                "size": len(remaining_rows),
+                "detection_ids": remaining_ids,
+                "rep_detection_id": rep_row[0],
+                "rep_inspiration_id": rep_row[2],
+                "rep_file_path": rep_row[3],
+                "rep_thumbnail_path": rep_row[4],
+                "rep_media_type": rep_row[5],
             }
         )
 
@@ -766,6 +864,9 @@ async def cluster_group_ignore(
             InspirationFaceDetection.matched_blogger_id.is_(None),
             InspirationFaceDetection.matched_model_id.is_(None),
             InspirationFaceDetection.match_excluded.is_(False),
+            InspirationFaceDetection.inspiration_id.in_(
+                select(Inspiration.id).where(Inspiration.deleted_at.is_(None))
+            ),
         )
         .values(match_excluded=True, match_status=None)
     )
@@ -786,6 +887,9 @@ async def cluster_group_create_person(
     from app.services.blogger_face import register_blogger_face
 
     detection_ids = await _cluster_group_detection_ids(db, group_id)
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="人物名称不能为空")
     rows = (
         await db.execute(
             select(
@@ -807,7 +911,7 @@ async def cluster_group_create_person(
     if not rows:
         raise HTTPException(status_code=404, detail="该分组没有可关联的未匹配人脸")
 
-    blogger = Blogger(name=data.name.strip(), platform=data.platform, source="manual")
+    blogger = Blogger(name=name, platform=data.platform, source="manual")
     db.add(blogger)
     await db.flush()
 
@@ -819,7 +923,9 @@ async def cluster_group_create_person(
 
     top_ids = list(dict.fromkeys(r[1] for r in rows if r[2] is not None))[:3] or inspiration_ids[:3]
     try:
-        reg = await register_blogger_face(db, blogger.id, [], top_ids)
+        # commit=False：把建人、素材关联、注册特征与检测确认收在同一个事务，
+        # 避免注册函数内部提前 commit 后，后续确认失败留下半成品人物。
+        reg = await register_blogger_face(db, blogger.id, [], top_ids, commit=False)
     except HTTPException:
         await db.rollback()
         raise
@@ -841,6 +947,10 @@ async def cluster_group_create_person(
             match_status="confirmed",
         )
     )
+    if result.rowcount == 0:
+        # 并发/重复请求：另一请求已把这组人脸确认走；回滚本次新建的人物与关联。
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="该分组已被处理，请刷新后重试")
     await db.commit()
 
     # 注册成功后再确认一次特征确实落库（避免子服务返回但写库失败）

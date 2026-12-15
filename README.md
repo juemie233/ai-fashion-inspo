@@ -382,7 +382,7 @@ python -m app.worker
 # 人脸识别子服务 face-service（独立 Python 3.10 环境跑 InsightFace，端口 18889；
 # 提供博主 人脸注册 / 素材人脸匹配，未启动时人脸相关功能降级不可用）
 cd ../face-service
-.venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 18889
+.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 18889
 ```
 
 浏览器打开 `http://localhost:17777`

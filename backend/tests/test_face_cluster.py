@@ -152,6 +152,23 @@ def test_cluster_split_oversized_group():
         assert len(axes) <= 1
 
 
+def test_cluster_split_maps_non_contiguous_ids_back_to_global():
+    """拆分组必须把局部下标映射回原组成员，非连续检测 ID 不得错位/重复。"""
+    u, v, w, _face = _bridge_fixture()
+    ids = [101, 102, 103, 104, 201, 202, 203, 204, 999]
+    embs = np.stack([_face(u) for _ in range(4)] + [_face(v) for _ in range(4)] + [w])
+
+    result = cluster_faces_from_embeddings(ids, embs, max_group_size=4)
+
+    groups = {tuple(sorted(g["detection_ids"])) for g in result["groups"]}
+    assert groups == {
+        (101, 102, 103, 104),
+        (201, 202, 203, 204),
+    }
+    flat = [i for g in result["groups"] for i in g["detection_ids"]]
+    assert len(flat) == len(set(flat))  # 无重复成员
+
+
 def test_cluster_o2_fallback_path(monkeypatch):
     """强制 o2 降级路径（CI 无 hnswlib）：分组结果与主路径一致。
 

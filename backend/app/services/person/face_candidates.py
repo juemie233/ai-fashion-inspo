@@ -112,6 +112,7 @@ async def list_face_candidates(
                 or_(
                     InspirationFaceDetection.match_status.is_(None),
                     InspirationFaceDetection.match_status == "confirmed",
+                    InspirationFaceDetection.match_status == "manual",
                 ),
                 # 人工标过「不匹配」的检测不能当注册素材（复核时被否掉的脸）
                 InspirationFaceDetection.match_excluded.is_not(True),
@@ -155,8 +156,14 @@ async def list_face_candidates(
             .where(
                 InspirationBlogger.blogger_id == blogger_id,
                 InspirationFaceDetection.matched_blogger_id.is_(None),
+                # 模特匹配结果同样不是「未匹配」；否则模特候选会混进博主候选簇
+                InspirationFaceDetection.matched_model_id.is_(None),
                 # IS NOT TRUE：历史行该列可能为 NULL，用 IS FALSE 会把它们全排掉
                 InspirationFaceDetection.match_excluded.is_not(True),
+                or_(
+                    InspirationFaceDetection.match_status.is_(None),
+                    InspirationFaceDetection.match_status != "confirmed",
+                ),
                 Inspiration.deleted_at.is_(None),
                 InspirationFaceDetection.det_score >= min_det_score,
                 InspirationFaceDetection.inspiration_id.in_(single_face_subq),
@@ -167,15 +174,34 @@ async def list_face_candidates(
     ).all()
 
     clusters: list[dict] = []
+    valid_rows: list = []
     if candidate_rows:
-        meta = {row[0]: row for row in candidate_rows}
-        embs = np.stack(
-            [np.frombuffer(row[3], dtype=np.float32) for row in candidate_rows]
-        ).astype(np.float32)
+        # 过滤脏维度 embedding：单条非 512 维脏数据不能让整个候选面板/批量计划 500
+        emb_list: list[np.ndarray] = []
+        for row in candidate_rows:
+            emb = np.frombuffer(row[3], dtype=np.float32)
+            if emb.shape[0] != FACE_DIM:
+                logger.warning(
+                    "人脸注册候选跳过异常维度嵌入（detection_id=%s, dim=%d）",
+                    row[0],
+                    emb.shape[0],
+                )
+                continue
+            valid_rows.append(row)
+            emb_list.append(emb)
+        if not valid_rows:
+            return {
+                "matched": matched,
+                "clusters": [],
+                "candidate_faces": 0,
+                "face_dim": FACE_DIM,
+            }
+        meta = {row[0]: row for row in valid_rows}
+        embs = np.stack(emb_list).astype(np.float32)
         norms = np.linalg.norm(embs, axis=1, keepdims=True)
         embs = embs / np.clip(norms, 1e-8, None)
         result = _run_clustering(
-            [row[0] for row in candidate_rows],
+            [row[0] for row in valid_rows],
             embs,
             EDGE_THRESHOLD,
             min_cluster_size,
@@ -215,6 +241,6 @@ async def list_face_candidates(
     return {
         "matched": matched,
         "clusters": clusters,
-        "candidate_faces": len(candidate_rows),
+        "candidate_faces": len(valid_rows),
         "face_dim": FACE_DIM,
     }

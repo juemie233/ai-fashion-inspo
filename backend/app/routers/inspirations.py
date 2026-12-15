@@ -131,12 +131,15 @@ async def face_detection_update_api(
             detection_id,
             "blogger" if blogger_id is not None else None,
             blogger_id,
+            inspiration_id=inspiration_id,
         )
     person_type = body.get("person_type")
     person_id = body.get("person_id")
     if person_id is not None and not isinstance(person_id, int):
         raise HTTPException(status_code=422, detail="person_id 必须为整数或 null")
-    return await set_detection_person(db, detection_id, person_type, person_id)
+    return await set_detection_person(
+        db, detection_id, person_type, person_id, inspiration_id=inspiration_id
+    )
 
 
 @router.delete("/{inspiration_id}/face-detections/{detection_id}")
@@ -146,7 +149,7 @@ async def face_detection_delete_api(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """删除单条人脸检测记录。"""
-    await delete_detection(db, detection_id)
+    await delete_detection(db, detection_id, inspiration_id=inspiration_id)
     return {"deleted": True, "detection_id": detection_id}
 
 
@@ -727,5 +730,4 @@ async def delete_inspiration(inspiration_id: str, db: AsyncSession = Depends(get
     本端点用于垃圾桶中的「彻底删除」或内部物理清理场景。
     """
     await inspiration_service.delete_inspiration(db, inspiration_id)
-
 

@@ -33,19 +33,27 @@ export function useBloggerFaceRegister({ personId, api, onChanged }: Options) {
   const faceInspLoading = ref(false)
   /** 已勾选的素材 ID（限制最多 5 张，与上传照片合计不超过 5） */
   const selectedFaceInspIds = ref<Set<string>>(new Set())
+  let statusSeq = 0
+  let inspSeq = 0
 
   /** 加载该博主已关联素材（分页，供人脸注册选择） */
   async function loadFaceInspirations(page: number = 1) {
+    const seq = ++inspSeq
+    const requestPersonId = personId.value
     faceInspLoading.value = true
     try {
-      const data = await api.value.fetchInspirations(personId.value, page, faceInspPageSize)
+      const data = await api.value.fetchInspirations(requestPersonId, page, faceInspPageSize)
+      if (seq !== inspSeq || personId.value !== requestPersonId) return
       faceInspItems.value = data.items ?? []
       faceInspTotal.value = data.total ?? 0
       faceInspPage.value = page
     } catch {
+      if (seq !== inspSeq) return
+      faceInspItems.value = []
+      faceInspTotal.value = 0
       Message.error('加载素材失败')
     } finally {
-      faceInspLoading.value = false
+      if (seq === inspSeq) faceInspLoading.value = false
     }
   }
 
@@ -66,9 +74,15 @@ export function useBloggerFaceRegister({ personId, api, onChanged }: Options) {
   }
 
   async function loadFaceStatus() {
+    const seq = ++statusSeq
+    const requestPersonId = personId.value
     try {
-      faceStatus.value = await api.value.fetchFaceStatus(personId.value)
+      const status = await api.value.fetchFaceStatus(requestPersonId)
+      if (seq !== statusSeq || personId.value !== requestPersonId) return
+      faceStatus.value = status
     } catch {
+      if (seq !== statusSeq || personId.value !== requestPersonId) return
+      faceStatus.value = null
       // 人脸状态加载失败不阻塞详情页
     }
   }
@@ -146,6 +160,9 @@ export function useBloggerFaceRegister({ personId, api, onChanged }: Options) {
   function reset() {
     faceTab.value = 'upload'
     faceFileList.value = []
+    faceStatus.value = null
+    inspSeq += 1
+    faceInspLoading.value = false
     faceInspItems.value = []
     faceInspPage.value = 1
     selectedFaceInspIds.value = new Set()

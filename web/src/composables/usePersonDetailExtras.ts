@@ -39,6 +39,7 @@ export function usePersonDetailExtras(
   const faceCandidatesLoading = ref(false)
   const faceCandidatesVisible = ref(false)
   const faceRegistering = ref(false)
+  const faceCandidatesError = ref('')
 
   /** 洞察与相似度是「锦上添花」：失败静默降级，不打断详情页 */
   async function loadInsightsAndSimilar(): Promise<void> {
@@ -90,10 +91,12 @@ export function usePersonDetailExtras(
     faceCandidatesVisible.value = true
     if (faceCandidates.value) return
     faceCandidatesLoading.value = true
+    faceCandidatesError.value = ''
     try {
       faceCandidates.value = await bloggersApi.fetchFaceCandidates(personId())
     } catch (e) {
-      Message.error(getApiErrorMessage(e, '加载人脸候选失败'))
+      faceCandidatesError.value = getApiErrorMessage(e, '加载人脸候选失败')
+      Message.error(faceCandidatesError.value)
       faceCandidates.value = null
     } finally {
       faceCandidatesLoading.value = false
@@ -145,6 +148,7 @@ export function usePersonDetailExtras(
     enriching,
     faceCandidates,
     faceCandidatesLoading,
+    faceCandidatesError,
     faceCandidatesVisible,
     faceRegistering,
     hasFaceCandidates,

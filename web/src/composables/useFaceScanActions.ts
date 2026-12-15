@@ -5,7 +5,7 @@
  */
 
 import { Message } from '@arco-design/web-vue'
-import type { Ref } from 'vue'
+import { getCurrentScope, onScopeDispose, type Ref } from 'vue'
 import type { FaceScanTaskOut } from '@/api/faceScan'
 import { fetchFaceScanTask, runFaceMatch, startFaceScan } from '@/api/faceScan'
 import { getApiErrorMessage } from '@/utils/apiError'
@@ -14,6 +14,7 @@ import { pollTaskUntilIdle } from '@/utils/taskPollUntilIdle'
 interface FaceScanActionDeps {
   scanTask: Ref<FaceScanTaskOut | null>
   matchTask: Ref<FaceScanTaskOut | null>
+  clusterTask?: Ref<FaceScanTaskOut | null>
   scope: Ref<'incremental' | 'semi' | 'all'>
   autoMatch: Ref<boolean>
   starting: Ref<boolean>
@@ -28,6 +29,7 @@ export function useFaceScanActions(opts: FaceScanActionDeps) {
   const {
     scanTask,
     matchTask,
+    clusterTask,
     scope,
     autoMatch,
     starting,
@@ -37,6 +39,12 @@ export function useFaceScanActions(opts: FaceScanActionDeps) {
     refreshTasks,
     refreshAll,
   } = opts
+  let disposed = false
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true
+    })
+  }
 
   async function startScan() {
     starting.value = true
@@ -45,7 +53,7 @@ export function useFaceScanActions(opts: FaceScanActionDeps) {
       Message.success(`扫描任务已创建（待扫 ${total} 个素材）`)
       detailChecked.value.clear()
       await refreshTasks()
-      void pollUntilIdle(task_id)
+      void pollUntilIdle(task_id, { followAutoMatch: true })
     } catch (e) {
       Message.error(getApiErrorMessage(e, '创建扫描任务失败'))
     } finally {
@@ -55,12 +63,19 @@ export function useFaceScanActions(opts: FaceScanActionDeps) {
 
   /** 取消任务（运行中的人脸任务也可取消，增量续跑） */
   async function cancelTask() {
-    const task = scanTask.value ?? matchTask.value
-    if (!task) return
+    const active = [scanTask.value, matchTask.value].find(
+      (task) => task && ['running', 'pending'].includes(task.status),
+    )
+    if (!active) {
+      if (clusterTask?.value && ['running', 'pending'].includes(clusterTask.value.status)) {
+        Message.info('聚合聚类任务通常很快完成，暂不支持取消')
+      }
+      return
+    }
     cancelling.value = true
     try {
       const { data } = await import('@/api/client').then((m) =>
-        m.default.post(`/tasks/${task.id}/cancel`),
+        m.default.post(`/tasks/${active.id}/cancel`),
       )
       Message.success((data as { message?: string }).message || '任务已取消')
       await refreshTasks()
@@ -87,7 +102,7 @@ export function useFaceScanActions(opts: FaceScanActionDeps) {
   }
 
   /** 轮询扫描/匹配任务直到终态（3s 间隔；任务完成后刷新结果区） */
-  async function pollUntilIdle(taskId: number) {
+  async function pollUntilIdle(taskId: number, options: { followAutoMatch?: boolean } = {}) {
     await pollTaskUntilIdle({
       taskId,
       intervalMs: 3000,
@@ -97,7 +112,25 @@ export function useFaceScanActions(opts: FaceScanActionDeps) {
         matchTask.value = status.match_task
         return [status.scan_task, status.match_task].find((t) => t?.id === taskId) ?? null
       },
-      onIdle: refreshAll,
+      shouldStop: () => disposed,
+      onError: (e) => Message.error(getApiErrorMessage(e, '轮询任务状态失败，已停止刷新')),
+      onIdle: async () => {
+        await refreshAll()
+        // 扫描勾选「自动全库匹配」时，扫描结束后会创建新的 match 任务；
+        // 只跟踪 scan 的旧逻辑会在自动匹配完成时不刷新结果区，这里接续跟踪。
+        if (options.followAutoMatch) {
+          const scan = scanTask.value
+          const matchId = Number(scan?.result?.match_task_id ?? 0)
+          const match = matchTask.value
+          if (
+            matchId > 0 &&
+            match?.id === matchId &&
+            ['running', 'pending'].includes(match.status)
+          ) {
+            void pollUntilIdle(matchId)
+          }
+        }
+      },
     })
   }
 

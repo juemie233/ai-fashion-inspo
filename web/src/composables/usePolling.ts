@@ -35,6 +35,8 @@ export function usePolling(options: UsePollingOptions) {
 
   const running = ref(false)
   let timer: ReturnType<typeof setInterval> | null = null
+  /** 组件已卸载：晚到的 start() 不得再创建无人清理的定时器 */
+  let unmounted = false
   /** 上一次 tick 还没结束时跳过本次：避免慢请求叠加成并发风暴 */
   let inFlight = false
 
@@ -69,6 +71,7 @@ export function usePolling(options: UsePollingOptions) {
   }
 
   function start() {
+    if (unmounted) return
     // 幂等：已在轮询则不重建定时器（间隔变更通过 stop()+start() 生效）
     if (timer) return
     running.value = true
@@ -82,7 +85,10 @@ export function usePolling(options: UsePollingOptions) {
   // 仅在组件 setup 内注册卸载清理；在组件外（如单元测试直接调用）无实例可挂，
   // getCurrentInstance 为 null，跳过以避免 Vue 的生命周期告警。
   if (autoCleanup && getCurrentInstance()) {
-    onBeforeUnmount(stop)
+    onBeforeUnmount(() => {
+      unmounted = true
+      stop()
+    })
   }
 
   return { start, stop, running: readonly(running) }

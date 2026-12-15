@@ -152,7 +152,7 @@ python -m app.worker
 # Face recognition sub-service face-service (standalone Python 3.10 environment running InsightFace, port 18889;
 # provides blogger face registration / material face matching; face features degrade gracefully when not running)
 cd ../face-service
-.venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 18889
+.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 18889
 ```
 
 Open `http://localhost:17777` in your browser.

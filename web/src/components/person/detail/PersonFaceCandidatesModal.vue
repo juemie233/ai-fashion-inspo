@@ -18,6 +18,8 @@ import type { PersonFaceCandidates } from '@/api/persons'
 const props = defineProps<{
   visible: boolean
   loading: boolean
+  /** 加载失败原因（与「没有候选」区分，避免把请求失败显示成空数据） */
+  error?: string
   registering: boolean
   candidates: PersonFaceCandidates | null
   personName: string
@@ -80,7 +82,9 @@ function pickMatchedTop(): void {
 
 const matched = computed(() => props.candidates?.matched ?? [])
 const clusters = computed(() => props.candidates?.clusters ?? [])
-const empty = computed(() => !props.loading && !matched.value.length && !clusters.value.length)
+const empty = computed(
+  () => !props.loading && !props.error && !matched.value.length && !clusters.value.length,
+)
 
 function clusterPicked(ids: string[]): boolean {
   return ids.every((id) => picked.value.includes(id))
@@ -117,6 +121,7 @@ function submit(): void {
     </a-alert>
 
     <a-spin :loading="loading" style="display: block">
+      <a-alert v-if="error" type="error" style="margin-bottom: 10px">{{ error }}</a-alert>
       <!-- 已匹配素材：最可靠的一路（这些脸已经被确认是她） -->
       <div v-if="matched.length" class="fc-section">
         <div class="fc-head">

@@ -45,7 +45,10 @@ function goMatchedPerson(det: FaceDetectionOut) {
 
 const detections = ref<FaceDetectionOut[]>([])
 const loading = ref(false)
+const loadError = ref('')
 const detecting = ref(false)
+/** 素材切换/重新加载的请求代际：旧响应不得覆盖新素材 */
+let loadSeq = 0
 /** 手动指定的人物类型（博主/模特切换） */
 const assignKind = ref<'blogger' | 'model'>('blogger')
 /** 博主候选（手动指定用） */
@@ -56,14 +59,20 @@ const modelOptions = ref<{ label: string; value: number }[]>([])
 const updatingId = ref<number | null>(null)
 
 async function load() {
+  const seq = ++loadSeq
+  const requestId = props.inspirationId
+  detections.value = []
+  loadError.value = ''
   loading.value = true
   try {
-    const data: FaceDetectionsOut = await fetchFaceDetections(props.inspirationId)
+    const data: FaceDetectionsOut = await fetchFaceDetections(requestId)
+    if (seq !== loadSeq || props.inspirationId !== requestId) return
     detections.value = data.detections ?? []
-  } catch {
-    // 加载失败静默（无检测记录时展示空态引导）
+  } catch (e) {
+    if (seq !== loadSeq || props.inspirationId !== requestId) return
+    loadError.value = getApiErrorMessage(e, '加载人脸检测结果失败')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -102,9 +111,11 @@ async function loadPersonOptions() {
 
 /** 触发检测并匹配（重新检测覆盖旧结果） */
 async function handleDetect() {
+  const requestId = props.inspirationId
   detecting.value = true
   try {
-    const data = await faceDetectInspiration(props.inspirationId)
+    const data = await faceDetectInspiration(requestId)
+    if (props.inspirationId !== requestId) return
     detections.value = data.detections ?? []
     if (data.face_count === 0) {
       Message.info('未检测到人脸')
@@ -193,24 +204,31 @@ watch(hasConfirmedFace, (locked) => emit('lock-change', locked), { immediate: tr
 // 路由复用场景（详情页上一张/下一张切换素材）：inspirationId 变化后重新加载
 watch(
   () => props.inspirationId,
-  () => load(),
+  () => {
+    detections.value = []
+    loadError.value = ''
+    void load()
+  },
 )
 
 /** 命中人物标签（穿搭博主/职业模特）：带人物类型前缀与高置信度标记 */
 function matchedTag(det: FaceDetectionOut): { text: string; model: boolean; high: boolean } | null {
   const confidence = det.confidence ?? 0
+  // manual = 用户在详情页亲手指定，属于已确认，不应显示「待确认」；
+  // 它仍可再次修改/解除（isLocked 只认扫描审核的 confirmed）。
+  const manual = det.match_status === 'manual'
   if (det.matched_blogger_id !== null) {
     return {
       text: `穿搭博主 ${det.matched_blogger_name ?? `#${det.matched_blogger_id}`}`,
       model: false,
-      high: confidence >= HIGH_CONFIDENCE_THRESHOLD,
+      high: manual || confidence >= HIGH_CONFIDENCE_THRESHOLD,
     }
   }
   if (det.matched_model_id !== null) {
     return {
       text: `职业模特 ${det.matched_model_name ?? `#${det.matched_model_id}`}`,
       model: true,
-      high: confidence >= HIGH_CONFIDENCE_THRESHOLD,
+      high: manual || confidence >= HIGH_CONFIDENCE_THRESHOLD,
     }
   }
   return null
@@ -243,6 +261,10 @@ onMounted(() => {
     </div>
 
     <div v-if="loading" class="face-tip">加载中…</div>
+    <a-alert v-else-if="loadError" type="error" show-icon>
+      {{ loadError }}
+      <a-button size="mini" style="margin-left: 8px" @click="load">重试</a-button>
+    </a-alert>
 
     <div v-else-if="detections.length === 0" class="face-tip">
       暂无检测结果。点击「检测并匹配」识别图中人脸并关联穿搭博主/职业模特（需先在人物详情页注册人脸特征）。

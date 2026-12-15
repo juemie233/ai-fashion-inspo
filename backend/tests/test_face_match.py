@@ -7,7 +7,7 @@
 
 import numpy as np
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.config import settings
 from app.database import async_session
@@ -330,6 +330,47 @@ async def test_match_all_faces_writes_pending(
         # 幂等：再跑一次无变化
         stats2 = await match_all_faces(db)
         assert stats2["updated"] == 0
+
+
+async def test_match_all_faces_does_not_overwrite_confirmed_during_compute(
+    client, create_blogger, monkeypatch
+):
+    """计算期间被人工确认的记录，批量写回必须因条件不满足而跳过。"""
+    base = _unit(1)
+    blogger = _setup_blogger_face(client, create_blogger, monkeypatch, base.tolist())
+    insp_id = _setup_inspiration_faces(
+        client,
+        monkeypatch,
+        [{"bbox": [0, 0, 10, 10], "det_score": 0.9, "embedding": _unit(9).tolist()}],
+    )
+
+    async with async_session() as db:
+        async def confirm_mid_compute() -> bool:
+            await db.execute(
+                update(InspirationFaceDetection)
+                .where(InspirationFaceDetection.inspiration_id == insp_id)
+                .values(
+                    matched_blogger_id=blogger["id"],
+                    match_status="confirmed",
+                    confidence=0.88,
+                )
+            )
+            await db.commit()
+            return False
+
+        stats = await match_all_faces(db, should_cancel=confirm_mid_compute)
+        assert stats["updated"] == 0
+
+        det = (
+            await db.execute(
+                select(InspirationFaceDetection).where(
+                    InspirationFaceDetection.inspiration_id == insp_id
+                )
+            )
+        ).scalar_one()
+        assert det.match_status == "confirmed"
+        assert det.matched_blogger_id == blogger["id"]
+        assert det.confidence == pytest.approx(0.88)
 
 
 async def test_match_all_faces_does_not_touch_confirmed(

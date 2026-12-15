@@ -6,7 +6,7 @@
 ## 架构
 
 ```
-主后端 (Python 3.12, FastAPI)  --HTTP-->  人脸识别子服务 (Python 3.10 + InsightFace, 端口 18889)
+主后端 (Python 3.12, FastAPI)  --HTTP-->  人脸识别子服务 (Python 3.10 + onnxruntime, 端口 18889)
 ```
 
 主后端通过 `FaceRecognitionClient`（`FACE_SERVICE_URL` 环境变量，默认 `http://127.0.0.1:18889`）调用。
@@ -33,12 +33,17 @@
 ::      https://hf-mirror.com/immich-app/buffalo_l/resolve/main/recognition/model.onnx
 
 :: 4. 启动服务（端口 18889）
-.venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 18889
+.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 18889
 ```
 
 > 说明：本服务不依赖 insightface 包（其 Python 3.12 不兼容且源码编译需要
 > MSVC Build Tools），而是用 onnxruntime 直接加载 buffalo_l 的 onnx 模型
 > （RetinaFace 检测 + ArcFace 识别），推理后端与 insightface 原生一致。
+
+> 安全：默认只监听 `127.0.0.1`，并由 `app/main.py` 拒绝非回环来源与跨站 Origin；
+> 单张上传默认上限 20 MB、批量最多 64 张（`FACE_MAX_UPLOAD_BYTES` /
+> `FACE_MAX_BATCH_FILES` 可调）。确需局域网/容器访问时显式设置
+> `FACE_SERVICE_ALLOW_REMOTE=1` 并自行做网络隔离；人脸特征是生物特征数据，不建议暴露。
 
 ## API
 
@@ -47,10 +52,14 @@
 | GET | /health | 健康检查 + 模型加载状态 |
 | POST | /api/face/embed | 上传图片，返回人脸检测框与 512 维特征 |
 | POST | /api/face/embed-batch | 批量上传多张图片、逐张返回结果（素材库人脸扫描用；单张无脸或解码失败记 item 级错误，不拖垮整批） |
-| POST | /api/face/register | 注册人脸（form: person_id, person_name, file） |
-| POST | /api/face/match | 人脸匹配（form: file, top_k=5），返回余弦相似度 top-k |
-| GET | /api/face/persons | 已注册人脸列表 |
-| DELETE | /api/face/persons/{id} | 删除注册 |
+| POST | /api/face/register | 历史/独立调试接口；主后端不使用，正常流程不会写入此库 |
+| POST | /api/face/match | 历史/独立调试接口；主后端使用自身矩阵匹配（`face_match.py`） |
+| GET | /api/face/persons | 历史/独立调试接口；主后端人物特征存主库 `blogger_face_embeddings` / `model_face_embeddings` |
+| DELETE | /api/face/persons/{id} | 历史/独立调试接口；主后端注销走 `/api/bloggers/{id}/face` |
+
+> 主后端实际只调用 `/health`、`/api/face/embed`、`/api/face/embed-batch`；
+> 注册/匹配/注销的数据真源在主后端数据库。上表后四个接口仅为兼容旧脚本保留，
+> 与主库不同步，不要把它们当作生产数据。
 
 ## 性能
 

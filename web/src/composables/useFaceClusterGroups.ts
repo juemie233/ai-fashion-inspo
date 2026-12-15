@@ -8,7 +8,7 @@
  * （与 useAnalysisQueue / useF2Import 等 composable 的既有做法一致）。
  */
 
-import { ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import {
   confirmFaceScan,
@@ -23,6 +23,7 @@ import {
 } from '@/api/faceScan'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { pollTaskUntilIdle } from '@/utils/taskPollUntilIdle'
+import { bloggersApi, modelsApi } from '@/api/persons'
 
 export interface UseFaceClusterGroupsOptions {
   /** 整组指派成功后刷新未匹配人脸区（跨域回调） */
@@ -48,6 +49,17 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
   // 整组指派目标（复用未匹配区的人物选择器状态）
   const clusterAssignKind = ref<'blogger' | 'model'>('blogger')
   const clusterAssignPersonId = ref<number | undefined>(undefined)
+  /** 聚类 tab 独立的人物选项：不能复用未匹配 tab 的列表（两者类型可不同） */
+  const clusterAssignOptions = ref<Array<{ label: string; value: number }>>([])
+  const clusterAssignLoading = ref(false)
+  let groupsSeq = 0
+  let groupDetailSeq = 0
+  let disposed = false
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true
+    })
+  }
 
   /** 拉取最近聚类任务状态 */
   async function loadClusterTask() {
@@ -55,7 +67,31 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
       const { cluster_task } = await fetchFaceClusterTask()
       clusterTask.value = cluster_task
     } catch {
-      /* 静默：聚类未运行过时不报错 */
+      // 状态接口失败时不能把旧 running 永远留在页面上（busy 会永久为 true）
+      clusterTask.value = null
+    }
+  }
+
+  /** 加载聚类 tab 的人物候选（按当前 clusterAssignKind） */
+  async function loadClusterAssignOptions() {
+    clusterAssignLoading.value = true
+    try {
+      const api = clusterAssignKind.value === 'blogger' ? bloggersApi : modelsApi
+      const all: Array<{ id: number; name: string }> = []
+      let page = 1
+      while (true) {
+        const { items, total } = await api.fetchList({ page, size: 200, sort: 'name' })
+        all.push(...items)
+        if (all.length >= total || items.length === 0) break
+        page += 1
+      }
+      clusterAssignOptions.value = all.map((p) => ({ label: p.name, value: p.id }))
+      clusterAssignPersonId.value = undefined
+    } catch (e) {
+      clusterAssignOptions.value = []
+      Message.error(getApiErrorMessage(e, '加载人物候选失败'))
+    } finally {
+      clusterAssignLoading.value = false
     }
   }
 
@@ -83,22 +119,36 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
         await loadClusterTask()
         return clusterTask.value
       },
+      shouldStop: () => disposed,
+      onError: (e) => Message.error(getApiErrorMessage(e, '轮询聚类任务失败，已停止刷新')),
       onIdle: loadClusterGroups,
     })
   }
 
   /** 加载聚合分组（分页） */
   async function loadClusterGroups() {
+    const seq = ++groupsSeq
     clusterLoading.value = true
     try {
       const data = await fetchFaceClusterGroups({ page: clusterPage.value, size: 20 })
+      if (seq !== groupsSeq) return
       clusterGroups.value = data.items
       clusterTotal.value = data.total
       clusterSummary.value = data.summary
+      if (data.items.length === 0 && clusterPage.value > 1 && data.total > 0) {
+        const nextPage = Math.max(1, Math.ceil(data.total / 20))
+        if (nextPage < clusterPage.value) {
+          clusterPage.value = nextPage
+          await loadClusterGroups()
+        }
+      }
     } catch (e) {
+      if (seq !== groupsSeq) return
+      clusterGroups.value = []
+      clusterTotal.value = 0
       Message.error(getApiErrorMessage(e, '加载聚合分组失败'))
     } finally {
-      clusterLoading.value = false
+      if (seq === groupsSeq) clusterLoading.value = false
     }
   }
 
@@ -106,10 +156,16 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
   async function toggleGroupDetail(group: FaceClusterGroup) {
     if (expandedGroupId.value === group.group_id) {
       expandedGroupId.value = null
+      groupDetailSeq += 1
+      groupDetailItems.value = []
+      groupDetailTotal.value = 0
+      groupDetailLoading.value = false
       groupChecked.value = new Set()
       return
     }
     expandedGroupId.value = group.group_id
+    groupDetailItems.value = []
+    groupDetailTotal.value = 0
     groupChecked.value = new Set()
     groupDetailPage.value = 1
     await loadGroupDetail()
@@ -117,18 +173,31 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
 
   async function loadGroupDetail() {
     if (expandedGroupId.value === null) return
+    const seq = ++groupDetailSeq
+    const requestGroupId = expandedGroupId.value
     groupDetailLoading.value = true
     try {
       const data = await fetchFaceClusterDetections(expandedGroupId.value, {
         page: groupDetailPage.value,
         size: 50,
       })
+      if (seq !== groupDetailSeq || expandedGroupId.value !== requestGroupId) return
       groupDetailItems.value = data.items
       groupDetailTotal.value = data.total
+      if (data.items.length === 0 && groupDetailPage.value > 1 && data.total > 0) {
+        const nextPage = Math.max(1, Math.ceil(data.total / 50))
+        if (nextPage < groupDetailPage.value) {
+          groupDetailPage.value = nextPage
+          await loadGroupDetail()
+        }
+      }
     } catch (e) {
+      if (seq !== groupDetailSeq || expandedGroupId.value !== requestGroupId) return
+      groupDetailItems.value = []
+      groupDetailTotal.value = 0
       Message.error(getApiErrorMessage(e, '加载组内人脸失败'))
     } finally {
-      groupDetailLoading.value = false
+      if (seq === groupDetailSeq) groupDetailLoading.value = false
     }
   }
 
@@ -230,6 +299,9 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
     groupActionBusy,
     clusterAssignKind,
     clusterAssignPersonId,
+    clusterAssignOptions,
+    clusterAssignLoading,
+    loadClusterAssignOptions,
     loadClusterTask,
     startCluster,
     loadClusterGroups,

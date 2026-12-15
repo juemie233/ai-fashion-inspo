@@ -28,6 +28,7 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
+const loadError = ref('')
 const plan = ref<FaceRegisterPlanItem[]>([])
 const summary = ref<{
   total: number
@@ -48,6 +49,7 @@ const pendingItems = computed(() =>
 
 async function load() {
   loading.value = true
+  loadError.value = ''
   try {
     const data = await fetchFaceRegisterPlan({ limit: 500 })
     plan.value = data.items
@@ -58,7 +60,8 @@ async function load() {
     }
     for (const item of plan.value) clusterIndex[item.person_id] = 0
   } catch (e) {
-    Message.error(getApiErrorMessage(e, '读取批量注册计划失败'))
+    loadError.value = getApiErrorMessage(e, '读取批量注册计划失败')
+    Message.error(loadError.value)
   } finally {
     loading.value = false
   }
@@ -169,6 +172,10 @@ onMounted(load)
     <a-alert v-if="offline" type="warning" style="margin-bottom: 10px">
       人脸识别子服务离线：注册动作已禁用，请先启动 face-service 后点上方「重新检测」。
     </a-alert>
+    <a-alert v-if="loadError" type="error" style="margin-bottom: 10px">
+      {{ loadError }}
+      <a-button size="mini" style="margin-left: 8px" @click="load">重试</a-button>
+    </a-alert>
     <div v-if="summary" class="register-summary">
       <span>
         未注册博主 {{ summary.total }} 位；有稳定人脸候选
@@ -251,7 +258,7 @@ onMounted(load)
         <a-empty v-else description="素材里没有稳定人脸" size="small" />
       </div>
     </div>
-    <a-empty v-else description="暂无有稳定人脸的未注册博主（或全部已处理）" />
+    <a-empty v-else-if="!loadError" description="暂无有稳定人脸的未注册博主（或全部已处理）" />
   </a-spin>
 </template>
 

@@ -33,8 +33,10 @@ export function useFaceUnmatchedAssign(opts: FaceUnmatchedAssignDeps) {
   const assignOptions = ref<Array<{ label: string; value: number }>>([])
   const assignLoading = ref(false)
   const assigning = ref(false)
+  let unmatchedSeq = 0
 
   async function loadUnmatched() {
+    const seq = ++unmatchedSeq
     unmatchedLoading.value = true
     try {
       const data = await fetchFaceScanResults({
@@ -43,12 +45,24 @@ export function useFaceUnmatchedAssign(opts: FaceUnmatchedAssignDeps) {
         page: unmatchedPage.value,
         size: 50,
       })
+      if (seq !== unmatchedSeq) return
       unmatchedItems.value = data.items as DetectionItem[]
       unmatchedTotal.value = data.total
+      // 末页处理完/删除后 total 下降：页码越界时回退最后一页重拉
+      if (data.items.length === 0 && unmatchedPage.value > 1 && data.total > 0) {
+        const nextPage = Math.max(1, Math.ceil(data.total / 50))
+        if (nextPage < unmatchedPage.value) {
+          unmatchedPage.value = nextPage
+          await loadUnmatched()
+        }
+      }
     } catch (e) {
+      if (seq !== unmatchedSeq) return
+      unmatchedItems.value = []
+      unmatchedTotal.value = 0
       Message.error(getApiErrorMessage(e, '加载未匹配人脸失败'))
     } finally {
-      unmatchedLoading.value = false
+      if (seq === unmatchedSeq) unmatchedLoading.value = false
     }
   }
 
@@ -62,13 +76,14 @@ export function useFaceUnmatchedAssign(opts: FaceUnmatchedAssignDeps) {
       while (true) {
         const { items, total } = await api.fetchList({ page, size: 200, sort: 'name' })
         all.push(...items)
-        if (all.length >= total) break
+        if (all.length >= total || items.length === 0) break
         page += 1
       }
       assignOptions.value = all.map((p) => ({ label: p.name, value: p.id }))
       assignPersonId.value = undefined
-    } catch {
+    } catch (e) {
       assignOptions.value = []
+      Message.error(getApiErrorMessage(e, '加载人物候选失败'))
     } finally {
       assignLoading.value = false
     }

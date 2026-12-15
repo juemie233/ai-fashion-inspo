@@ -29,7 +29,6 @@ from .storage import (
     all_embeddings,
     delete_person,
     get_person,
-    init_db,
     list_persons,
     upsert_person,
 )
@@ -37,6 +36,10 @@ from .storage import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# 上传防护：单张图片与单次批量数量上限（主后端默认 8 张/请求，远低于上限）。
+MAX_UPLOAD_BYTES = int(os.getenv("FACE_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
+MAX_BATCH_FILES = max(1, int(os.getenv("FACE_MAX_BATCH_FILES", "64")))
 
 # 匹配阈值：低于该余弦相似度视为「未匹配到」（insightface 惯例 0.4~0.5 区间）
 MATCH_THRESHOLD = 0.45
@@ -65,6 +68,17 @@ def _decode_image(data: bytes) -> np.ndarray:
     if img is None:
         raise HTTPException(status_code=400, detail="无法解析图片，请上传有效的 JPG/PNG 文件")
     return img
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    """读取上传字节并限制大小，避免单请求占满内存。"""
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"图片过大（上限 {MAX_UPLOAD_BYTES // (1024 * 1024)} MB）",
+        )
+    return data
 
 
 def _decode_and_extract(data: bytes) -> list[FaceResult]:
@@ -98,7 +112,7 @@ async def health() -> dict:
 @router.post("/api/face/embed")
 async def embed_face(file: UploadFile = File(...)) -> dict:
     """上传一张图片，检测其中的人脸并返回 512 维特征向量。"""
-    data = await file.read()
+    data = await _read_upload(file)
     try:
         faces = await _extract_in_pool(data)
     except HTTPException:
@@ -131,8 +145,13 @@ async def embed_face_batch(files: list[UploadFile] = File(...)) -> dict:
     - 人脸模型不可用（影响全部图片）时仍整体返回 503。
     """
     items: list[dict] = []
+    if len(files) > MAX_BATCH_FILES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"批量图片数量过多（单次最多 {MAX_BATCH_FILES} 张）",
+        )
     for index, file in enumerate(files):
-        data = await file.read()
+        data = await _read_upload(file)
         # 解码与推理都在线程池里跑：本请求内逐张串行（内存有界），
         # 跨请求并行由线程池提供——主后端默认 8 路并发，正好喂满线程池。
         try:
@@ -177,7 +196,7 @@ async def register_face(
     """注册人脸：提取第一张人脸的特征并持久化（同 person_id 重复注册即更新）。"""
     if not person_id.strip() or not person_name.strip():
         raise HTTPException(status_code=422, detail="person_id 与 person_name 不能为空")
-    data = await file.read()
+    data = await _read_upload(file)
     try:
         faces = await _extract_in_pool(data)
     except HTTPException:
@@ -197,7 +216,7 @@ async def match_face(
     top_k: int = Form(5),
 ) -> dict:
     """上传图片，与全部已注册人脸做余弦匹配，返回 top-k（低于阈值的不返回）。"""
-    data = await file.read()
+    data = await _read_upload(file)
     try:
         faces = await _extract_in_pool(data)
     except HTTPException:
@@ -218,7 +237,7 @@ async def match_face(
         if score >= MATCH_THRESHOLD:
             scored.append({"person_id": r["id"], "person_name": r["name"], "score": round(score, 4)})
     scored.sort(key=lambda x: x["score"], reverse=True)
-    return {"matches": scored[: max(1, top_k)], "face_count": len(faces)}
+    return {"matches": scored[: max(1, min(top_k, 100))], "face_count": len(faces)}
 
 
 @router.get("/api/face/persons")
@@ -233,6 +252,3 @@ async def remove_person(person_id: str) -> dict:
     if not delete_person(person_id):
         raise HTTPException(status_code=404, detail="未找到该注册")
     return {"deleted": True, "person_id": person_id}
-
-
-init_db()

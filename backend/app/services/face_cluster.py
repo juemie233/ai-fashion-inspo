@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.face import InspirationFaceDetection
@@ -109,11 +109,18 @@ async def _load_unmatched_faces(db: AsyncSession) -> tuple[list[int], np.ndarray
                 InspirationFaceDetection.inspiration_id,
                 InspirationFaceDetection.det_score,
                 InspirationFaceDetection.embedding,
-            ).where(
+            )
+            .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
+            .where(
+                Inspiration.deleted_at.is_(None),
                 InspirationFaceDetection.embedding != b"",
                 InspirationFaceDetection.match_excluded.is_(False),
                 InspirationFaceDetection.matched_blogger_id.is_(None),
                 InspirationFaceDetection.matched_model_id.is_(None),
+                or_(
+                    InspirationFaceDetection.match_status.is_(None),
+                    InspirationFaceDetection.match_status != "confirmed",
+                ),
             )
         )
     ).all()
@@ -313,7 +320,10 @@ def _split_oversized_groups(
             t += SPLIT_THRESHOLD_STEP
         if subs and max(len(m) for m in subs) <= max_group_size:
             split_count += 1
-            final.extend(subs)
+            # 子组内是 `embs[members]` 的**局部下标**，必须先映射回原组全局下标，
+            # 再交给 `_run_clustering` 按 `ids[i]` 取检测 ID；直接 extend 会把
+            # 不同子组的成员错位/重复（拆分组必现）。
+            final.extend([[members[i] for i in sub_group] for sub_group in subs])
             logger.warning(
                 "聚类巨型组 %d 张触发保底拆分（阈值 %.2f）→ %d 个子组",
                 len(members),
@@ -466,7 +476,9 @@ async def load_group_detections(
     unmatched_rows = (
         await db.execute(
             select(InspirationFaceDetection.id)
+            .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
             .where(
+                Inspiration.deleted_at.is_(None),
                 InspirationFaceDetection.id.in_(detection_ids),
                 InspirationFaceDetection.matched_blogger_id.is_(None),
                 InspirationFaceDetection.matched_model_id.is_(None),
@@ -491,7 +503,10 @@ async def load_group_detections(
                 Inspiration.media_type,
             )
             .join(Inspiration, Inspiration.id == InspirationFaceDetection.inspiration_id)
-            .where(InspirationFaceDetection.id.in_(chunk))
+            .where(
+                InspirationFaceDetection.id.in_(chunk),
+                Inspiration.deleted_at.is_(None),
+            )
         )
     ).all()
     by_id = {r.detection_id: r for r in rows}

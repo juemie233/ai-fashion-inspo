@@ -145,6 +145,13 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     ("POST", "/api/bloggers/avatars/clear"),
     ("DELETE", "/api/bloggers/{blogger_id}/avatar"),
     ("DELETE", "/api/bloggers/{blogger_id}/face"),
+    # 博主维度「不可逆」操作：清空全部素材归属/回退人脸，或把上传素材主脸直接锁定
+    ("POST", "/api/bloggers/{blogger_id}/unbind-inspirations"),
+    ("POST", "/api/bloggers/{blogger_id}/bind-face/{inspiration_id}"),
+    # 人脸扫描审核：批量确认即永久锁定、整组忽略永久排除、按组新建人物并写关联
+    ("POST", "/api/face-scan/confirm"),
+    ("POST", "/api/face-scan/cluster/groups/{group_id}/ignore"),
+    ("POST", "/api/face-scan/cluster/groups/{group_id}/create-person"),
     # 素材人脸检测结果删除：删除的是人脸框与特征关联数据
     ("DELETE", "/api/inspirations/{inspiration_id}/face-detections/{detection_id}"),
     # 标签别名删除（别名本身是人工维护的数据，删除不可恢复）

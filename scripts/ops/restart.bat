@@ -116,7 +116,7 @@ if not exist "face-service\.venv\Scripts\python.exe" (
   if exist "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin" (
     set "PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin;%PATH%"
   )
-  start "face-service" /B /D "%CD%\face-service" cmd /c ""%CD%\face-service\.venv\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port %FACE_PORT% > "%CD%\%FACE_BOOTSTRAP_LOG%" 2>&1"
+  start "face-service" /B /D "%CD%\face-service" cmd /c ""%CD%\face-service\.venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port %FACE_PORT% > "%CD%\%FACE_BOOTSTRAP_LOG%" 2>&1"
   echo   人脸服务已启动（日志: %FACE_LOG%，启动输出: %FACE_BOOTSTRAP_LOG%）
 )
 

@@ -6,13 +6,15 @@
  * useFaceScanActions 的轮询结果，按钮一律 emit 回抛，视图接到同一批动作上。
  */
 
-import { toRefs } from 'vue'
+import { computed, toRefs } from 'vue'
 import type { FaceScanTaskOut } from '@/api/faceScan'
 import StatusTag from '@/components/common/StatusTag.vue'
 
 const props = defineProps<{
   /** 有任务在跑：开始 / 重匹配禁用，取消可用 */
   busy: boolean
+  /** 是否有可取消的 scan/match 任务；聚类运行中仍可开始其他动作但取消按钮禁用 */
+  cancelable?: boolean
   /** 人脸子服务离线：离线时禁用扫描与匹配 */
   offline: boolean
   /** 扫描任务（null = 从未跑过） */
@@ -39,12 +41,13 @@ const autoMatch = defineModel<boolean>('autoMatch', { required: true })
 
 // 模板与原视图读取同一批名字（props 解构成 ref，模板自动解包）
 const { busy, offline, scanTask, matchTask, starting, matching, cancelling } = toRefs(props)
+const cancelDisabled = computed(() => !(props.cancelable ?? props.busy))
 </script>
 
 <template>
   <a-card size="small" class="task-card" title="人脸库扫描">
     <template #extra>
-      <a-space>
+      <a-space wrap>
         <a-select
           v-model="scope"
           :options="[
@@ -77,7 +80,7 @@ const { busy, offline, scanTask, matchTask, starting, matching, cancelling } = t
           size="small"
           status="danger"
           :loading="cancelling"
-          :disabled="!busy"
+          :disabled="cancelDisabled"
           @click="emit('cancel')"
         >
           取消任务

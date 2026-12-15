@@ -135,6 +135,29 @@ def test_other_destructive_endpoints(client, monkeypatch):
     assert client.post("/api/bloggers/avatars/clear", json={}).status_code == 401
     assert client.delete("/api/bloggers/1/avatar").status_code == 401
     assert client.delete("/api/bloggers/1/face").status_code == 401
+    # 人脸审核/解绑等不可逆写接口同样必须鉴权（此前漏列清单）
+    assert client.post("/api/bloggers/1/unbind-inspirations").status_code == 401
+    assert client.post("/api/bloggers/1/bind-face/ref-1").status_code == 401
+    assert (
+        client.post(
+            "/api/face-scan/confirm",
+            json={
+                "action": "confirm",
+                "items": [{"detection_id": 1, "person_type": "blogger", "person_id": 1}],
+            },
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post("/api/face-scan/cluster/groups/0/ignore").status_code == 401
+    )
+    assert (
+        client.post(
+            "/api/face-scan/cluster/groups/0/create-person",
+            json={"name": "x", "platform": "other"},
+        ).status_code
+        == 401
+    )
     assert (
         client.delete("/api/inspirations/ref-1/face-detections/1").status_code == 401
     )

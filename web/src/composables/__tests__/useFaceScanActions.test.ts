@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   pollTaskUntilIdle: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
 }))
 
 vi.mock('@/api/faceScan', () => ({
@@ -38,7 +40,15 @@ vi.mock('@/utils/taskPollUntilIdle', () => ({
 vi.mock('@arco-design/web-vue', async () => {
   const actual =
     await vi.importActual<typeof import('@arco-design/web-vue')>('@arco-design/web-vue')
-  return { ...actual, Message: { success: mocks.success, error: mocks.error } }
+  return {
+    ...actual,
+    Message: {
+      success: mocks.success,
+      error: mocks.error,
+      info: mocks.info,
+      warning: mocks.warning,
+    },
+  }
 })
 
 import { useFaceScanActions } from '../useFaceScanActions'
@@ -46,12 +56,14 @@ import { useFaceScanActions } from '../useFaceScanActions'
 function makeActions(over: Partial<Record<string, unknown>> = {}) {
   const scanTask = ref(over.scanTask ?? null)
   const matchTask = ref(over.matchTask ?? null)
+  const clusterTask = ref(over.clusterTask ?? null)
   const refreshTasks = vi.fn().mockResolvedValue(undefined)
   const refreshAll = vi.fn().mockResolvedValue(undefined)
   const detailChecked = ref(new Set<number>([1, 2]))
   const api = useFaceScanActions({
     scanTask: scanTask as never,
     matchTask: matchTask as never,
+    clusterTask: clusterTask as never,
     scope: ref('incremental'),
     autoMatch: ref(true),
     starting: ref(false),
@@ -61,7 +73,7 @@ function makeActions(over: Partial<Record<string, unknown>> = {}) {
     refreshTasks,
     refreshAll,
   })
-  return { api, scanTask, matchTask, refreshTasks, refreshAll, detailChecked }
+  return { api, scanTask, matchTask, clusterTask, refreshTasks, refreshAll, detailChecked }
 }
 
 describe('useFaceScanActions', () => {
@@ -121,6 +133,29 @@ describe('useFaceScanActions', () => {
     await api.cancelTask()
 
     expect(mocks.clientPost).toHaveBeenCalledWith('/tasks/12/cancel')
+  })
+
+  it('旧扫描已成功、匹配运行中：取消运行中的匹配而不是旧扫描', async () => {
+    const { api } = makeActions({
+      scanTask: { id: 11, status: 'success' },
+      matchTask: { id: 12, status: 'running' },
+    })
+
+    await api.cancelTask()
+
+    expect(mocks.clientPost).toHaveBeenCalledWith('/tasks/12/cancel')
+  })
+
+  it('仅聚类运行中：取消按钮动作不发错请求', async () => {
+    const { api } = makeActions({
+      scanTask: { id: 11, status: 'success' },
+      matchTask: { id: 12, status: 'success' },
+      clusterTask: { id: 13, status: 'running' },
+    })
+
+    await api.cancelTask()
+
+    expect(mocks.clientPost).not.toHaveBeenCalled()
   })
 
   it('没有任务时取消是空操作（不发请求、不报错）', async () => {

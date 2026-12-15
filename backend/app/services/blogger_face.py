@@ -18,7 +18,7 @@ from datetime import datetime, UTC
 import numpy as np
 from fastapi import HTTPException
 from PIL import Image
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -35,6 +35,21 @@ from app.services.face_match import load_person_library, matrix_match_faces
 from app.utils.time import utcnow_iso, format_utc
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_to_replace():
+    """可被重新检测/绑定覆盖的检测记录条件。
+
+    confirmed（扫描审核锁定）、manual（详情页人工指定）、match_excluded（人工驳回）
+    都是人工决定，重检测/重绑定/全库匹配都不能删除或覆盖。
+    """
+    return and_(
+        InspirationFaceDetection.match_excluded.is_(False),
+        or_(
+            InspirationFaceDetection.match_status.is_(None),
+            InspirationFaceDetection.match_status.notin_(("confirmed", "manual")),
+        ),
+    )
 
 # 注册照片张数限制（需求：1~5 张）
 MAX_REGISTER_PHOTOS = 5
@@ -80,6 +95,8 @@ async def register_blogger_face(
     blogger_id: int,
     image_bytes_list: list[bytes],
     inspiration_ids: list[str] | None = None,
+    *,
+    commit: bool = True,
 ) -> dict:
     """注册/重新注册博主人脸：上传照片与已关联素材两种来源。
 
@@ -282,7 +299,10 @@ async def register_blogger_face(
         db.add(record)
     record.embedding = avg.astype(np.float32).tobytes()
     record.updated_at = datetime.now(UTC)
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
 
     return {
         "registered": True,
@@ -331,7 +351,7 @@ async def _clear_blogger_face_detections(
     result = await db.execute(
         update(InspirationFaceDetection)
         .where(*conds)
-        .values(matched_blogger_id=None, match_status=None)
+        .values(matched_blogger_id=None, match_status=None, confidence=None)
     )
     return result.rowcount
 
@@ -475,10 +495,7 @@ async def detect_inspiration_faces(
             await db.execute(
                 delete(InspirationFaceDetection).where(
                     InspirationFaceDetection.inspiration_id == inspiration_id,
-                    or_(
-                        InspirationFaceDetection.match_status != "confirmed",
-                        InspirationFaceDetection.match_status.is_(None),
-                    ),
+                    _safe_to_replace(),
                 )
             )
             await db.commit()
@@ -502,10 +519,7 @@ async def detect_inspiration_faces(
     await db.execute(
         delete(InspirationFaceDetection).where(
             InspirationFaceDetection.inspiration_id == inspiration_id,
-            or_(
-                InspirationFaceDetection.match_status != "confirmed",
-                InspirationFaceDetection.match_status.is_(None),
-            ),
+            _safe_to_replace(),
         )
     )
 
@@ -529,26 +543,30 @@ async def detect_inspiration_faces(
         for i, result in zip(high_conf_indices, high_results, strict=False):
             match_results[i] = result
 
-    # 查出该素材已锁定的记录：新检出人脸的 face_index 从锁定记录数起编，
-    # 避免与锁定记录序号冲突；返回时合并展示
-    locked_rows = await db.execute(
+    # 已锁定（confirmed）与人工「不匹配」（match_excluded）记录都要保护：
+    # 新检出人脸的 face_index 从保护记录数起编，且同 embedding 不重复插入。
+    protected_rows = await db.execute(
         select(InspirationFaceDetection).where(
             InspirationFaceDetection.inspiration_id == inspiration_id,
-            InspirationFaceDetection.match_status == "confirmed",
+            or_(
+                InspirationFaceDetection.match_status == "confirmed",
+                InspirationFaceDetection.match_status == "manual",
+                InspirationFaceDetection.match_excluded.is_(True),
+            ),
         )
     )
-    locked_detections = list(locked_rows.scalars().all())
-    face_offset = len(locked_detections)
-    # 已锁定记录的 embedding 集合：反复检测同一素材时跳过同脸，避免累积重复
-    # （同一素材多次「检测并匹配 + 确认」曾各插入一条同 embedding 记录）
-    locked_embeddings = {d.embedding for d in locked_detections if d.embedding}
+    protected_detections = list(protected_rows.scalars().all())
+    face_offset = len(protected_detections)
+    # 保护记录的 embedding 集合：反复检测同一素材时跳过同脸，避免累积重复，
+    # 也不把用户已驳回的脸重新插回成普通未匹配记录。
+    protected_embeddings = {d.embedding for d in protected_detections if d.embedding}
 
     detections = []
     inserted = 0
     for _idx, face, match in zip(range(len(faces)), faces, match_results, strict=False):
         emb_bytes = np.asarray(face["embedding"], dtype=np.float32).tobytes()
-        # 该人脸已确认（锁定）过：跳过，不重复插入（同源检测 embedding 字节级一致）
-        if emb_bytes in locked_embeddings:
+        # 该人脸已确认或已人工驳回：跳过，不重复插入（同源检测 embedding 字节级一致）
+        if emb_bytes in protected_embeddings:
             continue
         matched_blogger_id: int | None = None
         matched_model_id: int | None = None
@@ -581,9 +599,9 @@ async def detect_inspiration_faces(
 
     await db.commit()
 
-    # 组装返回（锁定记录一并返回；含人物名称：检测接口此前缺名称，前端回退显示「博主 #id」）
+    # 组装返回（保护记录一并返回；含人物名称：检测接口此前缺名称，前端回退显示「博主 #id」）
     all_detections = sorted(
-        locked_detections + detections, key=lambda d: d.face_index
+        protected_detections + detections, key=lambda d: d.face_index
     )
     blogger_ids = {
         d.matched_blogger_id for d in all_detections if d.matched_blogger_id is not None
@@ -694,16 +712,18 @@ async def set_detection_person(
     detection_id: int,
     person_type: str | None,
     person_id: int | None,
+    inspiration_id: str | None = None,
 ) -> dict:
     """手动指定/解除人脸检测的人物关联（person_type: blogger|model）。
 
     - person_id 为 None 即解除（同时清两种人物字段）；
     - 指定时写对应字段并清另一类型字段（互斥）；
-    - 手动指定视为已确认：match_status 置 None（素材详情页直接展示）；
+    - 手动指定写 match_status='manual'（素材详情页直接展示，重扫/全库匹配不覆盖；
+      仍允许用户再次修改/解除）；解除时回退为 None；
     - 已确认（锁定）记录禁止修改与解除（返回 409），解锁无入口。
     """
     det = await db.get(InspirationFaceDetection, detection_id)
-    if not det:
+    if not det or (inspiration_id is not None and det.inspiration_id != inspiration_id):
         raise HTTPException(status_code=404, detail="人脸检测记录未找到")
     if det.match_status == "confirmed":
         raise HTTPException(
@@ -730,7 +750,9 @@ async def set_detection_person(
         det.matched_blogger_id = None
         det.matched_model_id = None
     det.confidence = None if person_id is None else det.confidence
-    det.match_status = None  # 手动指定视为已确认（直接展示）
+    # 手动指定/解除是人工决定：标记为 manual，重扫/全库匹配不得覆盖（与
+    # confirmed 的扫描审核锁定区分；manual 仍允许用户在详情页再次修改/解除）。
+    det.match_status = "manual" if person_id is not None else None
     await db.commit()
     return {
         "updated": True,
@@ -740,10 +762,12 @@ async def set_detection_person(
     }
 
 
-async def delete_detection(db: AsyncSession, detection_id: int) -> None:
+async def delete_detection(
+    db: AsyncSession, detection_id: int, inspiration_id: str | None = None
+) -> None:
     """删除单条人脸检测记录（已确认锁定记录禁止删除，返回 409）。"""
     det = await db.get(InspirationFaceDetection, detection_id)
-    if not det:
+    if not det or (inspiration_id is not None and det.inspiration_id != inspiration_id):
         raise HTTPException(status_code=404, detail="人脸检测记录未找到")
     if det.match_status == "confirmed":
         raise HTTPException(
@@ -808,10 +832,7 @@ async def bind_uploaded_inspiration_face(
             await db.execute(
                 delete(InspirationFaceDetection).where(
                     InspirationFaceDetection.inspiration_id == inspiration_id,
-                    or_(
-                        InspirationFaceDetection.match_status != "confirmed",
-                        InspirationFaceDetection.match_status.is_(None),
-                    ),
+                    _safe_to_replace(),
                 )
             )
             await db.commit()
@@ -846,43 +867,62 @@ async def bind_uploaded_inspiration_face(
     await db.execute(
         delete(InspirationFaceDetection).where(
             InspirationFaceDetection.inspiration_id == inspiration_id,
-            InspirationFaceDetection.match_excluded.is_(False),
-            or_(
-                InspirationFaceDetection.match_status != "confirmed",
-                InspirationFaceDetection.match_status.is_(None),
-            ),
+            _safe_to_replace(),
         )
     )
 
-    # 主脸：合格则绑定选定博主并锁定（confirmed）；不合格写普通记录交人工
-    bound = False
-    db.add(
-        InspirationFaceDetection(
-            inspiration_id=inspiration_id,
-            face_index=0,
-            embedding=np.asarray(main_face["embedding"], dtype=np.float32).tobytes(),
-            bbox=json.dumps(main_face.get("bbox", [])),
-            det_score=main_score,
-            matched_blogger_id=blogger_id if main_confident else None,
-            match_status="confirmed" if main_confident else None,
+    # 保护记录（已确认/已驳回）不清除、不重复插入；重复调用同一素材时按
+    # embedding 去重，避免每次上传绑定都累积一条同脸 confirmed 记录。
+    protected_rows = (
+        await db.execute(
+            select(InspirationFaceDetection).where(
+                InspirationFaceDetection.inspiration_id == inspiration_id,
+                or_(
+                    InspirationFaceDetection.match_status == "confirmed",
+                    InspirationFaceDetection.match_status == "manual",
+                    InspirationFaceDetection.match_excluded.is_(True),
+                ),
+            )
         )
+    ).scalars().all()
+    protected = list(protected_rows)
+    protected_embeddings = {d.embedding for d in protected if d.embedding}
+    bound = any(
+        d.match_status in ("confirmed", "manual") and d.matched_blogger_id == blogger_id
+        for d in protected
     )
-    bound = main_confident
-    # 其余人脸（次脸/路人）→ 普通记录，不绑定（避免合照路人脸污染）
-    for idx, face in enumerate(faces, start=1):
-        if idx - 1 == main_idx:
-            continue
+    new_embeddings = set(protected_embeddings)
+    inserted = 0
+
+    def _add_face(face: dict, *, is_main: bool) -> None:
+        nonlocal inserted, bound
+        emb_bytes = np.asarray(face["embedding"], dtype=np.float32).tobytes()
+        if emb_bytes in new_embeddings:
+            return
+        new_embeddings.add(emb_bytes)
+        is_bound = is_main and main_confident
         db.add(
             InspirationFaceDetection(
                 inspiration_id=inspiration_id,
-                face_index=idx,
-                embedding=np.asarray(face["embedding"], dtype=np.float32).tobytes(),
+                face_index=len(protected) + inserted,
+                embedding=emb_bytes,
                 bbox=json.dumps(face.get("bbox", [])),
                 det_score=float(face.get("det_score", 1.0)),
-                matched_blogger_id=None,
-                match_status=None,
+                matched_blogger_id=blogger_id if is_bound else None,
+                match_status="confirmed" if is_bound else None,
             )
         )
+        inserted += 1
+        if is_bound:
+            bound = True
+
+    # 主脸：合格则绑定选定博主并锁定（confirmed）；不合格写普通记录交人工。
+    _add_face(main_face, is_main=True)
+    # 其余人脸（次脸/路人）→ 普通记录，不绑定（避免合照路人脸污染）
+    for idx, face in enumerate(faces):
+        if idx == main_idx:
+            continue
+        _add_face(face, is_main=False)
     await db.commit()
     logger.info(
         f"上传绑定博主主脸: 素材 {inspiration_id} → 博主 #{blogger_id}，"
@@ -912,4 +952,3 @@ async def run_upload_face_bind(inspiration_id: str, blogger_id: int) -> None:
                 await bind_uploaded_inspiration_face(db, inspiration_id, blogger_id)
             except Exception as e:  # noqa: BLE001 后台任务任何异常不向调用方抛出
                 logger.warning(f"上传绑定人脸后台任务失败 {inspiration_id}: {e}")
-

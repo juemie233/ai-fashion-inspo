@@ -108,7 +108,9 @@ async def test_register_batch_serial_success(client, make_image, monkeypatch):
     iid = _upload(client, make_image)
     _link(client, iid, blogger["id"])
 
-    async def fake_register(db, blogger_id, image_bytes_list, inspiration_ids=None):
+    async def fake_register(
+        db, blogger_id, image_bytes_list, inspiration_ids=None, *, commit=True
+    ):
         assert blogger_id == blogger["id"]
         assert inspiration_ids == [iid]
         return {"photos_used": 1, "warnings": []}
@@ -198,7 +200,9 @@ async def test_cluster_group_create_person_registers_and_assigns(
         detection_id = det.id
     await _seed_cluster_task([detection_id])
 
-    async def fake_register(db, blogger_id, image_bytes_list, inspiration_ids=None):
+    async def fake_register(
+        db, blogger_id, image_bytes_list, inspiration_ids=None, *, commit=True
+    ):
         db.add(
             BloggerFaceEmbedding(
                 blogger_id=blogger_id, embedding=np.zeros(512, dtype=np.float32).tobytes()

@@ -19,6 +19,13 @@ from app import router, storage
 from app.face import FaceResult
 
 
+def _vec(*values: float) -> np.ndarray:
+    """构造 512 维特征（真实 ArcFace 维度；存储层会校验维度）。"""
+    arr = np.zeros(512, dtype=np.float32)
+    arr[: len(values)] = values
+    return arr
+
+
 class StorageTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -31,8 +38,8 @@ class StorageTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_register_list_get_delete(self) -> None:
-        storage.upsert_person("p1", "小美", np.array([0.1, 0.2, 0.3], dtype=np.float32))
-        storage.upsert_person("p2", "小丽", np.array([0.4, 0.5, 0.6], dtype=np.float32))
+        storage.upsert_person("p1", "小美", _vec(0.1, 0.2, 0.3))
+        storage.upsert_person("p2", "小丽", _vec(0.4, 0.5, 0.6))
 
         persons = storage.list_persons()
         self.assertEqual([p["id"] for p in persons], ["p1", "p2"])
@@ -40,7 +47,7 @@ class StorageTest(unittest.TestCase):
         self.assertIsNone(storage.get_person("missing"))
 
         embeddings = {row["id"]: row["embedding"] for row in storage.all_embeddings()}
-        np.testing.assert_allclose(embeddings["p1"], [0.1, 0.2, 0.3], rtol=1e-6)
+        np.testing.assert_allclose(embeddings["p1"][:3], [0.1, 0.2, 0.3], rtol=1e-6)
         self.assertEqual(len(embeddings), 2)
 
         self.assertTrue(storage.delete_person("p1"))
@@ -48,13 +55,13 @@ class StorageTest(unittest.TestCase):
         self.assertIsNone(storage.get_person("p1"))
 
     def test_upsert_updates_name_and_embedding(self) -> None:
-        storage.upsert_person("p1", "旧名字", np.array([1.0, 0.0], dtype=np.float32))
-        storage.upsert_person("p1", "新名字", np.array([0.0, 1.0], dtype=np.float32))
+        storage.upsert_person("p1", "旧名字", _vec(1.0, 0.0))
+        storage.upsert_person("p1", "新名字", _vec(0.0, 1.0))
 
         self.assertEqual(storage.get_person("p1")["name"], "新名字")
         rows = storage.all_embeddings()
         self.assertEqual(len(rows), 1)
-        np.testing.assert_allclose(rows[0]["embedding"], [0.0, 1.0], rtol=1e-6)
+        np.testing.assert_allclose(rows[0]["embedding"][:2], [0.0, 1.0], rtol=1e-6)
 
     def test_register_match_delete_api_handlers(self) -> None:
         """直接调路由函数（不依赖 httpx/TestClient）：注册 → 匹配 → 删除。"""
@@ -64,7 +71,13 @@ class StorageTest(unittest.TestCase):
             return UploadFile(file=io.BytesIO(b"fake-image"), filename="face.jpg")
 
         async def fake_extract(_data: bytes) -> list[FaceResult]:
-            return [FaceResult(bbox=[1, 2, 3, 4], det_score=0.99, embedding=[1.0, 0.0])]
+            return [
+                FaceResult(
+                    bbox=[1, 2, 3, 4],
+                    det_score=0.99,
+                    embedding=_vec(1.0, 0.0).tolist(),
+                )
+            ]
 
         old_extract = router._extract_in_pool
         router._extract_in_pool = fake_extract

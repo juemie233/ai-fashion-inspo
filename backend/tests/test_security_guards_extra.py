@@ -24,6 +24,19 @@ class TestDestructiveRouteMatching:
         assert is_destructive_route("DELETE", "/api/tasks/42")
         assert is_destructive_route("POST", "/api/tags/history/7/rollback")
         assert is_destructive_route("DELETE", "/api/ai/models/some/model/path")
+        assert is_destructive_route(
+            "POST", "/api/bloggers/12/unbind-inspirations"
+        )
+        assert is_destructive_route(
+            "POST", "/api/bloggers/12/bind-face/insp-1"
+        )
+        assert is_destructive_route("POST", "/api/face-scan/confirm")
+        assert is_destructive_route(
+            "POST", "/api/face-scan/cluster/groups/3/ignore"
+        )
+        assert is_destructive_route(
+            "POST", "/api/face-scan/cluster/groups/3/create-person"
+        )
 
     def test_non_destructive_routes_do_not_match(self):
         # 可恢复操作与读接口不进清单

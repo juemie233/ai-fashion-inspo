@@ -239,7 +239,12 @@ async def test_plan_drops_blogger_when_all_clusters_filtered(
     async with async_session() as db:
         plan = await build_register_plan(db, only_with_candidates=False)
 
-    assert all(item["person_id"] != blogger_id for item in plan["items"])
+    # 所有簇都因人脸过小被过滤：仍应在 only_with_candidates=False 的清单里带原因出现，
+    # 而不是从「有候选」和「无候选」两边同时消失。
+    rows = [item for item in plan["items"] if item["person_id"] == blogger_id]
+    assert len(rows) == 1
+    assert rows[0]["clusters"] == []
+    assert rows[0]["skip_reason"]
     assert plan["summary"]["with_candidates"] == 0
     assert plan["summary"]["no_candidates"] >= 1
 

@@ -67,10 +67,12 @@ async function recheckFaceService() {
   checkingFaceService.value = true
   try {
     await loadFaceServiceStatus()
-    if (faceServiceOffline.value) {
+    if (faceService.value?.reachable) {
+      Message.success('人脸识别子服务已可用')
+    } else if (faceServiceOffline.value) {
       Message.warning(faceService.value?.message || '仍未探测到人脸识别子服务')
     } else {
-      Message.success('人脸识别子服务已可用')
+      Message.warning('暂时无法确认人脸识别子服务状态，请检查网络或稍后重试')
     }
   } finally {
     checkingFaceService.value = false
@@ -88,14 +90,20 @@ const busy = computed(
     clusterTask.value?.status === 'running' ||
     clusterTask.value?.status === 'pending',
 )
+/** 取消按钮只对 scan/match 生效；聚类任务短且后端不支持运行中取消。 */
+const cancelable = computed(() =>
+  [scanTask.value, matchTask.value].some(
+    (task) => task && ['running', 'pending'].includes(task.status),
+  ),
+)
 
-async function refreshTasks() {
+async function refreshTasks(silent = false) {
   try {
     const status = await fetchFaceScanTask()
     scanTask.value = status.scan_task
     matchTask.value = status.match_task
   } catch (e) {
-    Message.error(getApiErrorMessage(e, '获取任务状态失败'))
+    if (!silent) Message.error(getApiErrorMessage(e, '获取任务状态失败'))
   }
 }
 
@@ -136,6 +144,23 @@ async function loadAggregates() {
     pendingTotal.value = pending.total
     confirmedPersons.value = confirmed.items as PersonAggregateItem[]
     confirmedTotal.value = confirmed.total
+    // 末页处理完后 total 可能落到当前页容量以内，页码越界会得到空列表且分页隐藏；
+    // 钳制回最后一页并重拉，避免用户误以为全部处理完。
+    if (pending.items.length === 0 && pendingPage.value > 1 && pending.total > 0) {
+      const nextPage = Math.max(1, Math.ceil(pending.total / 50))
+      if (nextPage < pendingPage.value) {
+        pendingPage.value = nextPage
+        await loadAggregates()
+        return
+      }
+    }
+    if (confirmed.items.length === 0 && confirmedPage.value > 1 && confirmed.total > 0) {
+      const nextPage = Math.max(1, Math.ceil(confirmed.total / 50))
+      if (nextPage < confirmedPage.value) {
+        confirmedPage.value = nextPage
+        await loadAggregates()
+      }
+    }
   } catch (e) {
     Message.error(getApiErrorMessage(e, '加载结果失败'))
   } finally {
@@ -199,19 +224,6 @@ function handleActOnChecked(action: 'confirm' | 'reject') {
   void actOnChecked(action)
 }
 
-const { startScan, cancelTask, startMatch } = useFaceScanActions({
-  scanTask,
-  matchTask,
-  scope,
-  autoMatch,
-  starting,
-  cancelling,
-  matching,
-  detailChecked,
-  refreshTasks,
-  refreshAll,
-})
-
 /** 候选网格列数（3~6 可选，默认 6） */
 const gridColumns = ref<number>(6)
 
@@ -252,6 +264,9 @@ const {
   groupActionBusy,
   clusterAssignKind,
   clusterAssignPersonId,
+  clusterAssignOptions,
+  clusterAssignLoading,
+  loadClusterAssignOptions,
   loadClusterTask,
   startCluster,
   loadClusterGroups,
@@ -262,6 +277,21 @@ const {
   selectAllGroup,
   clearGroupChecked,
 } = useFaceClusterGroups({ loadUnmatched: () => loadUnmatched() })
+
+// 任务取消/轮询动作依赖 clusterTask，故放在聚类域之后初始化（避免 TDZ）。
+const { startScan, cancelTask, startMatch } = useFaceScanActions({
+  scanTask,
+  matchTask,
+  clusterTask,
+  scope,
+  autoMatch,
+  starting,
+  cancelling,
+  matching,
+  detailChecked,
+  refreshTasks,
+  refreshAll,
+})
 
 // ── 聚类分组：新建人物并注册 / 整组忽略 ──
 const createPersonVisible = ref(false)
@@ -341,6 +371,7 @@ async function refreshAll() {
     loadAggregates(),
     loadUnmatched(),
     loadClusterTask(),
+    loadClusterGroups(),
     reloadDetailIfOpen(),
   ])
 }
@@ -358,8 +389,15 @@ async function reloadDetailIfOpen() {
 const { start: startTaskPolling } = usePolling({
   intervalMs: 3000,
   immediate: false, // 首帧由下面 onMounted 的 refreshTasks 负责，避免重复请求
-  callback: () => {
-    if (busy.value) void refreshTasks()
+  callback: async () => {
+    if (!busy.value) return
+    const clusterWasActive =
+      clusterTask.value !== null && ['running', 'pending'].includes(clusterTask.value.status)
+    await refreshTasks(true)
+    await loadClusterTask()
+    if (clusterWasActive && !['running', 'pending'].includes(clusterTask.value?.status ?? '')) {
+      await loadClusterGroups()
+    }
   },
 })
 
@@ -375,13 +413,15 @@ const { start: startFaceServicePolling } = usePolling({
 })
 
 onMounted(async () => {
+  // 先启动定时器再串行加载首屏：若加载中组件被卸载，usePolling 的 unmounted 标记
+  // 会阻止晚到的 start() 再创建无人清理的 interval。
+  startTaskPolling()
+  startFaceServicePolling()
   await loadFaceServiceStatus()
   await refreshTasks()
   await refreshAll()
-  await loadClusterGroups()
   await loadAssignOptions()
-  startTaskPolling()
-  startFaceServicePolling()
+  await loadClusterAssignOptions()
 })
 
 // ── 结果区分页/事件回调（原为模板内联箭头函数，拆组件后收敛为命名处理函数）──
@@ -498,6 +538,7 @@ function filterOption(input: string, option: { label?: string }): boolean {
       v-model:scope="scope"
       v-model:auto-match="autoMatch"
       :busy="busy"
+      :cancelable="cancelable"
       :offline="faceServiceOffline"
       :scan-task="scanTask"
       :match-task="matchTask"
@@ -604,11 +645,11 @@ function filterOption(input: string, option: { label?: string }): boolean {
             :group-detail-loading="groupDetailLoading"
             :group-checked="groupChecked"
             :group-action-busy="groupActionBusy"
-            :assign-options="assignOptions"
-            :assign-loading="assignLoading"
+            :assign-options="clusterAssignOptions"
+            :assign-loading="clusterAssignLoading"
             :busy="busy"
             :filter-option="filterOption"
-            @load-assign-options="loadAssignOptions"
+            @load-assign-options="loadClusterAssignOptions"
             @start-cluster="startCluster"
             @toggle-group-detail="toggleGroupDetail"
             @assign-group="assignGroup"
@@ -630,7 +671,12 @@ function filterOption(input: string, option: { label?: string }): boolean {
       <div v-if="compareItem" class="compare-wrap">
         <div class="compare-col">
           <div class="compare-title">来源素材</div>
-          <img :src="largePreviewUrl(compareItem)" class="compare-source" />
+          <img
+            v-if="largePreviewUrl(compareItem)"
+            :src="largePreviewUrl(compareItem)"
+            class="compare-source"
+            alt="来源素材"
+          />
         </div>
         <div class="compare-col">
           <div class="compare-title">检测人脸（bbox 裁剪）</div>

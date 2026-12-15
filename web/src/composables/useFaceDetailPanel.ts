@@ -50,6 +50,8 @@ export function useFaceDetailPanel(opts: FaceDetailPanelDeps) {
   const detailLoading = ref(false)
   const detailChecked = ref<Set<number>>(new Set())
   const detailActionBusy = ref(false)
+  /** 明细请求代际号：切人/收起后旧响应不得写进新目标 */
+  let detailSeq = 0
 
   const selectedPerson = computed(() => {
     const [type, id] = detailKey.value.split(':')
@@ -64,10 +66,16 @@ export function useFaceDetailPanel(opts: FaceDetailPanelDeps) {
     const key = `${person.person_type}:${person.person_id}`
     if (detailKey.value === key) {
       detailKey.value = ''
+      detailSeq += 1
+      detailItems.value = []
+      detailTotal.value = 0
+      detailLoading.value = false
       detailChecked.value = new Set()
       return
     }
     detailKey.value = key
+    detailItems.value = []
+    detailTotal.value = 0
     detailChecked.value = new Set()
     detailPage.value = 1
     await loadDetail()
@@ -75,6 +83,8 @@ export function useFaceDetailPanel(opts: FaceDetailPanelDeps) {
 
   async function loadDetail() {
     if (!detailKey.value) return
+    const seq = ++detailSeq
+    const requestKey = detailKey.value
     detailLoading.value = true
     try {
       const { personType, personId } = selectedPerson.value
@@ -85,12 +95,23 @@ export function useFaceDetailPanel(opts: FaceDetailPanelDeps) {
         page: detailPage.value,
         size: 50,
       })
+      if (seq !== detailSeq || detailKey.value !== requestKey) return
       detailItems.value = data.items as DetectionItem[]
       detailTotal.value = data.total
+      if (data.items.length === 0 && detailPage.value > 1 && data.total > 0) {
+        const nextPage = Math.max(1, Math.ceil(data.total / 50))
+        if (nextPage < detailPage.value) {
+          detailPage.value = nextPage
+          await loadDetail()
+        }
+      }
     } catch (e) {
+      if (seq !== detailSeq || detailKey.value !== requestKey) return
+      detailItems.value = []
+      detailTotal.value = 0
       Message.error(getApiErrorMessage(e, '加载明细失败'))
     } finally {
-      detailLoading.value = false
+      if (seq === detailSeq) detailLoading.value = false
     }
   }
 
@@ -111,7 +132,7 @@ export function useFaceDetailPanel(opts: FaceDetailPanelDeps) {
         size: 200,
       })
       all.push(...(data.items as DetectionItem[]))
-      if (all.length >= data.total) break
+      if (all.length >= data.total || data.items.length === 0) break
       page += 1
     }
     return all

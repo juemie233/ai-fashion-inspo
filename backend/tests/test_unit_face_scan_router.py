@@ -234,6 +234,72 @@ async def test_scan_results_unmatched_mode_ignores_person_filters():
     assert data["mode"] == "unmatched"
 
 
+async def test_unmatched_returns_null_status_and_distinct_inspirations():
+    """真实未匹配人脸 match_status 为 NULL；total 必须按去重素材计。"""
+    await _insp("u1")
+    await _insp("u2")
+    await _det("u1", status=None, face_index=0)
+    await _det("u1", status=None, face_index=1)
+    await _det("u2", status=None, face_index=0)
+
+    async with async_session() as db:
+        data = await _scan_results(db, unmatched=True)
+
+    assert data["total"] == 2
+    assert len(data["items"]) == 2
+    assert {row["inspiration_id"] for row in data["items"]} == {"u1", "u2"}
+
+
+async def test_confirm_skips_missing_or_wrong_type_person():
+    """指派人物的类型/ID 不存在时不得写入 confirmed（也不能 500）。"""
+    await _insp("c-bad-person")
+    bid = await _person("只存在博主")
+    did = await _det("c-bad-person", status="pending", blogger_id=bid)
+
+    async with async_session() as db:
+        out = await rt.confirm(
+            FaceConfirmIn(
+                action="confirm",
+                items=[
+                    {
+                        "detection_id": did,
+                        "person_type": "model",
+                        "person_id": 999999,  # 不存在的目标人物
+                    }
+                ],
+            ),
+            db,
+        )
+
+    assert out["confirmed"] == 0
+    assert out["skipped"] == 1
+    async with async_session() as db:
+        det = await db.get(InspirationFaceDetection, did)
+        assert det.match_status == "pending"
+
+
+async def test_delete_person_clears_orphan_confirmed_detections():
+    """删除人物后不能留下 match_status=confirmed 但 matched_* 为空的孤儿锁定记录。"""
+    from app.services.person_service import blogger_service
+
+    bid = await _person("待删博主")
+    await _insp("del-person")
+    did = await _det("del-person", status="confirmed", blogger_id=bid, score=0.95)
+    async with async_session() as db:
+        det = await db.get(InspirationFaceDetection, did)
+        det.confidence = 0.91
+        await db.commit()
+
+    async with async_session() as db:
+        await blogger_service.delete(db, bid)
+    async with async_session() as db:
+        det = await db.get(InspirationFaceDetection, did)
+        assert det is not None
+        assert det.matched_blogger_id is None
+        assert det.match_status is None
+        assert det.confidence is None
+
+
 async def test_scan_results_person_aggregate_mode():
     await _insp("r2")
     bid = await _person("聚合博主")

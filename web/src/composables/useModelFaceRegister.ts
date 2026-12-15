@@ -13,11 +13,18 @@ interface Options {
 export function useModelFaceRegister({ personId, api }: Options) {
   const modelFaceStatus = ref<ModelFaceStatus | null>(null)
   const modelFaceBusy = ref(false)
+  let statusSeq = 0
 
   async function loadModelFaceStatus() {
+    const seq = ++statusSeq
+    const requestPersonId = personId.value
     try {
-      modelFaceStatus.value = await api.value.fetchFaceStatus(personId.value)
+      const status = await api.value.fetchFaceStatus(requestPersonId)
+      if (seq !== statusSeq || personId.value !== requestPersonId) return
+      modelFaceStatus.value = status
     } catch {
+      if (seq !== statusSeq || personId.value !== requestPersonId) return
+      modelFaceStatus.value = null
       // 人脸状态加载失败不阻塞详情页
     }
   }
@@ -44,6 +51,7 @@ export function useModelFaceRegister({ personId, api }: Options) {
   watch(
     personId,
     () => {
+      statusSeq += 1
       modelFaceStatus.value = null
       loadModelFaceStatus()
     },

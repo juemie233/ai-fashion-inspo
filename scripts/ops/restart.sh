@@ -185,7 +185,8 @@ else
   fi
   # 服务自身日志走 RotatingFileHandler（logs/face-service.log，10 MB × 3）；
   # 这里只接住 uvicorn 的启动/访问行，避免与轮转文件争同一路径。
-  ( cd face-service && nohup .venv/Scripts/python -m uvicorn app.main:app --host 0.0.0.0 --port "$FACE_PORT" > "../$LOG_DIR/face-service-bootstrap.log" 2>&1 & )
+  # 只绑回环：人脸特征是生物特征数据，主后端与子服务同机调用，不暴露到局域网。
+  ( cd face-service && nohup .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port "$FACE_PORT" > "../$LOG_DIR/face-service-bootstrap.log" 2>&1 & )
   echo "  人脸服务已启动（日志: $FACE_LOG，启动输出: $LOG_DIR/face-service-bootstrap.log）"
 fi
 

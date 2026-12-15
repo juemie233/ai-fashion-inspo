@@ -149,6 +149,7 @@ async def build_register_plan(
     candidate_counts = {int(row[0]): int(row[1]) for row in candidate_rows}
 
     items: list[dict] = []
+    covered_ids: set[int] = set()
     for blogger_id in candidate_counts:
         profile = unregistered[blogger_id]
         result = await list_face_candidates(
@@ -207,6 +208,7 @@ async def build_register_plan(
         }
         item["_rank"] = max(c["size"] * max(c["avg_det_score"], 0.01) for c in clusters)
         items.append(item)
+        covered_ids.add(blogger_id)
 
     with_candidates = len(items)
     items.sort(key=lambda item: item["_rank"], reverse=True)
@@ -215,7 +217,7 @@ async def build_register_plan(
 
     if not only_with_candidates:
         for blogger_id, profile in unregistered.items():
-            if blogger_id in candidate_counts:
+            if blogger_id in covered_ids:
                 continue
             items.append(
                 {

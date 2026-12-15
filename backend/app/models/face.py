@@ -86,9 +86,11 @@ class InspirationFaceDetection(Base):
 
     match_status 状态语义：
     - NULL：单素材「检测并匹配」/手动指派结果（素材详情页直接展示，历史行为不变）
-    - pending：批量扫描 AI 候选，未经人工审核（仅扫描审核页可见，
+     - pending：批量扫描 AI 候选，未经人工审核（仅扫描审核页可见，
       素材详情页不展示，避免「没确认却显示已关联」）
-    - confirmed：人工审核确认，已同步写入人物关联表（素材详情页展示）
+     - confirmed：人工审核确认，已同步写入人物关联表（素材详情页展示）
+     - manual：素材详情页人工指定人物（不经过扫描审核；重扫/全库匹配不得覆盖，
+       但用户仍可在详情页再次修改/解除）
     """
 
     __tablename__ = "inspiration_face_detections"

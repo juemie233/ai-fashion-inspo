@@ -10,13 +10,14 @@ import contextlib
 import logging
 from datetime import datetime
 
-from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.inspiration import Inspiration
+from app.models.face import InspirationFaceDetection
 from app.models.person import (
     Blogger,
     InspirationBlogger,
@@ -660,6 +661,24 @@ class PersonServiceBase:
         if person.avatar_path:
             photo_paths.append(person.avatar_path)
 
+        # 删除人物前把指向它的人脸检测记录回退为未匹配：外键 SET NULL 只会
+        # 清 matched_* 而保留 match_status='confirmed'，会留下不可操作、不可
+        # 再匹配的孤儿锁定记录（且全库匹配会跳过 confirmed）。
+        face_col = (
+            InspirationFaceDetection.matched_blogger_id
+            if self.link_id_field == "blogger_id"
+            else InspirationFaceDetection.matched_model_id
+        )
+        await db.execute(
+            update(InspirationFaceDetection)
+            .where(face_col == person_id)
+            .values(
+                matched_blogger_id=None,
+                matched_model_id=None,
+                match_status=None,
+                confidence=None,
+            )
+        )
         await db.delete(person)
         await db.commit()
 
@@ -1555,4 +1574,26 @@ class PersonServiceBase:
                 self._link_id_col() == person_id,
             )
         )
-        return result.rowcount > 0
+        if result.rowcount <= 0:
+            return False
+        # 通用解绑同样要把该素材里识别为此人的人脸回退为未匹配；否则
+        # matched 状态仍指向人物，形成「素材已解绑但人脸仍确认」的残留。
+        face_col = (
+            InspirationFaceDetection.matched_blogger_id
+            if self.link_id_field == "blogger_id"
+            else InspirationFaceDetection.matched_model_id
+        )
+        await db.execute(
+            update(InspirationFaceDetection)
+            .where(
+                InspirationFaceDetection.inspiration_id == inspiration_id,
+                face_col == person_id,
+            )
+            .values(
+                matched_blogger_id=None,
+                matched_model_id=None,
+                match_status=None,
+                confidence=None,
+            )
+        )
+        return True

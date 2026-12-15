@@ -84,6 +84,7 @@ const selectedTotal = computed(
             v-model:file-list="faceFileList"
             multiple
             :max="5"
+            :auto-upload="false"
             accept="image/*"
             list-type="picture-card"
             show-remove-button

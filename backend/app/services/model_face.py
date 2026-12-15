@@ -86,8 +86,9 @@ async def register_model_face(
             warnings.append(f"照片 {photo.file_path} 读取失败（{e}），已跳过")
             return None
 
-    for photo in photos:
-        data = await _read(photo)
+    # 真正并发读取（Semaphore 限流）；此前 for + await 是串行读，信号量没有意义。
+    read_results = await asyncio.gather(*(_read(photo) for photo in photos))
+    for data in read_results:
         if data:
             image_bytes_list.append(data)
     if not image_bytes_list:
@@ -162,6 +163,8 @@ async def register_model_face(
 
 async def get_model_face_status(db: AsyncSession, model_id: int) -> dict:
     """查询模特人脸特征注册状态。"""
+    if await db.get(Model, model_id) is None:
+        raise HTTPException(status_code=404, detail="模特未找到")
     record = await db.execute(
         select(ModelFaceEmbedding).where(ModelFaceEmbedding.model_id == model_id)
     )

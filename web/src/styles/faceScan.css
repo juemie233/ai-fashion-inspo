@@ -52,7 +52,7 @@
 
 .face-scan-page .detail-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(var(--face-grid-cols, 6), 1fr);
   gap: 8px;
 }
 
@@ -134,6 +134,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 12px;
 }
 

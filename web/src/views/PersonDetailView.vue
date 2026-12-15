@@ -174,6 +174,7 @@ const {
   enriching,
   faceCandidates,
   faceCandidatesLoading,
+  faceCandidatesError,
   faceCandidatesVisible,
   faceRegistering,
   hasFaceCandidates,
@@ -455,6 +456,7 @@ watch(
     <PersonFaceCandidatesModal
       :visible="faceCandidatesVisible"
       :loading="faceCandidatesLoading"
+      :error="faceCandidatesError"
       :registering="faceRegistering"
       :candidates="faceCandidates"
       :person-name="detail?.name ?? ''"
