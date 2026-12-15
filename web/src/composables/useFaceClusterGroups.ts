@@ -54,6 +54,7 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
   const clusterAssignLoading = ref(false)
   let groupsSeq = 0
   let groupDetailSeq = 0
+  let clusterAssignOptionsSeq = 0
   let disposed = false
   if (getCurrentScope()) {
     onScopeDispose(() => {
@@ -74,13 +75,22 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
 
   /** 加载聚类 tab 的人物候选（按当前 clusterAssignKind） */
   async function loadClusterAssignOptions() {
+    const seq = ++clusterAssignOptionsSeq
+    const requestKind = clusterAssignKind.value
+    const api = requestKind === 'blogger' ? bloggersApi : modelsApi
+    const isCurrent = () =>
+      seq === clusterAssignOptionsSeq && clusterAssignKind.value === requestKind
     clusterAssignLoading.value = true
+    // 候选开始加载即让旧类型下的已选人物失效：新候选返回前或加载失败时，
+    // 都不能用旧 personId 配新 person_type 发起指派（成功后仍按原逻辑清空，语义一致）
+    clusterAssignPersonId.value = undefined
     try {
-      const api = clusterAssignKind.value === 'blogger' ? bloggersApi : modelsApi
       const all: Array<{ id: number; name: string }> = []
       let page = 1
       while (true) {
         const { items, total } = await api.fetchList({ page, size: 200, sort: 'name' })
+        // 翻页途中切换了人物类型或发起了新加载：立即停止翻页，旧候选整体丢弃
+        if (!isCurrent()) return
         all.push(...items)
         if (all.length >= total || items.length === 0) break
         page += 1
@@ -88,10 +98,13 @@ export function useFaceClusterGroups(options: UseFaceClusterGroupsOptions) {
       clusterAssignOptions.value = all.map((p) => ({ label: p.name, value: p.id }))
       clusterAssignPersonId.value = undefined
     } catch (e) {
+      // 过期请求（已切到另一人物类型或已有新加载）不能弹旧错误、不能清空新候选
+      if (!isCurrent()) return
       clusterAssignOptions.value = []
       Message.error(getApiErrorMessage(e, '加载人物候选失败'))
     } finally {
-      clusterAssignLoading.value = false
+      // loading 只由最新请求复位；过期请求的 finally 不能提前结束还在途的新请求 loading
+      if (seq === clusterAssignOptionsSeq) clusterAssignLoading.value = false
     }
   }
 

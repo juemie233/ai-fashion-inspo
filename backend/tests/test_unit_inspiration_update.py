@@ -55,6 +55,14 @@ async def test_update_plain_fields(client, upload):
     # 没改质量状态时不应写人工来源
     assert row.quality_reviewed_by != "human"
 
+    # 普通素材仍可人工清掉疑似 AI 标记（只有 generated 是铁律）
+    async with async_session() as db:
+        await inspiration_update.update_inspiration(
+            db, insp_id, InspirationUpdate(is_ai_generated=False)
+        )
+        await db.commit()
+    assert (await _reload(insp_id)).is_ai_generated is False
+
 
 async def test_update_quality_status_records_human_and_clears_reason(client, upload):
     """翻案：记 human；approved/pending 清空原因；rejected 用显式原因。"""
@@ -156,3 +164,80 @@ async def test_batch_update_fields_and_quality_reason_reset(client, upload):
         assert row.quality_reason is None  # 旧拒绝原因被清掉
         assert row.quality_reviewed_by == "human"
         assert row.is_ai_generated is False
+
+
+@pytest.mark.parametrize("explicit_ai", [None, False, True])
+async def test_batch_update_to_generated_forces_ai_flag(client, upload, explicit_ai):
+    """批量把来源改成 generated：is_ai_generated 必须为 True（显式传 False 也不行）。
+
+    回归：批量 UPDATE 的 CASE 按**旧** source_type 求值，旧行是 manual_upload 时
+    即便目标来源写成 generated 也会落成非 AI，造出「generated + 非 AI」非法组合。
+    """
+    insp_a = upload().json()["id"]
+    insp_b = upload().json()["id"]
+
+    async with async_session() as db:
+        result = await inspiration_update.batch_update_inspirations(
+            db,
+            [insp_a, insp_b],
+            source_type="generated",
+            is_ai_generated=explicit_ai,
+        )
+
+    assert result == {"updated": 2, "favorite_changed": 0}
+    async with async_session() as db:
+        rows = (
+            await db.execute(
+                select(Inspiration).where(Inspiration.id.in_([insp_a, insp_b]))
+            )
+        ).scalars().all()
+    assert len(rows) == 2
+    for row in rows:
+        assert row.source_type == "generated"
+        assert row.is_ai_generated is True
+
+
+async def test_batch_update_generated_ai_guard_keeps_other_fields(client, upload):
+    """批量取消 AI 标记：已有 generated 行保持 True，其余行清掉，其它字段照常更新。"""
+    gen_id = upload().json()["id"]
+    normal_id = upload().json()["id"]
+    async with async_session() as db:
+        row = await db.get(Inspiration, gen_id)
+        row.source_type = "generated"
+        row.is_ai_generated = True
+        other = await db.get(Inspiration, normal_id)
+        other.is_ai_generated = True
+        await db.commit()
+
+    async with async_session() as db:
+        result = await inspiration_update.batch_update_inspirations(
+            db, [gen_id, normal_id], rating=5, is_ai_generated=False
+        )
+
+    assert result == {"updated": 2, "favorite_changed": 0}
+    async with async_session() as db:
+        gen = await db.get(Inspiration, gen_id)
+        normal = await db.get(Inspiration, normal_id)
+    assert gen.is_ai_generated is True  # 铁律：本地出图不能被翻成非 AI
+    assert gen.rating == 5  # 其它字段照常生效
+    assert gen.source_type == "generated"  # 未传 source_type 时不动来源
+    assert normal.is_ai_generated is False
+    assert normal.rating == 5
+
+
+async def test_update_generated_legacy_row_with_false_heals_ai_flag(client, upload):
+    """单条 PATCH：历史非法数据（generated + 非 AI）显式传 False 时被钉回 True。"""
+    insp_id = upload().json()["id"]
+    async with async_session() as db:
+        row = await db.get(Inspiration, insp_id)
+        row.source_type = "generated"
+        row.is_ai_generated = False
+        await db.commit()
+
+    async with async_session() as db:
+        updated = await inspiration_update.update_inspiration(
+            db, insp_id, InspirationUpdate(is_ai_generated=False)
+        )
+        await db.commit()
+        assert updated.is_ai_generated is True
+    assert (await _reload(insp_id)).is_ai_generated is True

@@ -14,6 +14,7 @@ import { fetchAppRelease, getApiBaseUrl, type AppRelease } from '../services/api
 import { useInspirationStore } from '../hooks/useInspirations'
 import {
   buildUpdatePrompt,
+  isApkAvailable,
   isNewerVersion,
   loadDismissedCode,
   markChecked,
@@ -47,7 +48,7 @@ export default function UpdateChecker() {
       const release = fetched
 
       // 发布清单可能先于 APK 上传；安装包不存在时不要弹无法完成的更新提示。
-      if (release.apk_available === false) return
+      if (!isApkAvailable(release)) return
 
       const current = currentVersionCode()
       if (!isNewerVersion(release.version_code, current)) return

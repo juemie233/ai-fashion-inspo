@@ -195,7 +195,10 @@ async def create_inspiration_from_file(
             media_type="image",
             quality_status=quality_status,
             quality_reviewed_by=quality_reviewed_by,
-            is_ai_generated=is_ai_generated,
+            # 不变量：source_type='generated'（本地出图）是确定的 AI 生成，必须同时打标。
+            # 这里的 source_type 默认就是 generated、is_ai_generated 默认 False，
+            # 不兜底会直接落出「generated + 非 AI」的非法组合。
+            is_ai_generated=is_ai_generated or source_type == "generated",
             is_pornographic=is_pornographic,
             generation_run_id=generation_run_id,
             caption=caption,
@@ -293,6 +296,8 @@ async def create_inspiration(
             content_hash=content_hash,
             media_type=media_type,
             quality_status=quality_status,
+            # 不变量：来源是本地出图（generated）的素材必须标记为 AI 生成
+            is_ai_generated=source_type == "generated",
             scraper_task_id=scraper_task_id,
         )
         db.add(inspiration)
@@ -453,6 +458,8 @@ async def create_inspiration_from_url(
             content_hash=content_hash,
             media_type=media_type,
             quality_status="pending",
+            # 不变量：来源是本地出图（generated）的素材必须标记为 AI 生成
+            is_ai_generated=source_type == "generated",
             scraper_task_id=scraper_task_id,
         )
         db.add(inspiration)

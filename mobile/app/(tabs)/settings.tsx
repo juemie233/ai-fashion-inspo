@@ -16,7 +16,7 @@
  * - **缓存清理**：清离线缓存 + 图片内存/磁盘缓存（清完图片会重新下载）。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Alert,
   KeyboardAvoidingView,
@@ -55,7 +55,12 @@ import {
 } from '../../utils/offlineCache'
 import { copyText, readClipboard } from '../../utils/clipboard'
 import { fetchAppRelease } from '../../services/api'
-import { buildUpdatePrompt, isNewerVersion, resolveDownloadUrl } from '../../utils/appUpdate'
+import {
+  buildUpdatePrompt,
+  isApkAvailable,
+  isNewerVersion,
+  resolveDownloadUrl,
+} from '../../utils/appUpdate'
 import { notificationsEnabled, setNotificationsEnabled } from '../../utils/notify'
 import { currentVersionCode } from '../../components/UpdateChecker'
 import appConfig from '../../app.json'
@@ -104,11 +109,13 @@ export default function SettingsScreen() {
   const [updateHint, setUpdateHint] = useState('')
   /** 任务完成提醒开关（默认开；存 AsyncStorage） */
   const [notifyOn, setNotifyOn] = useState(true)
+  /** 用户是否已手动切过开关：异步回读的旧值回来时不能覆盖用户刚做的选择 */
+  const notifyTouchedRef = useRef(false)
 
   useEffect(() => {
     let alive = true
     void notificationsEnabled().then((on) => {
-      if (alive) setNotifyOn(on)
+      if (alive && !notifyTouchedRef.current) setNotifyOn(on)
     })
     return () => {
       alive = false
@@ -205,6 +212,12 @@ export default function SettingsScreen() {
       if (!isNewerVersion(release.version_code, currentVersionCode())) {
         setUpdateState('latest')
         setUpdateHint(`已是最新版本 v${appConfig.expo.version}`)
+        return
+      }
+      // 发布清单可能先于 APK 上传：安装包未就绪时不弹无法完成的下载提示（与启动检查同一口径）
+      if (!isApkAvailable(release)) {
+        setUpdateState('newer')
+        setUpdateHint(`发现新版本 v${release.version}，但安装包尚未就绪，请稍后再试`)
         return
       }
       setUpdateState('newer')
@@ -420,6 +433,7 @@ export default function SettingsScreen() {
                 <Switch
                   value={notifyOn}
                   onValueChange={(next) => {
+                    notifyTouchedRef.current = true
                     setNotifyOn(next)
                     void setNotificationsEnabled(next)
                   }}

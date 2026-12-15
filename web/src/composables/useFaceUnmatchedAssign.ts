@@ -34,6 +34,7 @@ export function useFaceUnmatchedAssign(opts: FaceUnmatchedAssignDeps) {
   const assignLoading = ref(false)
   const assigning = ref(false)
   let unmatchedSeq = 0
+  let assignOptionsSeq = 0
 
   async function loadUnmatched() {
     const seq = ++unmatchedSeq
@@ -68,13 +69,21 @@ export function useFaceUnmatchedAssign(opts: FaceUnmatchedAssignDeps) {
 
   /** 拉取人物选择候选（博主/模特全量，排除无意义项） */
   async function loadAssignOptions() {
+    const seq = ++assignOptionsSeq
+    const requestKind = assignKind.value
+    const api = requestKind === 'blogger' ? bloggersApi : modelsApi
+    const isCurrent = () => seq === assignOptionsSeq && assignKind.value === requestKind
     assignLoading.value = true
+    // 候选开始加载即让旧类型下的已选人物失效：新候选返回前或加载失败时，
+    // 都不能用旧 personId 配新 person_type 发起指派（成功后仍按原逻辑清空，语义一致）
+    assignPersonId.value = undefined
     try {
-      const api = assignKind.value === 'blogger' ? bloggersApi : modelsApi
       const all: Array<{ id: number; name: string }> = []
       let page = 1
       while (true) {
         const { items, total } = await api.fetchList({ page, size: 200, sort: 'name' })
+        // 翻页途中切换了人物类型或发起了新加载：立即停止翻页，旧候选整体丢弃
+        if (!isCurrent()) return
         all.push(...items)
         if (all.length >= total || items.length === 0) break
         page += 1
@@ -82,10 +91,13 @@ export function useFaceUnmatchedAssign(opts: FaceUnmatchedAssignDeps) {
       assignOptions.value = all.map((p) => ({ label: p.name, value: p.id }))
       assignPersonId.value = undefined
     } catch (e) {
+      // 过期请求（已切到另一人物类型或已有新加载）不能弹旧错误、不能清空新候选
+      if (!isCurrent()) return
       assignOptions.value = []
       Message.error(getApiErrorMessage(e, '加载人物候选失败'))
     } finally {
-      assignLoading.value = false
+      // loading 只由最新请求复位；过期请求的 finally 不能提前结束还在途的新请求 loading
+      if (seq === assignOptionsSeq) assignLoading.value = false
     }
   }
 

@@ -53,6 +53,8 @@ export default function GenerateRunScreen() {
   const styles = useStyles(makeStyles)
   const apiBaseUrl = useInspirationStore((s) => s.apiBaseUrl)
   const runId = Number(id)
+  /** 路由里的批次 id 必须是正整数；非法 id 不发请求，直接展示「批次不存在」 */
+  const hasValidRunId = Number.isInteger(runId) && runId > 0
   const { width } = useWindowDimensions()
   const columns = gridColumns(width)
 
@@ -60,6 +62,8 @@ export default function GenerateRunScreen() {
   const [candidates, setCandidates] = useState<GenerateCandidate[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  /** 批次不存在（非法 id 或后端 404）：展示空态，不给无意义的「重试」 */
+  const [notFound, setNotFound] = useState(false)
   /** 全屏预览的图片地址 */
   const [viewerUri, setViewerUri] = useState<string | null>(null)
   /** 后端给的最新档位展示名（拉不到时用内置兜底） */
@@ -72,18 +76,27 @@ export default function GenerateRunScreen() {
   const [busy, setBusy] = useState(false)
   /** 上一次批次状态：轮询到 running→done 时只发一次通知 */
   const prevStatusRef = useRef<string | null>(null)
+  /** 请求序号：过期响应（慢请求晚到）一律丢弃，避免状态回退与重复通知 */
+  const requestSeqRef = useRef(0)
+  /** 是否有请求在途：轮询 tick 在上一轮未返回时跳过，慢网下不叠发请求 */
+  const inFlightRef = useRef(false)
 
   const load = useCallback(async () => {
-    if (!Number.isFinite(runId)) {
-      setError('批次不存在')
+    if (!hasValidRunId) {
+      setNotFound(true)
       setLoading(false)
       return
     }
+    const seq = ++requestSeqRef.current
+    inFlightRef.current = true
     try {
       const detail = await fetchGenerateRun(runId)
+      // 过期响应：已有更新的请求发起了，这份结果不能覆盖当前状态
+      if (seq !== requestSeqRef.current) return
       setRun(detail.run)
       setCandidates(detail.candidates)
       setError('')
+      setNotFound(false)
       // 完成时提醒一次（用户可能已经切走等图）；用 ref 记录上一次状态，避免每 3 秒重复发
       const prev = prevStatusRef.current
       const next = detail.run?.status ?? null
@@ -95,28 +108,45 @@ export default function GenerateRunScreen() {
           void notifyTaskDone('出图失败', detail.run?.error || '可回到出图页查看失败原因')
         }
       }
-    } catch {
-      setError('加载失败，请检查网络或后端服务')
+    } catch (e) {
+      if (seq !== requestSeqRef.current) return
+      const status = (e as { response?: { status?: number } })?.response?.status
+      if (status === 404) {
+        // 批次已被丢弃或原本就不存在：没有可重试的动作
+        setNotFound(true)
+        setError('')
+      } else {
+        setError('加载失败，请检查网络或后端服务')
+      }
     } finally {
-      setLoading(false)
+      // 只有最新请求才允许复位加载态与在途标记（过期请求晚到时不碰）
+      if (seq === requestSeqRef.current) {
+        inFlightRef.current = false
+        setLoading(false)
+      }
     }
-  }, [runId])
+  }, [hasValidRunId, runId])
 
   useEffect(() => {
+    if (!hasValidRunId) return
     void load()
-  }, [load])
+  }, [hasValidRunId, load])
 
   /** 未完成的批次每 3 秒刷新一次：出图通常 6~20 秒，停在「0/1 张」会让人以为没提交成功 */
-  const active = Boolean(run && (run.status === 'queued' || run.status === 'running'))
+  const active =
+    hasValidRunId && Boolean(run && (run.status === 'queued' || run.status === 'running'))
   useEffect(() => {
     if (!active) return
     const timer = setInterval(() => {
+      // 上一轮请求还没回来就跳过本轮：避免慢网下请求叠发、响应乱序
+      if (inFlightRef.current) return
       void load()
     }, 3000)
     return () => clearInterval(timer)
   }, [active, load])
 
   useEffect(() => {
+    if (!hasValidRunId) return
     // 档位名从后端取（单一来源）；失败不打断详情，回退内置表
     let alive = true
     void fetchGenerateModelLabels()
@@ -127,7 +157,7 @@ export default function GenerateRunScreen() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [hasValidRunId])
 
   const toggleSelect = (filename: string) => {
     setSelected((prev) =>
@@ -197,6 +227,22 @@ export default function GenerateRunScreen() {
           },
         },
       ],
+    )
+  }
+
+  // 批次不存在（非法 id 或后端 404）：空态 + 返回，不给永远失败的重试
+  if (!hasValidRunId || notFound) {
+    return (
+      <View style={styles.container}>
+        <EmptyState
+          testID="run-not-found"
+          icon="alert-circle-outline"
+          title="批次不存在"
+          description="这个出图批次可能已被丢弃，或链接里的编号不正确"
+          actionLabel="返回"
+          onAction={() => router.back()}
+        />
+      </View>
     )
   }
 

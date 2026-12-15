@@ -9,6 +9,10 @@
  * - 后端 total 虚高但返回空页时必须停止翻页（否则无限循环）；
  * - 最新请求失败要清空半截数据并提示，loading 要复位；
  * - 人物候选加载失败要提示并清空候选；成功时清空旧指派目标。
+ * - 快速切换人物类型（博主 ↔ 模特）时旧候选响应（成功/失败）必须丢弃，不能覆盖新类型
+ *   的候选、清掉已选人物或弹旧错误，loading 只由最新请求复位。
+ * - 切换类型触发新候选加载时，旧类型下已选人物立即失效（新候选返回前或加载失败时
+ *   都不能用旧 personId 配新 person_type 指派），新候选返回后恢复可选/可指派。
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -229,6 +233,180 @@ describe('useFaceUnmatchedAssign 补缺', () => {
       expect(mocks.bloggerFetchList).toHaveBeenCalledTimes(1)
       expect(api.assignOptions.value).toEqual([])
       expect(api.assignLoading.value).toBe(false)
+    })
+
+    it('快速切换人物类型：旧博主候选迟到不覆盖模特候选，也不清掉已选人物、不再继续翻页', async () => {
+      const bloggerReq = deferred<{ items: unknown[]; total: number }>()
+      const modelReq = deferred<{ items: unknown[]; total: number }>()
+      mocks.bloggerFetchList.mockReturnValueOnce(bloggerReq.promise)
+      mocks.modelFetchList.mockReturnValueOnce(modelReq.promise)
+      const { api } = makeApi()
+
+      const bloggerPending = api.loadAssignOptions()
+      expect(api.assignLoading.value).toBe(true)
+      api.assignKind.value = 'model'
+      const modelPending = api.loadAssignOptions()
+      expect(api.assignLoading.value).toBe(true)
+
+      modelReq.resolve({ items: [{ id: 7, name: '模特甲' }], total: 1 })
+      await modelPending
+      expect(api.assignOptions.value).toEqual([{ label: '模特甲', value: 7 }])
+      expect(api.assignLoading.value).toBe(false)
+
+      // 用户已在「职业模特」下选好人物；随后旧博主候选才返回（total 虚高，若未丢弃还会继续翻页）
+      api.assignPersonId.value = 7
+      bloggerReq.resolve({ items: [{ id: 1, name: '博主甲' }], total: 400 })
+      await bloggerPending
+
+      expect(api.assignOptions.value).toEqual([{ label: '模特甲', value: 7 }])
+      // 旧响应不能清掉新类型下已选好的人物，否则会出现 person_type=model + 博主 id 的误指派
+      expect(api.assignPersonId.value).toBe(7)
+      expect(mocks.bloggerFetchList).toHaveBeenCalledTimes(1)
+      expect(mocks.error).not.toHaveBeenCalled()
+      expect(api.assignLoading.value).toBe(false)
+    })
+
+    it('过期候选失败被丢弃：不弹旧错误、不清空新候选，loading 等最新请求收尾', async () => {
+      const bloggerReq = deferred<{ items: unknown[]; total: number }>()
+      const modelReq = deferred<{ items: unknown[]; total: number }>()
+      mocks.bloggerFetchList.mockReturnValueOnce(bloggerReq.promise)
+      mocks.modelFetchList.mockReturnValueOnce(modelReq.promise)
+      const { api } = makeApi()
+
+      const bloggerPending = api.loadAssignOptions()
+      api.assignKind.value = 'model'
+      const modelPending = api.loadAssignOptions()
+      expect(api.assignLoading.value).toBe(true)
+
+      bloggerReq.reject(API_DETAIL)
+      await bloggerPending
+      await flush()
+
+      // 新请求仍在途：旧请求的 finally 不能提前复位 loading，也不能弹旧错误
+      expect(api.assignLoading.value).toBe(true)
+      expect(mocks.error).not.toHaveBeenCalled()
+
+      modelReq.resolve({ items: [{ id: 7, name: '模特甲' }], total: 1 })
+      await modelPending
+      expect(api.assignOptions.value).toEqual([{ label: '模特甲', value: 7 }])
+      expect(api.assignLoading.value).toBe(false)
+    })
+
+    it('kind 已切换但未发起新加载：旧成功响应按 kind 不匹配丢弃并复位 loading', async () => {
+      const pending = deferred<{ items: unknown[]; total: number }>()
+      mocks.bloggerFetchList.mockReturnValueOnce(pending.promise)
+      const { api } = makeApi()
+
+      const load = api.loadAssignOptions()
+      api.assignKind.value = 'model'
+      pending.resolve({ items: [{ id: 1, name: '博主甲' }], total: 1 })
+      await load
+
+      expect(api.assignOptions.value).toEqual([])
+      expect(mocks.error).not.toHaveBeenCalled()
+      expect(api.assignLoading.value).toBe(false)
+    })
+
+    it('kind 已切换但未发起新加载：旧失败响应也不弹错误并复位 loading', async () => {
+      const pending = deferred<{ items: unknown[]; total: number }>()
+      mocks.bloggerFetchList.mockReturnValueOnce(pending.promise)
+      const { api } = makeApi()
+
+      const load = api.loadAssignOptions()
+      api.assignKind.value = 'model'
+      pending.reject(API_DETAIL)
+      await load
+
+      expect(mocks.error).not.toHaveBeenCalled()
+      expect(api.assignOptions.value).toEqual([])
+      expect(api.assignLoading.value).toBe(false)
+    })
+
+    it('同类型并发重新加载：旧响应迟到不覆盖新候选、不清已选人物，loading 由最新请求收尾', async () => {
+      const oldReq = deferred<{ items: unknown[]; total: number }>()
+      const newReq = deferred<{ items: unknown[]; total: number }>()
+      mocks.bloggerFetchList.mockReturnValueOnce(oldReq.promise).mockReturnValueOnce(newReq.promise)
+      const { api } = makeApi()
+
+      const oldPending = api.loadAssignOptions()
+      const newPending = api.loadAssignOptions()
+
+      newReq.resolve({ items: [{ id: 2, name: '博主乙' }], total: 1 })
+      await newPending
+      expect(api.assignOptions.value).toEqual([{ label: '博主乙', value: 2 }])
+      expect(api.assignLoading.value).toBe(false)
+
+      api.assignPersonId.value = 2
+      oldReq.resolve({ items: [{ id: 1, name: '博主甲' }], total: 1 })
+      await oldPending
+
+      expect(api.assignOptions.value).toEqual([{ label: '博主乙', value: 2 }])
+      expect(api.assignPersonId.value).toBe(2)
+      expect(api.assignLoading.value).toBe(false)
+    })
+
+    it('切换类型发起新候选加载：旧选择立即清空且无法指派，新候选返回后可正常选择并指派', async () => {
+      mocks.bloggerFetchList.mockResolvedValueOnce({
+        items: [{ id: 1, name: '博主甲' }],
+        total: 1,
+      })
+      const { api, refreshAll } = makeApi()
+      await api.loadAssignOptions()
+      api.assignPersonId.value = 1
+      api.unmatchedChecked.value = new Set([11, 12])
+
+      // 切到职业模特，新候选请求挂起
+      const modelReq = deferred<{ items: unknown[]; total: number }>()
+      mocks.modelFetchList.mockReturnValueOnce(modelReq.promise)
+      api.assignKind.value = 'model'
+      const modelPending = api.loadAssignOptions()
+
+      // 旧类型下的选择立即失效；挂起期间不能拿旧 personId 配新 person_type 指派
+      expect(api.assignPersonId.value).toBeUndefined()
+      expect(api.assignLoading.value).toBe(true)
+      await api.assignUnmatched()
+      expect(mocks.warning).toHaveBeenCalledWith('请选择要指派的人物')
+      expect(mocks.confirmFaceScan).not.toHaveBeenCalled()
+
+      // 新候选返回后恢复可选/可指派
+      modelReq.resolve({ items: [{ id: 7, name: '模特甲' }], total: 1 })
+      await modelPending
+      expect(api.assignOptions.value).toEqual([{ label: '模特甲', value: 7 }])
+      expect(api.assignLoading.value).toBe(false)
+      api.assignPersonId.value = 7
+      await api.assignUnmatched()
+      expect(mocks.confirmFaceScan).toHaveBeenCalledWith('confirm', [
+        { detection_id: 11, person_type: 'model', person_id: 7 },
+        { detection_id: 12, person_type: 'model', person_id: 7 },
+      ])
+      expect(refreshAll).toHaveBeenCalledTimes(1)
+    })
+
+    it('切换类型后新候选加载失败：旧选择保持失效，仍无法用旧 personId 指派', async () => {
+      mocks.bloggerFetchList.mockResolvedValueOnce({
+        items: [{ id: 1, name: '博主甲' }],
+        total: 1,
+      })
+      const { api } = makeApi()
+      await api.loadAssignOptions()
+      api.assignPersonId.value = 1
+      api.unmatchedChecked.value = new Set([11])
+
+      const modelReq = deferred<{ items: unknown[]; total: number }>()
+      mocks.modelFetchList.mockReturnValueOnce(modelReq.promise)
+      api.assignKind.value = 'model'
+      const modelPending = api.loadAssignOptions()
+      expect(api.assignPersonId.value).toBeUndefined()
+
+      modelReq.reject(API_DETAIL)
+      await modelPending
+
+      expect(api.assignOptions.value).toEqual([])
+      expect(mocks.error).toHaveBeenCalledWith('后端说明')
+      expect(api.assignPersonId.value).toBeUndefined()
+      await api.assignUnmatched()
+      expect(mocks.warning).toHaveBeenCalledWith('请选择要指派的人物')
+      expect(mocks.confirmFaceScan).not.toHaveBeenCalled()
     })
   })
 

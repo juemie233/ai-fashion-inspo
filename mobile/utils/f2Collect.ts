@@ -20,6 +20,20 @@ export interface F2CollectsLike {
   cookie_source: string | null
 }
 
+/** 数值字段归一：null / 空串 / 非数字 / 布尔都按「缺失」返回 null，交给调用方回退
+ *
+ * 不能直接用 `Number.isFinite(Number(raw.x))`：`Number(null)` 与 `Number('')` 都是 0，
+ * 会把「后端没给」误当成「后端明确给了 0」。
+ */
+function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
 /** 把后端 `/scraper/f2-collects` 的响应归一：缺字段兜底、total 缺失时按夹数累加 */
 export function normalizeCollects(data: unknown): F2CollectsLike {
   const raw = (data ?? {}) as {
@@ -34,7 +48,7 @@ export function normalizeCollects(data: unknown): F2CollectsLike {
       return {
         id: String(folder.id ?? ''),
         name: String(folder.name ?? ''),
-        total: Number.isFinite(Number(folder.total)) ? Number(folder.total) : 0,
+        total: toFiniteNumber(folder.total) ?? 0,
       }
     })
     .filter((folder) => folder.id !== '')
@@ -42,10 +56,8 @@ export function normalizeCollects(data: unknown): F2CollectsLike {
   const summed = folders.reduce((sum, folder) => sum + folder.total, 0)
   return {
     folders,
-    total_folders: Number.isFinite(Number(raw.total_folders))
-      ? Number(raw.total_folders)
-      : folders.length,
-    total_works: Number.isFinite(Number(raw.total_works)) ? Number(raw.total_works) : summed,
+    total_folders: toFiniteNumber(raw.total_folders) ?? folders.length,
+    total_works: toFiniteNumber(raw.total_works) ?? summed,
     cookie_source: typeof raw.cookie_source === 'string' ? raw.cookie_source : null,
   }
 }

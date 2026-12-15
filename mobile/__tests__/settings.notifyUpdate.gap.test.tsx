@@ -114,6 +114,31 @@ describe('任务完成提醒开关', () => {
 
     expect(screen.getByRole('switch').props.value).toBe(true)
   })
+
+  it('异步回读未落定前用户已切换开关：旧读取不覆盖用户选择（开关不回弹）', async () => {
+    let resolveRead!: (value: string | null) => void
+    ;(AsyncStorage.getItem as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveRead = resolve
+        }),
+    )
+    await renderReady()
+
+    // 存储里原本是「开」的读取还挂起，用户先把开关关掉
+    fireEvent(screen.getByRole('switch'), 'change', { nativeEvent: { value: false } })
+    expect(screen.getByRole('switch').props.value).toBe(false)
+    await waitFor(async () => expect(await AsyncStorage.getItem(NOTIFY_KEY)).toBe('0'))
+
+    // 旧读取此刻才返回「开」：不能把用户刚关掉的开关覆盖回 true
+    await act(async () => {
+      resolveRead('1')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('switch').props.value).toBe(false)
+    expect(await AsyncStorage.getItem(NOTIFY_KEY)).toBe('0')
+  })
 })
 
 describe('手动检查更新', () => {
@@ -166,6 +191,50 @@ describe('手动检查更新', () => {
         'http://192.168.31.142:18888/api/app/download?version=0.11.0',
       ),
     )
+  })
+
+  it('新版本已发布但安装包未就绪（apk_available=false）：只给行内提示，不弹无法完成的下载窗', async () => {
+    api.fetchAppRelease.mockResolvedValue(release({ apk_available: false }))
+    await renderReady()
+
+    fireEvent.press(screen.getByText('检查更新'))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('发现新版本 v0.11.0，但安装包尚未就绪，请稍后再试'),
+      ).toBeTruthy(),
+    )
+    expect(Alert.alert).not.toHaveBeenCalled()
+    expect(Linking.openURL).not.toHaveBeenCalled()
+  })
+
+  it('同版本且安装包未就绪：仍提示已是最新版本，不误报「安装包尚未就绪」', async () => {
+    api.fetchAppRelease.mockResolvedValue(
+      release({
+        version: CURRENT_VERSION,
+        version_code: CURRENT_VERSION_CODE,
+        apk_available: false,
+      }),
+    )
+    await renderReady()
+
+    fireEvent.press(screen.getByText('检查更新'))
+
+    await waitFor(() =>
+      expect(screen.getByText(`已是最新版本 v${CURRENT_VERSION}`)).toBeTruthy(),
+    )
+    expect(screen.queryByText(/安装包尚未就绪/)).toBeNull()
+    expect(Alert.alert).not.toHaveBeenCalled()
+  })
+
+  it('旧后端未返回 apk_available 字段：仍按可更新处理（兼容旧后端）', async () => {
+    api.fetchAppRelease.mockResolvedValue(release({ apk_available: undefined }))
+    await renderReady()
+
+    fireEvent.press(screen.getByText('检查更新'))
+
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('发现新版本 v0.11.0')).toBeTruthy()
   })
 
   it('打开浏览器失败：弹可操作提示', async () => {

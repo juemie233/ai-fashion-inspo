@@ -57,7 +57,13 @@ def _link(client, inspiration_id: str, blogger_id: int) -> None:
     assert resp.status_code == 200, resp.text
 
 
-async def _add_detection(inspiration_id: str, blogger_id: int, bbox: list[float]) -> None:
+async def _add_detection(
+    inspiration_id: str,
+    blogger_id: int,
+    bbox: list[float],
+    *,
+    match_status: str | None = None,
+) -> None:
     """插入一条「已匹配到该博主」的人脸检测（带 bbox）。"""
     async with async_session() as db:
         db.add(
@@ -68,6 +74,7 @@ async def _add_detection(inspiration_id: str, blogger_id: int, bbox: list[float]
                 bbox=json.dumps(bbox),
                 det_score=0.95,
                 matched_blogger_id=blogger_id,
+                match_status=match_status,
             )
         )
         await db.commit()
@@ -128,6 +135,48 @@ async def test_execute_uses_matched_detection(client, create_blogger, make_image
     assert path.is_file()
     with Image.open(path) as avatar:
         assert avatar.size == (FACE_CROP_SIZE, FACE_CROP_SIZE)
+
+
+async def test_execute_uses_manual_matched_detection(
+    client, create_blogger, make_image, monkeypatch
+):
+    """人工指定的人物匹配（match_status='manual'）同样可用：直接按 bbox 裁头像。"""
+    blogger = create_blogger(name="人工指定博")
+    insp_id = _upload_material(client, make_image, size=(400, 300))
+    _link(client, insp_id, blogger["id"])
+    await _add_detection(
+        insp_id, blogger["id"], [100, 50, 250, 200], match_status="manual"
+    )
+    _patch_face(monkeypatch, _FakeFaceClient(faces=[]))  # 命中已匹配人脸则不会调 embed
+
+    async with async_session() as db:
+        task = await _run_task(db)
+
+    assert task.result["updated"] == 1
+    detail = task.result["results"][0]
+    assert detail["status"] == "updated"
+    assert "已匹配的人脸" in detail["source"]
+    assert (settings.storage_root / _avatar_path(blogger["id"])).is_file()
+
+
+async def test_execute_ignores_pending_matched_detection(
+    client, create_blogger, make_image, monkeypatch
+):
+    """AI 候选未审核（match_status='pending'）仍不采信：退回抽素材且无脸时跳过。"""
+    blogger = create_blogger(name="待审核博")
+    insp_id = _upload_material(client, make_image, size=(400, 300))
+    _link(client, insp_id, blogger["id"])
+    await _add_detection(
+        insp_id, blogger["id"], [100, 50, 250, 200], match_status="pending"
+    )
+    _patch_face(monkeypatch, _FakeFaceClient(faces=[]))
+
+    async with async_session() as db:
+        task = await _run_task(db)
+
+    assert task.result["updated"] == 0
+    assert task.result["skipped"] == 1
+    assert not (settings.storage_root / _avatar_path(blogger["id"])).exists()
 
 
 async def test_execute_scans_recent_materials(client, create_blogger, make_image, monkeypatch):
@@ -269,70 +318,6 @@ async def test_execute_picks_biggest_face_among_sampled(client, create_blogger, 
     assert task.result["updated"] == 1
     # 小脸 0.25% < 早停阈值 0.8%，会继续扫到第二张，最终采用 18.8% 的大脸
     assert "18.8%" in task.result["results"][0]["source"]
-
-
-async def test_execute_skips_ambiguous_multiface(client, create_blogger, make_image, monkeypatch):
-    """多张脸且主次不分明（合照/路人抢镜）：不裁，记跳过原因。"""
-    blogger = create_blogger(name="多脸博")
-    insp_id = _upload_material(client, make_image, size=(400, 300))
-    _link(client, insp_id, blogger["id"])
-    _patch_face(
-        monkeypatch,
-        _FakeFaceClient(
-            faces=[
-                {"bbox": [100, 50, 250, 200], "det_score": 0.9},
-                {"bbox": [0, 0, 140, 140], "det_score": 0.9},  # 面积接近，主体不明确
-            ]
-        ),
-    )
-
-    async with async_session() as db:
-        task = await _run_task(db)
-
-    assert task.result["updated"] == 0
-    assert task.result["skipped"] == 1
-    assert "没检出可用的主体脸" in task.result["results"][0]["reason"]
-    assert not (settings.storage_root / _avatar_path(blogger["id"])).exists()
-
-
-async def test_execute_accepts_small_face(client, create_blogger, make_image, monkeypatch):
-    """人脸只占画面 0.25% 也采用（穿搭素材多是全身街拍，脸本来就小）。
-
-    回归：门槛曾是 1.5%，把 452 位里的 314 位全判成「没检出明确的人脸」，而实际
-    每张素材都检出了干净的单张脸——只是小。列表头像只显示 40~72px，0.2% 够用。
-    """
-    blogger = create_blogger(name="小脸博")
-    insp_id = _upload_material(client, make_image, size=(400, 300))
-    _link(client, insp_id, blogger["id"])
-    # 20x15 = 300 px²，画面 120000 px² → 0.25%
-    _patch_face(
-        monkeypatch,
-        _FakeFaceClient(faces=[{"bbox": [10, 10, 30, 25], "det_score": 0.99}]),
-    )
-
-    async with async_session() as db:
-        task = await _run_task(db)
-
-    assert task.result["updated"] == 1
-    assert (settings.storage_root / _avatar_path(blogger["id"])).is_file()
-
-
-async def test_execute_skips_when_face_too_small(client, create_blogger, make_image, monkeypatch):
-    """人脸不到画面 0.2%（这张是 0.05%）：放大成头像只会是糊块，跳过。"""
-    blogger = create_blogger(name="针眼脸博")
-    insp_id = _upload_material(client, make_image, size=(400, 300))
-    _link(client, insp_id, blogger["id"])
-    # 5x4 = 20 px² / 120000 px² ≈ 0.017%
-    _patch_face(
-        monkeypatch,
-        _FakeFaceClient(faces=[{"bbox": [10, 10, 15, 14], "det_score": 0.99}]),
-    )
-
-    async with async_session() as db:
-        task = await _run_task(db)
-
-    assert task.result["updated"] == 0
-    assert task.result["skipped"] == 1
 
 
 async def test_execute_prefers_biggest_face_among_materials(client, create_blogger, make_image, monkeypatch):

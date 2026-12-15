@@ -148,6 +148,15 @@ class TestStageAndCancel:
 class TestExecuteImageGenRejections:
     """这些失败都必须是永久错误：重试不会变好，且不能退回默认值继续跑。"""
 
+    async def _assert_run_failed(self, run_id: int, keyword: str) -> GenerationRun:
+        async with async_session() as db:
+            run = await db.get(GenerationRun, run_id)
+            assert run is not None
+            assert run.status == "failed", "本地准备阶段失败必须写批次终态，不能停在 queued/running"
+            assert keyword in (run.error or "")
+            assert run.failed >= 1
+            return run
+
     async def test_unknown_model_spec(self, client):
         run_id = await _run(model_key="不存在的档位")
         task_id = await _task(run_id)
@@ -155,6 +164,7 @@ class TestExecuteImageGenRejections:
             with pytest.raises(PermanentTaskError) as exc_info:
                 await gen.execute_image_gen(db, await db.get(TaskQueue, task_id))
         assert "未知出图模型档位" in str(exc_info.value)
+        await self._assert_run_failed(run_id, "未知出图模型档位")
 
     async def test_missing_seed_list(self, client):
         run_id = await _run(params_json=json.dumps({}))
@@ -163,6 +173,7 @@ class TestExecuteImageGenRejections:
             with pytest.raises(PermanentTaskError) as exc_info:
                 await gen.execute_image_gen(db, await db.get(TaskQueue, task_id))
         assert "缺少 seed" in str(exc_info.value)
+        await self._assert_run_failed(run_id, "缺少 seed")
 
     async def test_missing_workflow_template(self, client, monkeypatch):
         run_id = await _run()
@@ -174,6 +185,7 @@ class TestExecuteImageGenRejections:
             with pytest.raises(PermanentTaskError) as exc_info:
                 await gen.execute_image_gen(db, await db.get(TaskQueue, task_id))
         assert "工作流模板缺失" in str(exc_info.value)
+        await self._assert_run_failed(run_id, "工作流模板缺失")
 
     async def test_template_file_override_mismatch(self, client, monkeypatch):
         """档位覆盖不到模板里的权重文件名 → 永久失败（不能退回模板默认权重）。"""
@@ -189,6 +201,7 @@ class TestExecuteImageGenRejections:
             with pytest.raises(PermanentTaskError) as exc_info:
                 await gen.execute_image_gen(db, await db.get(TaskQueue, task_id))
         assert "不符" in str(exc_info.value)
+        await self._assert_run_failed(run_id, "不符")
 
     async def test_ark_provider_delegates_to_seedream(self, client, monkeypatch):
         run_id = await _run(model_key="seedream_test")
@@ -205,6 +218,64 @@ class TestExecuteImageGenRejections:
             await gen.execute_image_gen(db, await db.get(TaskQueue, task_id))
 
         assert called == [run_id]
+
+
+class TestLocalPreparationUnexpectedFailures:
+    """准备阶段未预期异常也不能让批次停在 queued/running。"""
+
+    async def test_unexpected_error_marks_run_failed(self, client, monkeypatch):
+        run_id = await _run()
+        task_id = await _task(run_id)
+        monkeypatch.setattr(
+            gen.wf,
+            "load_template",
+            lambda *_: (_ for _ in ()).throw(RuntimeError("模板解析炸了")),
+        )
+        async with async_session() as db:
+            with pytest.raises(PermanentTaskError) as exc_info:
+                await gen.execute_image_gen(db, await db.get(TaskQueue, task_id))
+            run = await db.get(GenerationRun, run_id)
+
+        assert "模板解析炸了" in str(exc_info.value)
+        assert run is not None
+        assert run.status == "failed"
+        assert "模板解析炸了" in (run.error or "")
+        assert run.failed == 1
+
+    async def test_fail_local_run_retries_after_rollback(self):
+        """写终态提交失败（如 database is locked）时回滚并按主键重试，不能留下 queued。"""
+        run = GenerationRun(status="queued", prompt="p")
+        run.id = 7
+        db = _FlakyCommitDB(run)
+
+        await gen._fail_local_run(db, 7, run, "x" * 3000)  # type: ignore[arg-type]
+
+        assert db.rolled_back is True
+        assert db.commits == 2
+        assert run.status == "failed"
+        assert len(run.error or "") == 2000
+        assert run.failed == 1
+
+
+class _FlakyCommitDB:
+    """第一次 commit 抛错的假会话：验证 _fail_local_run 的回滚重试路径。"""
+
+    def __init__(self, run: GenerationRun) -> None:
+        self.run = run
+        self.commits = 0
+        self.rolled_back = False
+
+    async def commit(self) -> None:
+        self.commits += 1
+        if self.commits == 1:
+            raise RuntimeError("database is locked")
+
+    async def rollback(self) -> None:
+        self.rolled_back = True
+
+    async def get(self, _model, run_id: int) -> GenerationRun | None:
+        assert run_id == 7
+        return self.run
 
 
 class TestSeedreamPreparationFailures:

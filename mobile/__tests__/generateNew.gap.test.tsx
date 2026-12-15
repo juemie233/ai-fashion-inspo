@@ -95,6 +95,70 @@ describe('模型目录加载失败与重试', () => {
     expect(screen.getByText('重新加载')).toBeTruthy()
   })
 
+  it('断网时已填写的内容：重新加载成功后全部保留，并自动回填默认档位', async () => {
+    api.fetchGenerateModelSpecs
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(specs())
+
+    render(<NewGenerateScreen />)
+    await waitFor(() =>
+      expect(screen.getByText('读取模型档位失败，请检查后端服务后重试')).toBeTruthy(),
+    )
+
+    // 断网期间用户已填描述、负向词、种子，并选了尺寸与张数
+    fireEvent.changeText(screen.getByTestId('gen-prompt'), '米色风衣配深色西裤')
+    fireEvent.changeText(screen.getByTestId('gen-negative'), '模糊、多余手指')
+    fireEvent.changeText(screen.getByTestId('gen-seed'), '42')
+    fireEvent.press(screen.getByTestId('gen-size-portrait'))
+    fireEvent.press(screen.getByTestId('gen-count-2'))
+    expect(screen.getByText('开始生成 2 张')).toBeTruthy()
+
+    fireEvent.press(screen.getByText('重新加载'))
+    await waitFor(() => expect(screen.getByTestId('gen-model-z_image_int8')).toBeTruthy())
+
+    // 用户已填字段一项不丢
+    expect(screen.getByTestId('gen-prompt').props.value).toBe('米色风衣配深色西裤')
+    expect(screen.getByTestId('gen-negative').props.value).toBe('模糊、多余手指')
+    expect(screen.getByTestId('gen-seed').props.value).toBe('42')
+    expect(screen.getByTestId('gen-size-portrait').props.accessibilityState).toEqual({
+      selected: true,
+    })
+    expect(screen.getByTestId('gen-count-2').props.accessibilityState).toEqual({ selected: true })
+    expect(screen.getByText('开始生成 2 张')).toBeTruthy()
+    // 首次拿到档位目录：默认选中第一个文生图档位
+    expect(screen.getByTestId('gen-model-z_image_int8').props.accessibilityState).toEqual({
+      selected: true,
+    })
+  })
+
+  it('重试仍失败：已填内容保留，不逼用户重填', async () => {
+    api.fetchGenerateModelSpecs.mockRejectedValue(new Error('still down'))
+
+    render(<NewGenerateScreen />)
+    await waitFor(() => expect(screen.getByText('重新加载')).toBeTruthy())
+
+    fireEvent.changeText(screen.getByTestId('gen-prompt'), '白色连衣裙')
+    fireEvent.press(screen.getByText('重新加载'))
+
+    await waitFor(() => expect(api.fetchGenerateModelSpecs).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('gen-prompt').props.value).toBe('白色连衣裙')
+  })
+
+  it('首次正常加载：默认选中第一个文生图档位，尺寸/张数/描述保持默认值', async () => {
+    await renderReady()
+
+    expect(screen.getByTestId('gen-model-z_image_int8').props.accessibilityState).toEqual({
+      selected: true,
+    })
+    expect(screen.getByTestId('gen-size-square').props.accessibilityState).toEqual({
+      selected: true,
+    })
+    expect(screen.getByTestId('gen-count-1').props.accessibilityState).toEqual({ selected: true })
+    expect(screen.getByTestId('gen-prompt').props.value).toBe('')
+    expect(screen.getByTestId('gen-negative').props.value).toBe('')
+    expect(screen.getByTestId('gen-seed').props.value).toBe('')
+  })
+
   it('空档位列表：填了描述也无法提交，提示需要选择档位', async () => {
     api.fetchGenerateModelSpecs.mockResolvedValue(specs([]))
     await renderReady()

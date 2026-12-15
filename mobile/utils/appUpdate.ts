@@ -23,6 +23,15 @@ export function isNewerVersion(latestCode: number, currentCode: number): boolean
   return Math.round(latestCode) > Math.round(currentCode)
 }
 
+/** 发布清单对应的安装包是否就绪（兼容旧后端：缺 `apk_available` 字段时按可用处理）
+ *
+ * 发布清单可能先于 APK 上传：`apk_available === false` 时下载端点会 404，
+ * 启动检查（UpdateChecker）与设置页手动检查都先过这一关，避免弹出无法完成的更新提示。
+ */
+export function isApkAvailable(release: { apk_available?: boolean }): boolean {
+  return release.apk_available !== false
+}
+
 /** 提示文案（版本号 + 可选更新说明） */
 export function buildUpdatePrompt(
   version: string,

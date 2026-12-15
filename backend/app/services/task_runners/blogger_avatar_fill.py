@@ -7,7 +7,8 @@
 来源优先级（逐级降级，拿到就停）：
 1. **已匹配到该博主的人脸检测**（``inspiration_face_detections.matched_blogger_id``，
    带 bbox）：身份已被匹配器或人工确认过，精度最高，且是本地裁剪、零网络开销；
-   ``match_status='pending'``（AI 候选未审核）一律不采信；
+   ``match_status`` 为 NULL / confirmed（审核确认）/ manual（素材详情页人工指定）
+   都可采信，``pending``（AI 候选未审核）一律不采信；
 2. **随机抽 TA 的 N 张素材**（``ORDER BY random()``）：送人脸子服务检测，取**主体脸**
    ——单张脸直接用；多张脸时只有「最大脸面积 ≥ 次大脸的 2 倍」才认（避免合照里把路人
    裁成头像）。抽样而不是「最近 N 张」：博主最近发的往往是细节图/背影/只拍衣服，脸在
@@ -177,6 +178,10 @@ async def _avatar_from_matched_detection(db: AsyncSession, blogger: Blogger) -> 
                 or_(
                     InspirationFaceDetection.match_status.is_(None),
                     InspirationFaceDetection.match_status == "confirmed",
+                    # 素材详情页人工指定的人物（manual）同样可信，与 person/
+                    # face_candidates 的「已匹配」口径保持一致；漏掉会把人工指定的
+                    # 头像来源退化成随机抽素材送人脸服务
+                    InspirationFaceDetection.match_status == "manual",
                 ),
             )
             .order_by(

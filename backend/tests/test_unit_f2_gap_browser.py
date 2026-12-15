@@ -306,6 +306,34 @@ def test_parse_detail_payload_missing_filter_detail_uses_general_reason():
     assert "暂时无法查看" in result["reason"]
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"aweme_detail": {"author": "abc"}},
+        {"aweme_detail": {"author": ["not", "dict"]}},
+        {"aweme_detail": {"author": 123}},
+    ],
+)
+def test_parse_detail_payload_non_dict_author_is_no_author(payload):
+    """author 不是 dict（畸形响应）：返回可读失败，不抛 AttributeError。"""
+    result = parse_detail_payload(payload)
+    assert result["ok"] is False
+    assert result["sec_user_id"] == ""
+    assert result["nickname"] == ""
+    assert result["reason"] == "作品详情里没有作者 sec_uid/nickname"
+
+
+@pytest.mark.parametrize("filter_detail", ["weird", ["x"], 123, True])
+def test_parse_detail_payload_non_dict_filter_detail_falls_back_to_general_reason(
+    filter_detail,
+):
+    """filter_detail 不是 dict：按无 filter 详情处理，返回通用不可查看原因。"""
+    result = parse_detail_payload({"aweme_detail": None, "filter_detail": filter_detail})
+    assert result["ok"] is False
+    assert result["filter_reason"] == ""
+    assert "暂时无法查看" in result["reason"]
+
+
 # ── resolve_douyin_author_by_page：前置校验与降级原因 ───────────
 
 
@@ -457,6 +485,24 @@ def test_resolve_falls_back_to_last_filter_response(monkeypatch):
     assert result["ok"] is False
     assert result["filter_reason"] == "status_deleted"
     assert "已被删除" in result["reason"]
+
+
+def test_resolve_ignores_non_dict_detail_response(monkeypatch):
+    """detail 接口响应 JSON 不是对象（如数组）：不能抛 AttributeError，按不可查看返回。"""
+    page = _FakePage(
+        [
+            _FakeResponse(
+                "https://www.douyin.com/aweme/v1/web/aweme/detail/",
+                ["not", "a", "dict"],
+            )
+        ]
+    )
+    _install_fake_playwright(monkeypatch, page)
+    _patch_runtime(monkeypatch)
+
+    result = resolve_douyin_author_by_page("123")
+    assert result["ok"] is False
+    assert "暂时无法查看" in result["reason"]
 
 
 def test_resolve_handles_cancelled_error_while_parsing_response(monkeypatch):

@@ -7,6 +7,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import {
   buildUpdatePrompt,
+  isApkAvailable,
   isNewerVersion,
   loadDismissedCode,
   markChecked,
@@ -60,5 +61,13 @@ describe('文案与版本比较补充', () => {
   it('version_code 带小数时四舍五入后再比较（避免后端脏数据误报更新）', () => {
     expect(isNewerVersion(35.6, 35)).toBe(true)
     expect(isNewerVersion(35.4, 35)).toBe(false)
+  })
+})
+
+describe('isApkAvailable（安装包就绪判断）', () => {
+  it('apk_available=false 视为未就绪；true 或旧后端缺字段视为就绪', () => {
+    expect(isApkAvailable({ apk_available: false })).toBe(false)
+    expect(isApkAvailable({ apk_available: true })).toBe(true)
+    expect(isApkAvailable({})).toBe(true)
   })
 })

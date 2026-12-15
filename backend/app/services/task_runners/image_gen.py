@@ -83,6 +83,30 @@ def _params_of(run: GenerationRun) -> dict:
         return {}
 
 
+def _reference_ids_of(run: GenerationRun) -> list[str]:
+    """解析参考素材 ID 列表（容错：脏 JSON / 非数组按「无有效参考图」处理）。
+
+    与 ``generation_service.confirm_import`` 对坏 ``reference_ids`` 的容错口径一致：
+    历史/外部数据可能是非法 JSON、数字或对象，不能让执行器抛裸 ``JSONDecodeError``
+    或 ``AttributeError``；None/空串也不算有效参考图。
+    """
+    try:
+        raw = json.loads(run.reference_ids or "[]")
+    except (TypeError, ValueError) as exc:
+        logger.debug("_reference_ids_of: reference_ids 不是合法 JSON，按无参考图处理：%s", exc)
+        return []
+    if not isinstance(raw, list):
+        return []
+    ref_ids: list[str] = []
+    for item in raw:
+        if item is None:
+            continue
+        value = str(item).strip()
+        if value:
+            ref_ids.append(value)
+    return ref_ids
+
+
 async def _mark_stage(db: AsyncSession, task: TaskQueue, run: GenerationRun, stage: str, **extra) -> None:
     """把阶段写进 ``task.result``（前端据此显示「等待显存」等），并同步 run 状态。"""
     result = dict(task.result or {})
@@ -91,6 +115,34 @@ async def _mark_stage(db: AsyncSession, task: TaskQueue, run: GenerationRun, sta
     task.result = result
     if stage == "waiting_vram":
         run.status = "waiting_vram"
+    await db.commit()
+
+
+async def _fail_local_run(
+    db: AsyncSession, run_id: int, run: GenerationRun, message: str
+) -> None:
+    """把本地出图批次写成 failed（准备阶段失败也必须离开 queued/running）。
+
+    对照云端 :func:`_fail_ark_run`：写终态 + 可读原因 + 至少 1 张失败计数，
+    避免批次永久停在 queued/running、生成历史里一直显示「生成中」。
+    提交失败时回滚后按主键重试一次，避免会话停在待回滚事务里让批次继续卡住。
+    """
+    safe_message = (message or "出图失败")[:2000]
+    try:
+        run.status = "failed"
+        run.error = safe_message
+        run.failed = max(1, int(run.failed or 0))
+        await db.commit()
+        return
+    except Exception:  # noqa: BLE001 —— 写终态失败时回滚重试，不能让批次继续卡住
+        logger.exception("写本地出图批次失败终态失败 run #%s，回滚后重试", run_id)
+        await db.rollback()
+    fresh = await db.get(GenerationRun, run_id)
+    if fresh is None:
+        return
+    fresh.status = "failed"
+    fresh.error = safe_message
+    fresh.failed = max(1, int(fresh.failed or 0))
     await db.commit()
 
 
@@ -114,46 +166,78 @@ def _pick_image(entry: dict) -> dict | None:
 
 
 async def execute_image_gen(db: AsyncSession, task: TaskQueue) -> None:
-    """执行一次出图任务（worker 调用）。"""
+    """执行一次出图任务（worker 调用）。
+
+    本地与云端链路统一在这里收尾失败：准备/执行阶段的任何失败（未知档位、缺 seed、
+    模板缺失/档位不符、参考素材缺失、姿势库异常等）都必须把批次写成 failed + 可读
+    原因，否则批次会永久停在 queued/running，生成历史里只能看到「生成中」不结束。
+    取消照旧不做失败收尾；可恢复错误仍抛 ``RecoverableTaskError`` 交给 worker 重试。
+    """
     run = await _load_run(db, task)
-    spec = MODEL_SPECS.get(run.model_key)
-    if spec is None:
-        raise PermanentTaskError(f"未知出图模型档位: {run.model_key}")
-
-    # 云端档位（豆包 Seedream）：不加载 ComfyUI 模板、不占本机显存，走独立执行体
-    if str(spec.get("provider") or "comfyui") == "ark":
-        await _execute_seedream(db, task, run)
-        return
-
-    params = _params_of(run)
-    seeds = list(params.get("seeds") or [])
-    if not seeds:
-        raise PermanentTaskError("出图参数缺少 seed 列表，请重新提交")
-
-    client = ComfyUIClient(
-        settings.comfyui_base_url,
-        timeout=settings.comfyui_timeout,
-        poll_interval=settings.image_gen_poll_interval,
-    )
+    run_id = run.id
     try:
-        template, _digest = wf.load_template(run.workflow_name)
-    except FileNotFoundError as exc:
-        raise PermanentTaskError(f"工作流模板缺失: {run.workflow_name}") from exc
+        spec = MODEL_SPECS.get(run.model_key)
+        if spec is None:
+            raise PermanentTaskError(f"未知出图模型档位: {run.model_key}")
 
-    # 同一份模板可能服务多个档位（标准版 / 未审查版）：权重文件名由档位覆盖，
-    # 覆盖失败按永久错误处理 —— 绝不能退回模板默认权重继续跑，那会静默出「另一版」的图
-    try:
-        template = wf.apply_file_overrides(template, spec.get("files"))
-    except KeyError as exc:
-        raise PermanentTaskError(f"档位 {run.model_key} 与模板 {run.workflow_name} 不符：{exc}") from exc
+        # 云端档位（豆包 Seedream）：不加载 ComfyUI 模板、不占本机显存，走独立执行体
+        if str(spec.get("provider") or "comfyui") == "ark":
+            await _execute_seedream(db, task, run)
+            return
 
-    out_dir = _candidate_dir(run)
-    out_dir.mkdir(parents=True, exist_ok=True)
+        params = _params_of(run)
+        seeds = list(params.get("seeds") or [])
+        if not seeds:
+            raise PermanentTaskError("出图参数缺少 seed 列表，请重新提交")
 
-    try:
-        await _execute_with_client(db, task, run, spec, params, seeds, template, client, out_dir)
-    finally:
-        await client.aclose()
+        try:
+            template, _digest = wf.load_template(run.workflow_name)
+        except FileNotFoundError as exc:
+            raise PermanentTaskError(f"工作流模板缺失: {run.workflow_name}") from exc
+
+        # 同一份模板可能服务多个档位（标准版 / 未审查版）：权重文件名由档位覆盖，
+        # 覆盖失败按永久错误处理 —— 绝不能退回模板默认权重继续跑，那会静默出「另一版」的图
+        try:
+            template = wf.apply_file_overrides(template, spec.get("files"))
+        except KeyError as exc:
+            raise PermanentTaskError(f"档位 {run.model_key} 与模板 {run.workflow_name} 不符：{exc}") from exc
+
+        out_dir = _candidate_dir(run)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        client = ComfyUIClient(
+            settings.comfyui_base_url,
+            timeout=settings.comfyui_timeout,
+            poll_interval=settings.image_gen_poll_interval,
+        )
+        try:
+            await _execute_with_client(db, task, run, spec, params, seeds, template, client, out_dir)
+        finally:
+            await client.aclose()
+    except asyncio.CancelledError:
+        raise
+    except (RecoverableTaskError, PermanentTaskError) as exc:
+        # 云端 _execute_seedream 内部已写过终态，这里幂等重写；本地准备/执行期失败
+        # 在此统一收尾，保证任何漏网的永久失败都不会让批次停在 queued/running
+        await _fail_local_run(db, run_id, run, str(exc))
+        raise
+    except HTTPException as exc:
+        # 姿势库的 HTTPException 可能从 t2i 的 get_pose 等兜底路径直接逃逸：
+        # 收口到永久错误，避免 worker 走「靠文案关键词猜重试」的通道
+        message = str(exc.detail)
+        await _fail_local_run(db, run_id, run, message)
+        raise PermanentTaskError(message) from exc
+    except ComfyUIError as exc:
+        # 生成/显存守门期的 ComfyUIError 已在 _execute_with_client 内收尾；
+        # 这里兜住准备期（上传参考图/姿势图）逃逸出来的客户端错误
+        message = _friendly_error(exc)
+        await _fail_local_run(db, run_id, run, message)
+        raise PermanentTaskError(message) from exc
+    except Exception as exc:
+        logger.exception("本地出图异常 run #%s", run_id)
+        message = f"出图失败：{type(exc).__name__}: {exc}"
+        await _fail_local_run(db, run_id, run, message)
+        raise PermanentTaskError(message) from exc
 
 
 async def _execute_with_client(
@@ -206,7 +290,7 @@ async def _execute_with_client(
     # ── 1.5) 图生图：把参考图先上传到 ComfyUI（每批只传一次）──
     reference_names: list[str] = []
     if run.kind == "i2i":
-        ref_ids = json.loads(run.reference_ids or "[]")
+        ref_ids = _reference_ids_of(run)
         if not ref_ids:
             raise PermanentTaskError("图生图缺少参考素材，请重新提交")
         for idx, insp_id in enumerate(ref_ids, start=1):
@@ -420,8 +504,7 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
         pose_id = str(params.get("pose_id") or "").strip()
         if not pose_id:
             raise PermanentTaskError("云端出图缺少 pose_id，请重新提交")
-        raw_ref_ids = json.loads(run.reference_ids or "[]")
-        ref_ids = [str(x) for x in raw_ref_ids] if isinstance(raw_ref_ids, list) else []
+        ref_ids = _reference_ids_of(run)
         max_refs = max(1, int(params.get("max_refs") or 9))
         if not 1 <= len(ref_ids) <= max_refs:
             raise PermanentTaskError(

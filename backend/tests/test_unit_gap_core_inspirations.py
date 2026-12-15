@@ -254,6 +254,23 @@ async def test_create_inspiration_route_returns_out():
     assert out.source_type == "manual_upload"
 
 
+async def test_create_inspiration_route_generated_source_sets_ai_flag():
+    """上传入口即使传 source_type=generated，也必须同时打上 AI 生成标记（不变量）。"""
+    async with async_session() as db:
+        out = await rt.create_inspiration(
+            _upload_file(),
+            source_type="generated",
+            source_url=None,
+            source_author=None,
+            source_platform_id=None,
+            scraper_task_id=None,
+            db=db,
+        )
+        await db.commit()
+    assert out.source_type == "generated"
+    assert out.is_ai_generated is True
+
+
 async def test_create_from_url_rejects_illegal_source_type():
     """source_type 超长/非字符串：400（防止脏值写入枚举字段）。"""
     async with async_session() as db:
@@ -599,6 +616,19 @@ async def test_create_from_file_tolerates_vector_backfill_failure(monkeypatch):
     assert insp.id and insp.source_type == "generated"
 
 
+async def test_create_from_file_defaults_generated_source_to_ai_flagged():
+    """from_file 默认 source_type=generated、is_ai_generated=False：必须兜底为 AI 生成。
+
+    回归：函数默认值组合本身就会落出「generated + 非 AI」非法行，调用方漏传即中招。
+    """
+    src = await _place_source_image("default-gen.jpg", (91, 92, 93))
+    async with async_session() as db:
+        insp = await inspiration_create.create_inspiration_from_file(db, src_path=src)
+        await db.commit()
+    assert insp.source_type == "generated"
+    assert insp.is_ai_generated is True
+
+
 async def test_create_from_file_flush_conflict_returns_409(monkeypatch):
     """查重通过但 flush 撞唯一约束（并发抢跑）：转 409 并清理副本。"""
     from sqlalchemy.exc import IntegrityError
@@ -689,6 +719,21 @@ async def test_url_import_closes_response_and_dedupes_aliased_tags(monkeypatch, 
         )
     ).scalars().all()
     assert len(links) == 1  # 别名归一后只关联一次
+
+
+async def test_url_import_generated_source_forces_ai_flag(monkeypatch, no_dns):
+    """URL 导入即使传 source_type=generated，也必须标记为 AI 生成（不变量）。"""
+    resp = _UrlResp(_jpeg_bytes((14, 25, 36)))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: _UrlClient(resp, **kwargs))
+
+    async with async_session() as db:
+        insp = await inspiration_create.create_inspiration_from_url(
+            db, "https://cdn.example.com/gen.jpg", source_type="generated"
+        )
+        await db.commit()
+
+    assert insp.source_type == "generated"
+    assert insp.is_ai_generated is True
 
 
 async def test_url_import_tag_link_conflict_returns_400(monkeypatch, no_dns):

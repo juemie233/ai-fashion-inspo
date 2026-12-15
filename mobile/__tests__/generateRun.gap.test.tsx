@@ -76,6 +76,27 @@ function detail(
   return { run: { ...RUN, status, ...over }, candidates }
 }
 
+/** 可控 Promise：用来模拟慢请求与乱序返回，不依赖真实等待 */
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+/** 把挂起 Promise 的回调与随后的状态更新都冲干净 */
+async function resolveDeferred<T>(d: { resolve: (value: T) => void }, value: T): Promise<void> {
+  await act(async () => {
+    d.resolve(value)
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
 /** 推进 fake timers 并把紧随其后的 promise 微任务冲干净 */
 async function tick(ms: number): Promise<void> {
   await act(async () => {
@@ -211,6 +232,79 @@ describe('轮询自动刷新与完成通知', () => {
     expect(api.fetchGenerateRun).toHaveBeenCalledTimes(1)
     expect(notifyMock).not.toHaveBeenCalled()
   })
+
+  it('慢请求在途时下一轮轮询不叠发；慢响应不把批次回退、也不重复通知', async () => {
+    jest.useFakeTimers()
+    const slow = deferred<ReturnType<typeof detail>>()
+    api.fetchGenerateRun
+      .mockResolvedValueOnce(detail('running', { done: 0 }, []))
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValue(detail('done', {}, [candidate(1), candidate(2)]))
+
+    render(<GenerateRunScreen />)
+    await flush()
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('正在生成中')).toBeTruthy()
+
+    // 3s 轮询发出请求 A（挂起）
+    await tick(3000)
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(2)
+
+    // 6s：A 还没回来，本轮跳过，不叠发第二个请求
+    await tick(3000)
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(2)
+    expect(notifyMock).not.toHaveBeenCalled()
+
+    // A 慢返回 running：仍是生成中，不发通知
+    await resolveDeferred(slow, detail('running', { done: 0 }, []))
+    expect(screen.getByText('正在生成中')).toBeTruthy()
+    expect(notifyMock).not.toHaveBeenCalled()
+
+    // 下一轮拿到 done：只通知一次，随后停止轮询
+    await tick(3000)
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(3)
+    expect(notifyMock).toHaveBeenCalledTimes(1)
+    expect(notifyMock).toHaveBeenCalledWith('出图完成', '2 张候选图可以挑了')
+    expect(screen.getByTestId('candidate-1')).toBeTruthy()
+
+    await tick(9000)
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(3)
+    expect(notifyMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('旧请求比新请求晚返回：过期响应被丢弃，状态不回退也不重启轮询', async () => {
+    jest.useFakeTimers()
+    const slow = deferred<ReturnType<typeof detail>>()
+    api.fetchGenerateRun
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(detail('done', {}, [candidate(1), candidate(2)]))
+
+    render(<GenerateRunScreen />)
+    await flush()
+    expect(screen.getByTestId('retry-button')).toBeTruthy()
+
+    // 连点两次重试：第二次请求先返回 done，第一次请求（slow）仍挂起
+    fireEvent.press(screen.getByTestId('retry-button'))
+    await flush()
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(2)
+
+    fireEvent.press(screen.getByTestId('retry-button'))
+    await flush()
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(3)
+    expect(screen.getByTestId('candidate-1')).toBeTruthy()
+
+    // 旧请求此刻才返回 running：必须被丢弃，不能把 done 回退成生成中
+    await resolveDeferred(slow, detail('running', { done: 0 }, []))
+    expect(screen.getByTestId('candidate-1')).toBeTruthy()
+    expect(screen.queryByText('正在生成中')).toBeNull()
+    expect(notifyMock).not.toHaveBeenCalled()
+
+    // 状态没有回退到 running，因此也不会重启轮询
+    await tick(6000)
+    expect(api.fetchGenerateRun).toHaveBeenCalledTimes(3)
+    expect(notifyMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('加载失败与兜底', () => {
@@ -227,13 +321,31 @@ describe('加载失败与兜底', () => {
     expect(screen.queryByText('加载失败')).toBeNull()
   })
 
-  it('批次 id 非法：不发请求，直接显示错误态', async () => {
+  it('批次 id 非法：不发请求，直接展示「批次不存在」，且没有无意义的重试', async () => {
     mockParams.id = 'abc'
 
     render(<GenerateRunScreen />)
 
-    await waitFor(() => expect(screen.getByText('加载失败')).toBeTruthy())
+    expect(screen.getByText('批次不存在')).toBeTruthy()
+    expect(screen.queryByTestId('retry-button')).toBeNull()
     expect(api.fetchGenerateRun).not.toHaveBeenCalled()
+    expect(api.fetchGenerateModelLabels).not.toHaveBeenCalled()
+
+    // 提供返回入口，而不是永远失败的重试
+    fireEvent.press(screen.getByText('返回'))
+    expect(mockRouter.back).toHaveBeenCalled()
+  })
+
+  it('后端 404（批次已被丢弃）：展示「批次不存在」而不是网络错误，且不提供重试', async () => {
+    api.fetchGenerateRun.mockRejectedValue({
+      response: { status: 404, data: { detail: '出图批次不存在' } },
+    })
+
+    render(<GenerateRunScreen />)
+
+    await waitFor(() => expect(screen.getByText('批次不存在')).toBeTruthy())
+    expect(screen.queryByText('加载失败')).toBeNull()
+    expect(screen.queryByTestId('retry-button')).toBeNull()
   })
 
   it('档位名接口失败不影响详情：回退内置兜底表；缺 done/total 时按候选数展示', async () => {

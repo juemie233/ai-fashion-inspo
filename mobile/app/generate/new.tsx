@@ -78,7 +78,15 @@ export default function NewGenerateScreen() {
         if (!alive) return
         setModels(result.items)
         setLimits(result.limits)
-        setForm(defaultFormState(result.items))
+        setForm((prev) => {
+          // 重试只更新档位：用户已填的描述/负向词/尺寸/张数/种子一律保留
+          const usableKeys = result.items
+            .filter((spec) => (spec.kind || 't2i') === 't2i')
+            .map((spec) => spec.key)
+          if (usableKeys.includes(prev.modelKey)) return prev
+          // 首次加载（modelKey 为空）或原档位已失效：只回填默认档位，其余字段不动
+          return { ...prev, modelKey: defaultFormState(result.items).modelKey }
+        })
       } catch {
         if (alive) setLoadError('读取模型档位失败，请检查后端服务后重试')
       } finally {

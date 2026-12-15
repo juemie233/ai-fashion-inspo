@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from PIL import Image
 
 from app.config import settings
@@ -230,6 +231,101 @@ async def test_i2i_reference_validation_errors(monkeypatch, reference_ids, setup
         with pytest.raises(PermanentTaskError) as exc:
             await runner.execute_image_gen(db, task)
         assert keyword in str(exc.value)
+        run = await db.get(GenerationRun, run_id)
+        assert run.status == "failed", "i2i 准备失败必须写批次终态"
+        assert keyword in (run.error or "")
+
+
+@pytest.mark.parametrize(
+    "raw_reference_ids",
+    ["不是 JSON", "123", '{"a": 1}', '["", null]', None, ""],
+)
+async def test_i2i_dirty_reference_ids_marks_run_failed(monkeypatch, raw_reference_ids):
+    """reference_ids 是脏 JSON / 非数组 / 无有效 id：按「无有效参考图」永久失败并写终态。"""
+    _no_vram_gate(monkeypatch)
+    _install_comfy(monkeypatch)
+    async with async_session() as db:
+        run_id, task_id = await _make_local_run(
+            db,
+            kind="i2i",
+            model_key="qwen_2_1_i2i",
+            workflow_name="qwen_edit",
+            reference_ids=[],
+        )
+        run = await db.get(GenerationRun, run_id)
+        run.reference_ids = raw_reference_ids
+        await db.commit()
+        task = await db.get(TaskQueue, task_id)
+        with pytest.raises(PermanentTaskError) as exc:
+            await runner.execute_image_gen(db, task)
+        await db.refresh(run)
+
+    assert "图生图缺少参考素材" in str(exc.value)
+    assert run.status == "failed"
+    assert "图生图缺少参考素材" in (run.error or "")
+
+
+async def test_t2i_pose_lookup_http_error_marks_run_failed(monkeypatch):
+    """t2i 姿势描述兜底查询抛 HTTPException（如姿势 404）：也收尾为批次 failed。"""
+    _no_vram_gate(monkeypatch)
+    _install_comfy(monkeypatch)
+
+    async def _missing(_pose_id: str) -> dict:
+        raise HTTPException(status_code=404, detail="姿势不存在：P404")
+
+    monkeypatch.setattr(pose_gallery, "get_pose", _missing)
+    async with async_session() as db:
+        run_id, task_id = await _make_local_run(db, params_extra={"pose_id": "P404"})
+        run = await db.get(GenerationRun, run_id)
+        task = await db.get(TaskQueue, task_id)
+        with pytest.raises(PermanentTaskError) as exc:
+            await runner.execute_image_gen(db, task)
+        await db.refresh(run)
+
+    assert "姿势不存在" in str(exc.value)
+    assert run.status == "failed"
+    assert "姿势不存在" in (run.error or "")
+
+
+async def test_i2i_reference_upload_failure_marks_run_failed(monkeypatch):
+    """上传参考图时 ComfyUI 报错（准备阶段）：批次写 failed + 可读原因，不留 running。"""
+    _no_vram_gate(monkeypatch)
+    fake = _install_comfy(monkeypatch)
+
+    async def _upload_boom(data: bytes, filename: str) -> str:
+        raise ComfyUIError("上传参考图失败（HTTP 500）", detail="boom")
+
+    fake.upload_image = _upload_boom
+    rel = "images/gap/upload-ref.png"
+    target = settings.storage_root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(_png_bytes("red"))
+    async with async_session() as db:
+        db.add(
+            Inspiration(
+                id="ref-upload-fail",
+                source_type="douyin",
+                file_path=rel,
+                media_type="image",
+            )
+        )
+        await db.commit()
+        run_id, task_id = await _make_local_run(
+            db,
+            kind="i2i",
+            model_key="qwen_2_1_i2i",
+            workflow_name="qwen_edit",
+            reference_ids=["ref-upload-fail"],
+        )
+        run = await db.get(GenerationRun, run_id)
+        task = await db.get(TaskQueue, task_id)
+        with pytest.raises(PermanentTaskError) as exc:
+            await runner.execute_image_gen(db, task)
+        await db.refresh(run)
+
+    assert "上传参考图失败" in str(exc.value)
+    assert run.status == "failed"
+    assert "上传参考图失败" in (run.error or "")
 
 
 # ═══════════════════════════════════════════════════════════════

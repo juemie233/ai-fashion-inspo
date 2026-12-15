@@ -359,9 +359,16 @@ async def test_runner_pose_download_503_is_retryable(
                 "count": 1,
             },
         )
+        run = await db.get(GenerationRun, out["run_id"])
         task = await db.get(TaskQueue, out["task_id"])
         with pytest.raises(RecoverableTaskError):
             await runner.execute_image_gen(db, task)
+        await db.refresh(run)
+
+    # 可恢复错误仍按原异常类型抛给 worker 重试，但批次先写 failed/error 离开 running
+    # （与云端 Seedream 同口径；重试时执行器会重新置 running）
+    assert run.status == "failed"
+    assert "姿势图下载失败" in (run.error or "")
 
 
 # ── 执行器异常分类：源站临时不可用要重试，数据问题不重试 ──

@@ -114,8 +114,11 @@ async def update_inspiration(
     if data.is_ai_generated is not None:
         # 人工复核翻案：标记或取消「疑似 AI」标记。
         # 例外：本地出图（source_type='generated'）是确定的 AI 生成，不允许翻成非 AI
-        # （与质量审核、批量翻案同一条铁律）。
-        if not (data.is_ai_generated is False and inspiration.source_type == "generated"):
+        # （与质量审核、批量翻案同一条铁律）：显式传 False 也保持/钉为 True，
+        # 避免历史非法数据（generated + 非 AI）在人工翻案时被继续保留。
+        if inspiration.source_type == "generated":
+            inspiration.is_ai_generated = True
+        else:
             inspiration.is_ai_generated = data.is_ai_generated
     if data.is_pornographic is not None:
         inspiration.is_pornographic = data.is_pornographic
@@ -181,18 +184,26 @@ async def batch_update_inspirations(
     审核状态翻案为 approved/pending 时清空拒绝原因（与单条更新语义一致）。
     """
     values: dict = {"updated_at": utcnow()}
-    if source_type is not None:
+    if source_type == "generated":
+        # 本地出图是确定的 AI 生成：把来源改为 generated 时，不变量要求
+        # is_ai_generated 必须为 True。不能靠下方按「旧 source_type」求值的 CASE
+        # （旧行还不是 generated），也不能被显式 is_ai_generated=False 覆盖。
         values["source_type"] = source_type
+        values["is_ai_generated"] = True
+    else:
+        if source_type is not None:
+            values["source_type"] = source_type
+        if is_ai_generated is not None:
+            if is_ai_generated:
+                values["is_ai_generated"] = True
+            else:
+                # 本地出图是确定的 AI 生成，批量编辑也不能把它翻成非 AI：
+                # 传 False 时用 CASE 把（旧）generated 行钉死为 True，其余行照常置 False。
+                values["is_ai_generated"] = case(
+                    (Inspiration.source_type == "generated", True), else_=False
+                )
     if rating is not None:
         values["rating"] = rating
-    if is_ai_generated is not None:
-        # 本地出图是确定的 AI 生成，批量编辑也不能把它翻成非 AI：
-        # 传 False 时用 CASE 把 generated 行钉死为 True，其余行照常置 False。
-        values["is_ai_generated"] = (
-            True
-            if is_ai_generated
-            else case((Inspiration.source_type == "generated", True), else_=False)
-        )
     if quality_status is not None:
         values["quality_status"] = quality_status
         # 人工（含批量）改质量状态 → 记来源

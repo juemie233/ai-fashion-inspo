@@ -61,6 +61,42 @@ describe('normalizeCollects 异常响应兜底', () => {
     expect(result.total_folders).toBe(2)
     expect(result.total_works).toBe(10)
   })
+
+  it('total_folders/total_works 为 null 时按缺失回退，不因 Number(null)===0 误算成 0', () => {
+    const result = normalizeCollects({
+      folders: [
+        { id: '1', name: 'A', total: null },
+        { id: '2', name: 'B', total: '  ' },
+        { id: '3', name: 'C', total: '5' },
+      ],
+      total_folders: null,
+      total_works: null,
+    })
+
+    // 文件夹 total 为 null / 空白时按缺失记 0
+    expect(result.folders.map((folder) => folder.total)).toEqual([0, 0, 5])
+    // 统计字段回退为「文件夹数」与「按夹累加」，而不是 0
+    expect(result.total_folders).toBe(3)
+    expect(result.total_works).toBe(5)
+  })
+
+  it('统计字段为空串/空白时按缺失回退；显式给的 0 仍保留', () => {
+    const fallback = normalizeCollects({
+      folders: [{ id: '1', name: 'A', total: 2 }],
+      total_folders: '',
+      total_works: '   ',
+    })
+    expect(fallback.total_folders).toBe(1)
+    expect(fallback.total_works).toBe(2)
+
+    const explicitZero = normalizeCollects({
+      folders: [{ id: '1', name: 'A', total: 2 }],
+      total_folders: 0,
+      total_works: 0,
+    })
+    expect(explicitZero.total_folders).toBe(0)
+    expect(explicitZero.total_works).toBe(0)
+  })
 })
 
 describe('buildImportParams 脏输入兜底', () => {

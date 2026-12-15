@@ -61,7 +61,8 @@ def parse_detail_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
     detail = payload.get("aweme_detail") if isinstance(payload, dict) else None
     if isinstance(detail, dict):
-        author = detail.get("author") or {}
+        raw_author = detail.get("author")
+        author = raw_author if isinstance(raw_author, dict) else {}
         sec_user_id = str(author.get("sec_uid") or "").strip()
         nickname = str(author.get("nickname") or "").strip()
         if sec_user_id and nickname:
@@ -76,8 +77,10 @@ def parse_detail_payload(payload: dict[str, Any]) -> dict[str, Any]:
             }
         return {**base, "reason": "作品详情里没有作者 sec_uid/nickname"}
 
-    filter_detail = payload.get("filter_detail") if isinstance(payload, dict) else {}
-    filter_reason = str((filter_detail or {}).get("filter_reason") or "")
+    raw_filter_detail = payload.get("filter_detail") if isinstance(payload, dict) else None
+    # filter_detail 可能是 null / 字符串 / 数组等畸形值，非 dict 一律按无原因处理
+    filter_detail = raw_filter_detail if isinstance(raw_filter_detail, dict) else {}
+    filter_reason = str(filter_detail.get("filter_reason") or "")
     reason = _FILTER_REASONS.get(filter_reason) or "作品暂时无法查看（可能已删除或私密）"
     return {**base, "filter_reason": filter_reason, "reason": reason}
 
@@ -204,7 +207,11 @@ def resolve_douyin_author_by_page(
 
     # 优先取带 aweme_detail 的响应；否则取最后一条 filter 响应
     payload = next(
-        (item for item in captured if isinstance(item.get("aweme_detail"), dict)),
+        (
+            item
+            for item in captured
+            if isinstance(item, dict) and isinstance(item.get("aweme_detail"), dict)
+        ),
         captured[-1],
     )
     return parse_detail_payload(payload)
