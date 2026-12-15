@@ -31,6 +31,9 @@ WATCHED: list[tuple[str, str]] = [
     ("get", "/api/inspirations"),
     ("get", "/api/inspirations/{inspiration_id}"),
     ("get", "/api/inspirations/trash"),
+    # 色情标记/评分/质量等局部更新（2026-12-11 起 PATCH 响应带 is_pornographic）：
+    # 前端 updatePornographic() 直接消费返回的 InspirationOut
+    ("patch", "/api/inspirations/{inspiration_id}"),
     ("get", "/api/tasks"),
     ("get", "/api/tasks/{task_id}"),
     ("get", "/api/tasks/{task_id}/runs"),
@@ -69,6 +72,20 @@ UNMODELED_ALLOWLIST: set[tuple[str, str]] = {
     ("delete", "/api/collections/{collection_id}/expansions/{batch_id}"),
     # 删除抖音收藏夹映射：返回自由 dict（removed/tag_id 等），暂无 response_model
     ("delete", "/api/admin/douyin-folder-tags/{folder_name}"),
+    # 出图五模型 / 多参考图 / 色情标记入库（2026-12-11 后新增消费）：
+    # /generate/models、/generate/status 返回自由 dict（模型目录/探测状态字段随实现变化），
+    # /generate/runs/{run_id}/confirm 返回 imported/skipped/ids 自由 dict。
+    # 补上 response_model 后移到 WATCHED 获得字段契约保护。
+    ("get", "/api/generate/models"),
+    ("get", "/api/generate/status"),
+    ("post", "/api/generate/runs/{run_id}/confirm"),
+    # 移动端应用内更新检查（UpdateChecker 消费 AppRelease 自由 dict）
+    ("get", "/api/app/release"),
+    # 抖音收藏夹扫描 / Cookie 刷新 / 修复（2026-12-11 后新增，前端 F2 组件消费自由 dict）
+    ("get", "/api/scraper/f2-collects"),
+    ("post", "/api/scraper/f2-collects/repair"),
+    ("post", "/api/scraper/f2-auto/repair"),
+    ("post", "/api/scraper/f2-cookie/refresh"),
 }
 
 

@@ -134,6 +134,7 @@
     "total"
   ],
   "GET /api/tasks/{task_id}": [
+    "claimed_by",
     "created_at",
     "done",
     "error",
@@ -161,6 +162,33 @@
     "task_id",
     "task_type",
     "total_count"
+  ],
+  "PATCH /api/inspirations/{inspiration_id}": [
+    "analysis_status",
+    "bloggers",
+    "created_at",
+    "deleted_at",
+    "dominant_colors",
+    "favorited_at",
+    "file_path",
+    "id",
+    "is_ai_generated",
+    "is_favorite",
+    "is_pornographic",
+    "media_type",
+    "models",
+    "quality_reason",
+    "quality_status",
+    "rating",
+    "source_author",
+    "source_platform_id",
+    "source_type",
+    "source_url",
+    "tags",
+    "thumbnail_path",
+    "trash_reason",
+    "trash_source",
+    "updated_at"
   ],
   "POST /api/admin/douyin-folder-tags": [
     "folder_name",
