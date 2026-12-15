@@ -125,6 +125,10 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     ("POST", "/api/ai/retry-all-failed"),
     ("POST", "/api/ai/history/batch-retry"),
     ("POST", "/api/ai/retag/{tag_id}"),
+    # 组合分析结果批量应用 / 回滚：批量覆盖或恢复素材的 AI 标签与主色调（手动标签
+    # 保留，但 AI 标签属批量覆盖写、回滚会覆盖后续新 AI 标签），与批量分析同口径鉴权。
+    ("POST", "/api/ai/compare/task/{task_id}/apply"),
+    ("POST", "/api/ai/compare/apply-batches/{batch_id}/rollback"),
     # 采集任务删除
     ("DELETE", "/api/scraper/tasks/{task_id}"),
     ("DELETE", "/api/scraper/tasks"),

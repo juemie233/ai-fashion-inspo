@@ -16,6 +16,7 @@ import {
   IconUserGroup,
   IconMindMapping,
   IconRelation,
+  IconStamp,
 } from '@arco-design/web-vue/es/icon'
 import type { UnifiedTask } from '@/types/task'
 import { SOURCE_TYPE_LABELS } from '@/utils/sourceLabel'
@@ -28,6 +29,7 @@ import { SOURCE_TYPE_LABELS } from '@/utils/sourceLabel'
 const TASK_TYPE_META: Record<string, { label: string; icon: Component; color: string }> = {
   batch_analyze: { label: '批量 AI 分析', icon: IconFileImage, color: 'arcoblue' },
   multi_analyze: { label: '组合分析', icon: IconMindMapping, color: 'arcoblue' },
+  apply_analysis: { label: '应用分析结果', icon: IconStamp, color: 'green' },
   phash_backfill: { label: '近似重复回填', icon: IconSync, color: 'cyan' },
   quality_check: { label: '质量审核', icon: IconSafe, color: 'orange' },
   batch_delete: { label: '批量删除', icon: IconDelete, color: 'red' },

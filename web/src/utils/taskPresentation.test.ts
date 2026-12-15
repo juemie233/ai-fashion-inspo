@@ -10,6 +10,7 @@ import {
   CANCELABLE_TASK_TYPES,
   GPU_EXCLUSIVE_TASK_TYPES,
   PAUSABLE_TASK_TYPES,
+  cancelTaskConfirmText,
   describeRunningTask,
   formatKeywords,
   isCancelableTaskType,
@@ -123,6 +124,39 @@ describe('summarizeResult', () => {
     expect(summarizeResult('multi_analyze', { success_count: 4, failed_count: 0 }, null)).toBe(
       '成功 4 · 失败 0',
     )
+  })
+
+  it('apply_analysis 应用模式：显示「应用 X 个素材 · 失败 Y · 跳过 Z」', () => {
+    expect(
+      summarizeResult(
+        'apply_analysis',
+        { mode: 'apply', applied_count: 8, failed_count: 1, skipped_count: 2 },
+        null,
+      ),
+    ).toBe('应用 8 个素材 · 失败 1 · 跳过 2')
+    // 失败/跳过为 0 也展示（口径与 §6 一致）
+    expect(
+      summarizeResult(
+        'apply_analysis',
+        { mode: 'apply', applied_count: 9, failed_count: 0, skipped_count: 0 },
+        null,
+      ),
+    ).toBe('应用 9 个素材 · 失败 0 · 跳过 0')
+  })
+
+  it('apply_analysis 回滚模式：显示「回滚 X 个素材 · 失败 Y · 跳过 Z」', () => {
+    expect(
+      summarizeResult(
+        'apply_analysis',
+        { mode: 'rollback', restored_count: 7, failed_count: 0, skipped_count: 1 },
+        null,
+      ),
+    ).toBe('回滚 7 个素材 · 失败 0 · 跳过 1')
+  })
+
+  it('apply_analysis 计数缺失时给出动作兜底文案（不显示空白）', () => {
+    expect(summarizeResult('apply_analysis', { mode: 'apply' }, null)).toBe('应用完成')
+    expect(summarizeResult('apply_analysis', { mode: 'rollback' }, null)).toBe('回滚完成')
   })
 
   it('quality_check 拼接各计数，缺失字段跳过', () => {
@@ -656,6 +690,84 @@ describe('normalizeQueueTask', () => {
     )
     expect(t.detail).toBe('入库 883')
   })
+
+  it('apply_analysis 标题按 mode 区分：应用分析结果 / 回滚分析结果', () => {
+    const applied = normalizeQueueTask(
+      makeQueueTask({
+        type: 'apply_analysis',
+        status: 'success',
+        result: { mode: 'apply', applied_count: 9, failed_count: 0, skipped_count: 1 },
+      }),
+    )
+    expect(applied.title).toBe('应用分析结果')
+    expect(applied.detail).toBe('应用 9 个素材 · 失败 0 · 跳过 1')
+    expect(applied.applyMode).toBe('apply')
+
+    const rollback = normalizeQueueTask(
+      makeQueueTask({
+        type: 'apply_analysis',
+        status: 'running',
+        result: { mode: 'rollback' },
+      }),
+    )
+    expect(rollback.title).toBe('回滚分析结果')
+    expect(rollback.applyMode).toBe('rollback')
+  })
+
+  it('apply_analysis 运行中不编造阶段文案（标题/状态足够表达）', () => {
+    const t = normalizeQueueTask(
+      makeQueueTask({ type: 'apply_analysis', status: 'running', result: { mode: 'apply' } }),
+    )
+    expect(t.title).toBe('应用分析结果')
+    expect(t.detail).toBe('')
+  })
+
+  it('非 apply_analysis 任务不设置 applyMode（保持既有别名/类型）', () => {
+    expect(normalizeQueueTask(makeQueueTask({ type: 'batch_analyze' })).applyMode).toBeUndefined()
+    expect(
+      normalizeQueueTask(makeQueueTask({ type: 'f2_import', result: { fetch_mode: 'like' } }))
+        .applyMode,
+    ).toBeUndefined()
+  })
+})
+
+describe('cancelTaskConfirmText（取消二次确认文案）', () => {
+  it('apply_analysis 应用任务：说明快照回滚、未应用项不入快照、重跑不自动跳过', () => {
+    const text = cancelTaskConfirmText({ type: 'apply_analysis', applyMode: 'apply' })
+    expect(text).toContain('已应用的素材可以用快照回滚')
+    expect(text).toContain('未应用的素材不会进入快照')
+    expect(text).toContain('取消后重跑不会自动跳过已应用项')
+  })
+
+  it('apply_analysis 回滚任务：说明已恢复状态保留、可重试回滚从头恢复', () => {
+    const text = cancelTaskConfirmText({ type: 'apply_analysis', applyMode: 'rollback' })
+    expect(text).toContain('已恢复的状态会保留')
+    expect(text).toContain('从头恢复快照内素材')
+    expect(text).toContain('未恢复的素材不受影响')
+  })
+
+  it('apply_analysis 缺 applyMode 时按应用文案兜底（不误用通用文案）', () => {
+    const text = cancelTaskConfirmText({ type: 'apply_analysis' })
+    expect(text).toContain('已应用的素材可以用快照回滚')
+  })
+
+  it('apply_analysis 缺 applyMode 时也能按标题/摘要识别回滚任务', () => {
+    expect(cancelTaskConfirmText({ type: 'apply_analysis', title: '回滚分析结果' })).toContain(
+      '已恢复的状态会保留',
+    )
+    expect(
+      cancelTaskConfirmText({ type: 'apply_analysis', detail: '回滚 9 个素材 · 失败 0' }),
+    ).toContain('已恢复的状态会保留')
+  })
+
+  it('其它任务类型保持原有通用文案', () => {
+    expect(cancelTaskConfirmText({ type: 'batch_analyze' })).toBe(
+      '确定取消该任务？已下载的文件与已入库的素材都会保留，重跑自动跳过。',
+    )
+    expect(cancelTaskConfirmText({ type: 'f2_import', applyMode: undefined })).toBe(
+      '确定取消该任务？已下载的文件与已入库的素材都会保留，重跑自动跳过。',
+    )
+  })
 })
 
 describe('normalizeScraperTask', () => {
@@ -760,6 +872,8 @@ describe('可暂停/可取消白名单内容锁定（与后端 app/routers/tasks
         'quality_check',
         'tag_network_analyze',
         'vector_backfill',
+        // 应用/回滚分析结果（apply_analysis）：逐条检查取消，已应用项留在快照中可回滚
+        'apply_analysis',
       ].sort(),
     )
   })
@@ -784,6 +898,10 @@ describe('isCancelableTaskType（运行中可取消：与后端白名单对齐�
 
   it('向量回填可取消（点「取消」后最多再处理一个检查点的量就停）', () => {
     expect(isCancelableTaskType('vector_backfill')).toBe(true)
+  })
+
+  it('应用/回滚分析结果（apply_analysis）可取消：取消后已应用素材仍可回滚', () => {
+    expect(isCancelableTaskType('apply_analysis')).toBe(true)
   })
 
   it('不在白名单内的类型返回 false', () => {

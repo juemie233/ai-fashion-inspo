@@ -7,6 +7,12 @@
  * 终态必须通过 GET /tasks/{id}/result 拉取完整 result 再回调 onDone；详情接口只返回
  * 裁剪后的 result_summary，WS 终态事件也不带 result，只有补拉失败时才降级到摘要/当前值。
  * 终态副作用由 settled 标记保证只执行一次，异步补拉带代际号与任务 id 双重校验防陈旧。
+ *
+ * 轮询因不可恢复原因停止（连续失败 5 次 / 任务被删除 404）时：
+ * - 404 立即停止（重试无意义）并提示「任务不存在或已被删除」；
+ * - 连续失败 5 次：提示后停止（原有行为）；
+ * - 传入可选 `onError` 时回调调用方（用于复位 loading、允许手动刷新重新接管）；
+ *   不传时保持原有停止/提示行为，现有调用方无需修改。
  */
 
 import { ref } from 'vue'
@@ -22,7 +28,17 @@ const POLL_NORMAL_MS = 1000
 /** 任务轮询失败重试间隔（毫秒） */
 const POLL_RETRY_MS = 3000
 
-export function useTaskPolling() {
+/** useTaskPolling 可选配置（不传时保持既有行为，兼容所有现有调用方） */
+interface UseTaskPollingOptions {
+  /**
+   * 轮询因不可恢复原因被停止时回调（连续失败达到上限、任务已被删除 404）。
+   *
+   * 用于调用方复位 loading / 允许手动刷新重新接管；正常终态（成功/失败/取消）不触发。
+   */
+  onError?: (error: unknown) => void
+}
+
+export function useTaskPolling(options: UseTaskPollingOptions = {}) {
   const task = ref<TaskStatus | null>(null)
   let timer: ReturnType<typeof setTimeout> | null = null
   let seq = 0 // 代际号：stop/重启时自增，使在途请求返回后不再续排
@@ -30,6 +46,15 @@ export function useTaskPolling() {
   let settling = false // 终态补拉在途标记：避免轮询与 WS 同时触发两次补拉
   let settleSeq = 0 // 终态结算代际号：stop/新轮询/新结算时自增，使旧补拉失效
   let currentOnDone: ((result: Record<string, unknown> | null) => void) | null = null
+
+  /** 通知调用方轮询已因不可恢复原因停止；回调异常不能反过来打断收尾 */
+  function notifyError(error: unknown) {
+    try {
+      options.onError?.(error)
+    } catch {
+      /* 调用方回调异常不影响轮询收尾 */
+    }
+  }
 
   function stopPolling() {
     seq += 1
@@ -136,12 +161,22 @@ export function useTaskPolling() {
         if (mySeq === seq && task.value && !isTaskTerminalStatus(task.value.status)) {
           timer = setTimeout(poll, POLL_NORMAL_MS)
         }
-      } catch {
+      } catch (e) {
         if (mySeq !== seq) return
+        // 任务不存在（pending 取消 = 物理删除 / 记录被清理）：重试无意义，立即停止并通知调用方
+        const status = (e as { response?: { status?: number } } | null | undefined)?.response
+          ?.status
+        if (status === 404) {
+          stopPolling()
+          Message.info('任务不存在或已被删除，已停止轮询')
+          notifyError(e)
+          return
+        }
         consecutiveFailures += 1
         if (consecutiveFailures >= 5) {
           stopPolling()
           Message.error('获取任务状态多次失败，已停止轮询，请稍后手动刷新')
+          notifyError(e)
           return
         }
         timer = setTimeout(poll, POLL_RETRY_MS)

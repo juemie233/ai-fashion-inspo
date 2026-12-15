@@ -58,6 +58,7 @@ _ALL_TABLES = [
     # 出图批次：清表隔离「姿势使用次数」等聚合口径（generation_runs 只记历史，
     # 不参与其它用例的前置依赖；候选图目录由下面 storage 清理负责）
     "generation_runs",
+    "analysis_apply_batches",  # 组合分析批量应用批次：清表隔离快照/计数
     "task_queue",
     "pending_vector_backfills",
     # 任务运行台账：task_queue 的 id 在清表后会被 SQLite 复用，不一起清会让

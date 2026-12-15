@@ -44,6 +44,11 @@ class TestDestructiveRouteMatching:
         assert is_destructive_route("POST", "/api/ai/retry-all-failed")
         assert is_destructive_route("POST", "/api/ai/history/batch-retry")
         assert is_destructive_route("POST", "/api/ai/retag/5")
+        # 组合分析结果批量应用 / 回滚（批量覆盖或恢复 AI 标签）
+        assert is_destructive_route("POST", "/api/ai/compare/task/12/apply")
+        assert is_destructive_route(
+            "POST", "/api/ai/compare/apply-batches/3/rollback"
+        )
 
     def test_non_destructive_routes_do_not_match(self):
         # 可恢复操作与读接口不进清单
@@ -55,6 +60,11 @@ class TestDestructiveRouteMatching:
         # 方法不同也不匹配（DELETE 才在清单里）
         assert not is_destructive_route("GET", "/api/tasks/42")
         assert not is_destructive_route("PUT", "/api/tasks/42")
+        # 任务对比 / 应用预览是普通读接口，不进破坏性清单
+        assert not is_destructive_route("GET", "/api/ai/compare/task/12")
+        assert not is_destructive_route(
+            "GET", "/api/ai/compare/task/12/apply-preview"
+        )
 
 
 class TestPathVariantBypass:

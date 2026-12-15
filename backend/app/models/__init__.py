@@ -4,6 +4,7 @@ from app.models.inspiration import (
     AIAnalysisLog,
     AIAnalysisTag,
     AIQualityReview,
+    AnalysisApplyBatch,
     Inspiration,
 )
 from app.models.tag import Tag, InspirationTag, TagAlias
@@ -34,6 +35,7 @@ __all__ = [
     "AIAnalysisLog",
     "AIAnalysisTag",
     "AIQualityReview",
+    "AnalysisApplyBatch",
     "Tag",
     "InspirationTag",
     "TagAlias",

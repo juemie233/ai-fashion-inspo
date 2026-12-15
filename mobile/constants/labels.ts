@@ -38,10 +38,11 @@ export function platformLabel(platform: string | null | undefined): string {
   return PLATFORM_LABELS[platform] ?? platform
 }
 
-/** 任务类型中文名（后端 `TASK_HANDLERS` 的真实取值，17 种；缺失时回退原值） */
+/** 任务类型中文名（后端 `TASK_HANDLERS` 的真实取值，18 种；缺失时回退原值） */
 export const TASK_TYPE_LABELS: Record<string, string> = {
   batch_analyze: '批量 AI 分析',
   multi_analyze: '多模态分析',
+  apply_analysis: '应用分析结果',
   image_gen: '本地出图',
   face_scan: '人脸扫描',
   face_match: '人脸匹配',

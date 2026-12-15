@@ -4,6 +4,13 @@ import re
 
 from pydantic import BaseModel, field_validator
 
+# 组合分析结果对比/批量应用（docs/features/组合分析结果推荐与批量应用.md §5）
+# combo_key 长度上限（与 AnalysisApplyBatch.combo_key 列宽 String(255) 对齐）
+MAX_COMBO_KEY_LENGTH = 255
+# combo_key = "{model_name}|{prompt_version}"：模型名沿用 BatchAnalyzeRequest 的字符集，
+# 版本为 Prompt 内容哈希（小写十六进制，允许为空串以兼容缺版本日志），不含空白与 |。
+_COMBO_KEY_RE = re.compile(r"^[\w.:/-]+\|[\w-]*$")
+
 # 单次批量请求的素材数上限（**去重后**）：防止超长数组把 SQL IN / 任务 result
 # 撑爆；与 /unanalyzed-ids 的 5000 上限无关（后者是取数上限，这里是提交上限）。
 MAX_BATCH_ANALYZE_IDS = 30_000
@@ -105,3 +112,196 @@ class BatchAnalyzeRequest(BaseModel):
                 f"最多支持 {MAX_BATCH_PROMPT_IDS} 个"
             )
         return normalized
+
+
+# ============ 组合分析结果对比 / 推荐 / 批量应用（§5） ============
+
+
+class TaskCompareApplyIn(BaseModel):
+    """组合分析结果「应用此组合」请求体（§5.3）。
+
+    ``combo_key`` 形如 ``qwen3-vl:8b|a1b2c3d4``（模型名|Prompt 内容哈希），
+    由对比接口返回；非空、长度 ≤ 255、字符集与模型名规则一致。
+    """
+
+    combo_key: str
+
+    @field_validator("combo_key", mode="before")
+    @classmethod
+    def _validate_combo_key(cls, value: object) -> str:
+        """校验 combo_key：非空、长度上限、``模型名|提示词版本`` 格式（422 中文）。"""
+        if not isinstance(value, str):
+            raise ValueError("combo_key 必须为字符串")
+        key = value.strip()
+        if not key:
+            raise ValueError("combo_key 不能为空")
+        if len(key) > MAX_COMBO_KEY_LENGTH:
+            raise ValueError(f"combo_key 过长（最多 {MAX_COMBO_KEY_LENGTH} 字符）")
+        if not _COMBO_KEY_RE.match(key):
+            raise ValueError(
+                "combo_key 格式非法：应为「模型名|提示词版本」，"
+                "模型名仅允许字母/数字/中文及 _ . : / -，不能含空白或多余分隔符"
+            )
+        return key
+
+
+class TaskCompareTaskOut(BaseModel):
+    """对比接口中的任务基本信息（§5.1 ``task``）。"""
+
+    id: int
+    type: str
+    status: str
+    total: int
+    done: int
+    error: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ComboScoresOut(BaseModel):
+    """单个组合的 5 项得分（0~100，§4）。"""
+
+    success: float
+    confidence: float
+    tag_coverage: float
+    consistency: float
+    speed: float
+
+
+class ComboMetricsOut(BaseModel):
+    """单个组合的原始指标 + 综合分 + 排名（§4 / §5.1）。"""
+
+    combo_key: str
+    model_name: str
+    prompt_label: str
+    prompt_version: str
+    success_count: int
+    failed_count: int
+    not_attempted_count: int
+    success_rate: float
+    avg_tags: float
+    avg_confidence: float
+    avg_time_ms: float | None = None
+    consistency: float | None = None
+    scores: ComboScoresOut
+    score: float
+    rank: int
+    recommended: bool
+
+
+class RecommendationOut(BaseModel):
+    """推荐组合（全部组合 0 分时为 null，不自动推荐）。"""
+
+    combo_key: str
+    score: float
+    reason: str
+
+
+class FormulaWeightsOut(BaseModel):
+    """实际参与加权的权重（一致性不可用时为归一化后的值）。"""
+
+    success: float
+    confidence: float
+    tag_coverage: float
+    consistency: float
+    speed: float
+
+
+class FormulaOut(BaseModel):
+    """综合分公式说明（供前端折叠展示与复算）。"""
+
+    weights: FormulaWeightsOut
+    consistency_available: bool
+    notes: str
+
+
+class LatestApplyOut(BaseModel):
+    """应用批次项（§5.1 ``latest_apply`` 与 ``apply_batches[]`` 共用字段）。
+
+    ``latest_apply`` 为最新批次（兼容旧前端）；``apply_batches`` 按 id 倒序最多 20 条，
+    便于旧批次仍可回滚（失败/无快照的新批次不遮蔽旧批次）。
+    """
+
+    id: int
+    apply_task_id: int | None = None
+    rollback_task_id: int | None = None
+    combo_key: str
+    model_name: str
+    prompt_label: str
+    status: str
+    applied_count: int
+    failed_count: int
+    skipped_count: int
+    created_at: str | None = None
+    finished_at: str | None = None
+    rolled_back_at: str | None = None
+    can_rollback: bool
+    rollback_task_status: str | None = None
+
+
+class TaskComparisonOut(BaseModel):
+    """``GET /api/ai/compare/task/{task_id}`` 响应（§5.1）。"""
+
+    task: TaskCompareTaskOut
+    comparable: bool
+    material_count: int
+    combination_count: int
+    combinations: list[ComboMetricsOut]
+    recommendation: RecommendationOut | None = None
+    formula: FormulaOut
+    latest_apply: LatestApplyOut | None = None
+    apply_batches: list[LatestApplyOut] = []
+    generated_at: str
+
+
+class ApplyPreviewTagOut(BaseModel):
+    """预览样例中本次将写入的标签（名称 + 类别）。"""
+
+    name: str
+    category: str
+
+
+class ApplyPreviewSampleOut(BaseModel):
+    """预览样例素材（§5.2 ``sample``，最多 20 条）。"""
+
+    inspiration_id: str
+    thumbnail_path: str | None = None
+    source_author: str | None = None
+    tags: list[ApplyPreviewTagOut]
+
+
+class ApplyPreviewOut(BaseModel):
+    """``GET /api/ai/compare/task/{task_id}/apply-preview`` 响应（§5.2）。"""
+
+    task_id: int
+    combo_key: str
+    model_name: str
+    prompt_label: str
+    material_count: int
+    applicable_count: int
+    skipped_no_log_count: int
+    skipped_failed_count: int
+    skipped_deleted_count: int
+    skipped_no_tags_count: int
+    existing_ai_tagged_count: int
+    existing_ai_tag_count: int
+    sample: list[ApplyPreviewSampleOut]
+
+
+class ApplyTaskCreatedOut(BaseModel):
+    """``POST /api/ai/compare/task/{task_id}/apply`` 响应（§5.3）。"""
+
+    batch_id: int
+    task_id: int
+    count: int
+    skipped_count: int
+    message: str
+
+
+class RollbackTaskCreatedOut(BaseModel):
+    """``POST /api/ai/compare/apply-batches/{batch_id}/rollback`` 响应（§5.4）。"""
+
+    batch_id: int
+    task_id: int
+    count: int
+    message: str

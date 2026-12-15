@@ -214,6 +214,54 @@ describe('useTaskPolling', () => {
     expect(mocks.get).not.toHaveBeenCalled() // 已停，不再打接口
   })
 
+  it('连续失败 5 次停止时调用可选 onError 回调（供调用方复位 loading / 允许刷新接管）', async () => {
+    mocks.get.mockRejectedValue(new Error('502'))
+    const onError = vi.fn()
+    const { pollTask } = useTaskPolling({ onError })
+
+    pollTask(5, vi.fn())
+    await vi.advanceTimersByTimeAsync(0) // 第 1 次失败
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(3000) // 失败重试间隔 3s
+    }
+
+    expect(mocks.get).toHaveBeenCalledTimes(5)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error)
+  })
+
+  it('任务被删除（404）视为不可恢复：立即停止轮询并回调 onError（不重试 5 次）', async () => {
+    const notFound = { response: { status: 404, data: { detail: '任务不存在' } } }
+    mocks.get.mockRejectedValue(notFound)
+    const onError = vi.fn()
+    const { pollTask } = useTaskPolling({ onError })
+
+    pollTask(5, vi.fn())
+    await vi.advanceTimersByTimeAsync(0)
+    await flush()
+
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith(notFound)
+    expect(mocks.message.info).toHaveBeenCalledWith('任务不存在或已被删除，已停止轮询')
+    expect(mocks.message.error).not.toHaveBeenCalled()
+    // 已停止：后续不再打接口
+    mocks.get.mockClear()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.get).not.toHaveBeenCalled()
+  })
+
+  it('正常终态（失败/取消）不触发 onError（只回调 onDone 或统一提示）', async () => {
+    mocks.get.mockResolvedValue({ data: status({ status: 'failed', error: '显存不足' }) })
+    const onError = vi.fn()
+    const { pollTask } = useTaskPolling({ onError })
+
+    pollTask(5, vi.fn())
+    await flush()
+
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('stopPolling 后在途响应不再续排（页面关了不该继续请求）', async () => {
     mocks.get.mockResolvedValue({ data: status({ progress: 30 }) })
     const { pollTask, stopPolling } = useTaskPolling()

@@ -16,7 +16,7 @@ import TaskRunHistoryModal from '@/components/task/TaskRunHistoryModal.vue'
 import { isTaskTerminalStatus, type UnifiedTask } from '@/types/task'
 import { TASK_TYPE_ICONS, taskTypeTagColor, predictEta } from '@/utils/taskLabel'
 import { formatDate, renderTimeCell } from '@/utils/format'
-import { isPausedSettling, taskRowActions } from '@/utils/taskPresentation'
+import { cancelTaskConfirmText, isPausedSettling, taskRowActions } from '@/utils/taskPresentation'
 import { fetchModelStats, overallAvgMs } from '@/api/aiModelStats'
 
 /** 批量 AI 分析的「平均耗时（毫秒）」：取自 AI 模型管理的统计（全部模型汇总）。
@@ -44,6 +44,9 @@ const props = defineProps<{
   /** 该行是否可点开「查看结果」（按域决定：目前只有 f2 一键获取的批次结果可浏览）；
    *  不传则「操作」列不出现该按钮 */
   canViewResults?: (t: UnifiedTask) => boolean
+  /** 该行是否可点开「对比/推荐」（组合分析结果对比：仅 queue 的 multi_analyze 终态，
+   *  由调用方判定；不传则不出现该按钮，与「查看结果」互不冲突） */
+  canCompareAnalysis?: (t: UnifiedTask) => boolean
 }>()
 const emit = defineEmits<{
   cancel: [t: UnifiedTask]
@@ -51,6 +54,7 @@ const emit = defineEmits<{
   pause: [t: UnifiedTask]
   resume: [t: UnifiedTask]
   results: [t: UnifiedTask]
+  'compare-analysis': [t: UnifiedTask]
 }>()
 
 /** 进度列：队列任务显示百分比进度条，采集任务运行中显示加载态 */
@@ -182,7 +186,7 @@ const columns: TableColumnData[] = [
   {
     title: '操作',
     dataIndex: 'actions',
-    width: 250,
+    width: 280,
     render: ({ record }) => {
       const row = record as UnifiedTask
       // 按钮矩阵的唯一判据（与后端接收矩阵同口径、可单测；见 taskRowActions 注释）
@@ -207,6 +211,19 @@ const columns: TableColumnData[] = [
                 onClick: () => emit('results', row),
               },
               { default: () => '查看结果' },
+            )
+          : null,
+        // 组合分析结果对比入口（仅终态 multi_analyze 由调用方允许）：
+        // 与 f2「查看结果」并存，点击后由任务管理页打开对比/推荐弹窗
+        props.canCompareAnalysis?.(row)
+          ? h(
+              Button,
+              {
+                size: 'small',
+                type: 'outline',
+                onClick: () => emit('compare-analysis', row),
+              },
+              { default: () => '对比/推荐' },
             )
           : null,
         // 运行中 + 可暂停类型 → 暂停
@@ -244,7 +261,8 @@ const columns: TableColumnData[] = [
           ? h(
               Popconfirm,
               {
-                content: '确定取消该任务？已下载的文件与已入库的素材都会保留，重跑自动跳过。',
+                // apply_analysis 应用/回滚取消语义不同（快照回滚 / 已恢复状态保留），其余类型保持原文案
+                content: cancelTaskConfirmText(row),
                 onOk: () => emit('cancel', row),
               },
               {

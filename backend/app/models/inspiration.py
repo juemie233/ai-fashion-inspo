@@ -238,6 +238,10 @@ class AIAnalysisLog(Base):
     inspiration_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("inspirations.id", ondelete="CASCADE"), index=True
     )
+    # 产生该日志的队列任务 id（由分析执行器通过 contextvar 写入；直接调用分析函数
+    # 或历史数据为 NULL）。multi_analyze 按任务聚合对比/推荐/批量应用依赖该列，
+    # 旧任务日志 task_id=NULL 不支持按任务聚合。
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     model_name: Mapped[str] = mapped_column(String(64))
     log_type: Mapped[str] = mapped_column(
         String(16), default="analysis", server_default="analysis", nullable=False
@@ -432,3 +436,47 @@ class FavoriteEvent(Base):
     # 事件来源：web（单条接口）/ batch（批量接口）/ api（其它程序入口）/ legacy（迁移回填）
     source: Mapped[str] = mapped_column(String(10), default="web")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AnalysisApplyBatch(Base):
+    """组合分析结果「批量应用」批次：记录一次应用的范围、计数与回滚快照。
+
+    生命周期：
+    - 应用（mode=apply）：``pending`` → ``running`` → ``success`` / ``failed`` / ``cancelled``；
+    - 回滚（mode=rollback）：成功时写 ``rolled_back_at`` 并把 ``status`` 置为
+      ``rolled_back``；失败/取消不改 ``status`` 与 ``rolled_back_at``（允许重试）。
+
+    ``snapshot`` 为 JSON 文本，条目结构：
+    ``[{inspiration_id, log_id, tags: [{tag_id, confidence}], dominant_colors}]``。
+    快照在调用 ``apply_analysis_to_material`` **之前**落库，保证取消/崩溃后已应用项
+    仍可回滚；回滚只依据快照恢复 AI 标签关联与 ``dominant_colors``，手动标签保留。
+    """
+
+    __tablename__ = "analysis_apply_batches"
+    __table_args__ = (
+        # 「某源任务最近的批次」查询：source_task_id 等值 + id 倒序取最新一条。
+        # 复合索引已覆盖 source_task_id 前缀；列上仍保留单列索引以对齐规格。
+        Index("ix_analysis_apply_batches_source_id", "source_task_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 源 multi_analyze 任务 id（不做外键：任务可被用户删除，批次记录不应被级联清掉）
+    source_task_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    apply_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rollback_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # "{model_name}|{prompt_version}"
+    combo_key: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    prompt_label: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    # pending / running / success / failed / cancelled / rolled_back
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    applied_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

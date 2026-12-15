@@ -19,7 +19,7 @@ from app.config import settings
 from app.models.inspiration import AIAnalysisLog, Inspiration
 from app.models.task import TaskQueue
 from app.routers import ai_analysis as router
-from app.schemas.ai_analysis import BatchAnalyzeRequest
+from app.schemas.ai_analysis import BatchAnalyzeRequest, TaskCompareApplyIn
 
 
 # 最近一次 create_batch_analyze_task 的入参（单图分析断言用；每个用例前清空）
@@ -947,3 +947,329 @@ async def test_prompt_options_shape(client):
     data = await router.get_prompt_options()
     assert "options" in data
     assert data["options"][0]["id"] == 0  # 0 = 当前默认提示词
+
+
+# ── 任务级对比 / 预览 / 应用 / 回滚路由（组合分析结果推荐与批量应用） ──
+
+
+async def _seed_review_task() -> tuple[int, str]:
+    """种一个 2 组合 × 1 素材的已完成组合任务，返回 (task_id, combo_key)。
+
+    组合 m-a 的日志带 1 个标签快照（可应用）；m-b 的日志无标签（只参与指标对比）。
+    """
+    from app.services.ai_service.analyze import _prompt_version
+    from app.models.inspiration import AIAnalysisTag
+    from app.models.tag import Tag
+
+    prompt_a = "组合对比提示词甲"
+    prompt_b = "组合对比提示词乙"
+    ver_a = _prompt_version(prompt_a)
+    ver_b = _prompt_version(prompt_b)
+    async with async_session() as db:
+        db.add(
+            Inspiration(
+                id="rv-1",
+                source_type="douyin",
+                file_path="images/x/rv-1.jpg",
+                media_type="image",
+                quality_status="approved",
+                thumbnail_path="thumb/rv-1.jpg",
+                source_author="作者甲",
+            )
+        )
+        task = TaskQueue(
+            type="multi_analyze",
+            status="success",
+            priority=0,
+            progress=100,
+            total=2,
+            done=2,
+            result={
+                "mode": "multi",
+                "inspiration_ids": ["rv-1"],
+                "apply_tags": False,
+                "combinations": [
+                    {
+                        "model": "m-a",
+                        "prompt": prompt_a,
+                        "prompt_label": "版本 #1",
+                        "prompt_id": 1,
+                    },
+                    {
+                        "model": "m-b",
+                        "prompt": prompt_b,
+                        "prompt_label": "版本 #2",
+                        "prompt_id": 2,
+                    },
+                ],
+            },
+        )
+        db.add(task)
+        await db.flush()
+        tag = Tag(name="黑色连衣裙", category="item_type", source="ai_generated")
+        db.add(tag)
+        await db.flush()
+        for model, version, elapsed in (("m-a", ver_a, 1000), ("m-b", ver_b, 2000)):
+            log = AIAnalysisLog(
+                inspiration_id="rv-1",
+                task_id=task.id,
+                model_name=model,
+                log_type="analysis",
+                prompt_version=version,
+                processing_time_ms=elapsed,
+                error=None,
+                apply_tags=False,
+            )
+            db.add(log)
+            await db.flush()
+            if model == "m-a":
+                db.add(AIAnalysisTag(log_id=log.id, tag_id=tag.id, confidence=0.9))
+        await db.commit()
+        return task.id, f"m-a|{ver_a}"
+
+
+async def test_task_compare_preview_apply_rollback_routes_direct(client):
+    """四个路由直调：对比 → 预览 → 应用 → 重复应用 409 → 回滚建任务。"""
+    import json
+
+    from app.models.inspiration import AnalysisApplyBatch
+
+    task_id, combo_key = await _seed_review_task()
+
+    # 1) 对比 + 预览
+    async with async_session() as db:
+        data = await router.compare_task_analyses(task_id, db=db)
+        preview = await router.preview_task_apply(task_id, combo_key=combo_key, db=db)
+
+    assert data["comparable"] is True
+    assert data["material_count"] == 1
+    assert data["combination_count"] == 2
+    assert data["recommendation"]["combo_key"] == combo_key  # 同分时 m-a 更快 → 推荐
+    assert preview["applicable_count"] == 1
+    assert preview["skipped_no_log_count"] == 0
+    assert preview["sample"][0]["inspiration_id"] == "rv-1"
+
+    # 2) 应用：建批次 + apply_analysis 任务
+    async with async_session() as db:
+        applied = await router.apply_task_combination(
+            task_id, TaskCompareApplyIn(combo_key=combo_key), db=db
+        )
+    assert applied["count"] == 1
+    assert applied["skipped_count"] == 0
+    assert applied["message"] == f"已创建应用任务 #{applied['task_id']}（1 个素材）"
+
+    # 3) 进行中重复提交 → 409 中文
+    async with async_session() as db:
+        with pytest.raises(HTTPException) as exc:
+            await router.apply_task_combination(
+                task_id, TaskCompareApplyIn(combo_key=combo_key), db=db
+            )
+    assert exc.value.status_code == 409
+    assert "已有应用任务进行中" in str(exc.value.detail)
+
+    # 4) 模拟应用完成 → 回滚建任务
+    async with async_session() as db:
+        batch = await db.get(AnalysisApplyBatch, applied["batch_id"])
+        apply_task = await db.get(TaskQueue, applied["task_id"])
+        apply_task.status = "success"
+        batch.status = "success"
+        batch.applied_count = 1
+        batch.snapshot = json.dumps(
+            [
+                {
+                    "inspiration_id": "rv-1",
+                    "log_id": 1,
+                    "tags": [],
+                    "dominant_colors": None,
+                }
+            ],
+            ensure_ascii=False,
+        )
+        await db.commit()
+
+    async with async_session() as db:
+        rolled = await router.rollback_apply_batch(applied["batch_id"], db=db)
+    assert rolled["batch_id"] == applied["batch_id"]
+    assert rolled["count"] == 1
+    assert rolled["message"] == f"已创建回滚任务 #{rolled['task_id']}（1 个素材）"
+
+    async with async_session() as db:
+        rb_task = await db.get(TaskQueue, rolled["task_id"])
+        batch = await db.get(AnalysisApplyBatch, applied["batch_id"])
+    assert rb_task.type == "apply_analysis"
+    assert rb_task.result == {"batch_id": applied["batch_id"], "mode": "rollback"}
+    assert batch.rollback_task_id == rolled["task_id"]
+
+
+async def test_task_compare_routes_error_mapping(client):
+    """路由异常映射：404/409/400 与中文 detail；非组合任务 400。"""
+    async with async_session() as db:
+        with pytest.raises(HTTPException) as exc:
+            await router.compare_task_analyses(999999, db=db)
+        assert exc.value.status_code == 404
+        assert "组合分析任务" in str(exc.value.detail)
+
+        running_task = TaskQueue(
+            type="multi_analyze",
+            status="running",
+            priority=0,
+            progress=0,
+            total=2,
+            done=0,
+            result={"combinations": []},
+        )
+        batch_task = TaskQueue(
+            type="batch_analyze",
+            status="success",
+            priority=0,
+            progress=100,
+            total=1,
+            done=1,
+            result={},
+        )
+        db.add(running_task)
+        db.add(batch_task)
+        await db.commit()
+        running_id, batch_task_id = running_task.id, batch_task.id
+
+    async with async_session() as db:
+        with pytest.raises(HTTPException) as exc:
+            await router.compare_task_analyses(running_id, db=db)
+        assert exc.value.status_code == 409
+        assert "尚未结束" in str(exc.value.detail)
+
+        with pytest.raises(HTTPException) as exc:
+            await router.preview_task_apply(running_id, combo_key=None, db=db)
+        assert exc.value.status_code == 400
+        assert "combo_key" in str(exc.value.detail)
+
+        with pytest.raises(HTTPException) as exc:
+            await router.preview_task_apply(running_id, combo_key="m-a|aaaa", db=db)
+        assert exc.value.status_code == 409
+
+        with pytest.raises(HTTPException) as exc:
+            await router.apply_task_combination(
+                running_id, TaskCompareApplyIn(combo_key="m-a|aaaa"), db=db
+            )
+        assert exc.value.status_code == 409
+
+        with pytest.raises(HTTPException) as exc:
+            await router.rollback_apply_batch(999999, db=db)
+        assert exc.value.status_code == 404
+        assert "不存在" in str(exc.value.detail)
+
+        with pytest.raises(HTTPException) as exc:
+            await router.compare_task_analyses(batch_task_id, db=db)
+        assert exc.value.status_code == 400
+        assert "不是多模型组合分析任务" in str(exc.value.detail)
+
+
+def test_task_compare_routes_routing_smoke(client):
+    """HTTP 路由冒烟：任务路由不被 /compare/{inspiration_id} 抢，旧对比路由仍可用。"""
+    # 任务不存在 → 走任务对比接口自己的 404 文案（而非「素材暂无分析记录」）
+    r = client.get("/api/ai/compare/task/999999")
+    assert r.status_code == 404
+    assert "组合分析任务" in r.json()["detail"]
+
+    # 预览缺 combo_key → 400 中文；带 combo_key 但任务不存在 → 404
+    r = client.get("/api/ai/compare/task/999999/apply-preview")
+    assert r.status_code == 400
+    assert "combo_key" in r.json()["detail"]
+    r = client.get(
+        "/api/ai/compare/task/999999/apply-preview",
+        params={"combo_key": "m|a1b2c3d4"},
+    )
+    assert r.status_code == 404
+
+    # 应用请求体校验（combo_key 为空 → 422 中文）
+    r = client.post("/api/ai/compare/task/1/apply", json={"combo_key": ""})
+    assert r.status_code == 422
+    assert "combo_key" in r.text
+
+    # 回滚不存在的批次 → 404 中文
+    r = client.post("/api/ai/compare/apply-batches/999999/rollback")
+    assert r.status_code == 404
+    assert "不存在" in r.json()["detail"]
+
+    # 旧的单素材对比路由仍然生效（/compare/{inspiration_id} 未被任务路由遮蔽）
+    r = client.get("/api/ai/compare/no-such-material")
+    assert r.status_code == 404
+    assert "暂无分析记录" in r.json()["detail"]
+
+
+async def test_task_compare_http_success_paths(client):
+    """HTTP 成功路径（经 FastAPI response_model 序列化）：对比 → 预览 → 应用 → 回滚。"""
+    import json
+
+    from app.models.inspiration import AnalysisApplyBatch
+
+    task_id, combo_key = await _seed_review_task()
+
+    # 对比：response_model 序列化后的字段与数值
+    r = client.get(f"/api/ai/compare/task/{task_id}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["comparable"] is True
+    assert body["combination_count"] == 2
+    assert body["material_count"] == 1
+    assert body["recommendation"]["combo_key"] == combo_key
+    assert set(body["combinations"][0]["scores"]) == {
+        "success", "confidence", "tag_coverage", "consistency", "speed",
+    }
+    assert body["formula"]["consistency_available"] is True
+    assert body["latest_apply"] is None
+    assert body["generated_at"].endswith("Z")
+
+    # 预览
+    r = client.get(
+        f"/api/ai/compare/task/{task_id}/apply-preview",
+        params={"combo_key": combo_key},
+    )
+    assert r.status_code == 200, r.text
+    preview = r.json()
+    assert preview["applicable_count"] == 1
+    assert preview["sample"][0]["inspiration_id"] == "rv-1"
+
+    # 应用
+    r = client.post(
+        f"/api/ai/compare/task/{task_id}/apply", json={"combo_key": combo_key}
+    )
+    assert r.status_code == 200, r.text
+    applied = r.json()
+    assert applied["count"] == 1
+    assert applied["skipped_count"] == 0
+    assert applied["message"] == f"已创建应用任务 #{applied['task_id']}（1 个素材）"
+
+    # 进行中重复提交 → 409 中文
+    r = client.post(
+        f"/api/ai/compare/task/{task_id}/apply", json={"combo_key": combo_key}
+    )
+    assert r.status_code == 409
+    assert "已有应用任务进行中" in r.json()["detail"]
+
+    # 模拟应用完成 → 回滚
+    async with async_session() as db:
+        batch = await db.get(AnalysisApplyBatch, applied["batch_id"])
+        apply_task = await db.get(TaskQueue, applied["task_id"])
+        apply_task.status = "success"
+        batch.status = "success"
+        batch.applied_count = 1
+        batch.snapshot = json.dumps(
+            [
+                {
+                    "inspiration_id": "rv-1",
+                    "log_id": 1,
+                    "tags": [],
+                    "dominant_colors": None,
+                }
+            ],
+            ensure_ascii=False,
+        )
+        await db.commit()
+
+    r = client.post(f"/api/ai/compare/apply-batches/{applied['batch_id']}/rollback")
+    assert r.status_code == 200, r.text
+    rolled = r.json()
+    assert rolled["batch_id"] == applied["batch_id"]
+    assert rolled["count"] == 1
+    assert rolled["message"] == f"已创建回滚任务 #{rolled['task_id']}（1 个素材）"

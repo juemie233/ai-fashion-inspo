@@ -139,6 +139,8 @@ async def test_execute_multi_analyze_writes_log_per_combination(client, upload, 
         assert all(log.error is None for log in logs)
         # 组合日志记录 apply_tags=False，不能算作素材「已分析」
         assert all(log.apply_tags is False for log in logs)
+        # 日志带任务 id（contextvar 链路）：对比/推荐/批量应用按任务聚合依赖该列
+        assert all(log.task_id == task_id for log in logs)
         # 快照随日志落库（每个组合 1 个标签）
         snap_counts = []
         for log in logs:

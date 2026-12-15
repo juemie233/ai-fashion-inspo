@@ -5,6 +5,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import AnalysisStatsCard from '@/components/model/AnalysisStatsCard.vue'
 import AnalysisQueueOverview from '@/components/model/AnalysisQueueOverview.vue'
 import MultiModelAnalyzeCard from '@/components/model/MultiModelAnalyzeCard.vue'
+import AnalysisTaskResultsCard from '@/components/model/AnalysisTaskResultsCard.vue'
 import AnalysisHistoryCard from '@/components/model/AnalysisHistoryCard.vue'
 import AnalysisDetailModal from '@/components/model/AnalysisDetailModal.vue'
 import AnalysisCompareModal from '@/components/model/AnalysisCompareModal.vue'
@@ -21,6 +22,9 @@ import type { MultiAnalyzeParams, TaskInfo } from '@/types/analysis'
 let queueApi: ReturnType<typeof useAnalysisQueue>
 let historyApi: ReturnType<typeof useAnalysisHistory>
 
+/** 组合分析结果卡片刷新信号：提交组合任务、任务结算、应用/回滚后递增，触发卡片重载 */
+const taskResultsRefreshKey = ref(0)
+
 historyApi = useAnalysisHistory({
   loadQueue: () => queueApi.loadQueue(),
   loadActiveAnalyses: () => queueApi.loadActiveAnalyses(),
@@ -34,7 +38,11 @@ queueApi = useAnalysisQueue({
     void historyApi.refreshFilterOptions()
   },
   // 任务完成/失败/取消后，历史筛选的模型/提示词下拉选项可能新增，需一并刷新
-  onTaskSettled: () => historyApi.refreshFilterOptions(true),
+  // 同时通知「组合分析结果」卡片重载（终态任务才可查看对比与推荐）
+  onTaskSettled: () => {
+    historyApi.refreshFilterOptions(true)
+    taskResultsRefreshKey.value += 1
+  },
 })
 
 const detailApi = useAnalysisDetail()
@@ -113,7 +121,20 @@ function submitMultiAnalyze(params: MultiAnalyzeParams) {
     // 任务创建后刷新历史与筛选选项（组合分析不合并标签、不删图，结果在分析历史中查看）
     historyApi.loadHistory()
     void historyApi.refreshFilterOptions(true)
+    // 新任务立即出现在「组合分析结果」卡片（运行中态：完成后才可查看对比）
+    taskResultsRefreshKey.value += 1
   })
+}
+
+/**
+ * 应用/回滚任务成功完成后的联动刷新：
+ * - 应用会改写素材 AI 标签，队列统计与任务列表可能变化；历史日志本身不变，只刷筛选下拉；
+ * - 回滚同样刷新队列/任务列表（任务中心可继续观察回滚任务记录）。
+ */
+function onAnalysisReviewChanged() {
+  queueApi.loadQueue()
+  void queueApi.loadAnalysisTasks()
+  void historyApi.refreshFilterOptions(true)
 }
 
 /** 历史「刷新」：重拉列表，并刷新模型/提示词筛选项（新完成的分析可能带新模型/提示词版本） */
@@ -177,6 +198,12 @@ onUnmounted(() => {
 
     <!-- 多模型 × 多提示词组合分析 -->
     <MultiModelAnalyzeCard :submitting="batchAnalyzing" @submit="submitMultiAnalyze" />
+
+    <!-- 组合分析结果：最近任务列表 + 对比/推荐/应用/回滚弹窗 -->
+    <AnalysisTaskResultsCard
+      :refresh-key="taskResultsRefreshKey"
+      @changed="onAnalysisReviewChanged"
+    />
 
     <!-- 分析历史 -->
     <AnalysisHistoryCard

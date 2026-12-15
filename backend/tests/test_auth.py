@@ -168,6 +168,16 @@ def test_other_destructive_endpoints(client, monkeypatch):
         == 401
     )
     assert client.post("/api/ai/retag/1").status_code == 401
+    # 组合分析结果批量应用/回滚：批量覆盖或恢复 AI 标签，必须与批量分析同口径鉴权
+    assert (
+        client.post(
+            "/api/ai/compare/task/12/apply", json={"combo_key": "qwen3-vl:8b|a1b2c3d4"}
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post("/api/ai/compare/apply-batches/3/rollback").status_code == 401
+    )
     assert (
         client.delete("/api/inspirations/ref-1/face-detections/1").status_code == 401
     )

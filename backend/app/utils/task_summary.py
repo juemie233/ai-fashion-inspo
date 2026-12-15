@@ -75,6 +75,20 @@ PRIORITY_KEYS = frozenset(
         "already_analyzed",
         "unavailable",
         "skipped_by_inflight",
+        # 组合分析结果批量应用/回滚（apply_analysis）：任务中心摘要要显示
+        # 「应用 X 个素材 · 失败 Y · 跳过 Z」/「回滚 X 个素材」与批次归属，
+        # 超预算裁剪时这些统计字段一个都不能丢。
+        "applied_count",
+        "restored_count",
+        "skipped_count",
+        "batch_id",
+        "source_task_id",
+        "source_apply_task_id",
+        "combo_key",
+        "model_name",
+        "prompt_label",
+        "mode",
+        "failed_truncated",
     }
 )
 

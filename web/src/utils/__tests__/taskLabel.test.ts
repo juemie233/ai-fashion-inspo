@@ -50,6 +50,10 @@ describe('predictEta', () => {
     const text = predictEta(task({ type: 'multi_analyze', done: 40, target: 100 }), 10_000)
     expect(text).toBe('10 分钟')
   })
+
+  it('应用分析结果（apply_analysis）不做剩余时间预测（非分析/采集类）', () => {
+    expect(predictEta(task({ type: 'apply_analysis', done: 2, target: 10 }), 10_000)).toBeNull()
+  })
 })
 
 describe('任务类型元数据（新增类型不能漏配）', () => {
@@ -60,6 +64,12 @@ describe('任务类型元数据（新增类型不能漏配）', () => {
     expect(TASK_TYPE_ICONS.phash_backfill).toBeTruthy()
     expect(taskTypeTagColor('multi_analyze')).not.toBe('gray')
     expect(taskTypeTagColor('phash_backfill')).not.toBe('gray')
+  })
+
+  it('apply_analysis 有中文标签「应用分析结果」、图标与标签色', () => {
+    expect(TASK_TYPE_LABELS.apply_analysis).toBe('应用分析结果')
+    expect(TASK_TYPE_ICONS.apply_analysis).toBeTruthy()
+    expect(taskTypeTagColor('apply_analysis')).not.toBe('gray')
   })
 })
 

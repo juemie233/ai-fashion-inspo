@@ -74,6 +74,8 @@ export const PAUSABLE_TASK_TYPES = [
  * - f2_import：一键获取素材（取消后已下载文件与已入库素材保留）
  * - batch_analyze / multi_analyze：AI 标签分析的批量/组合分析（每批检查一次，
  *   已写入的分析日志与标签保留）
+ * - apply_analysis：组合分析结果的批量应用/回滚（逐条检查取消，已应用项留在快照中，
+ *   取消后仍可回滚；max_retries=0，避免自动重试破坏快照语义）
  * - quality_check：质量审核（每批检查一次，已判定的 quality_status 与审核日志保留）
  * - vector_backfill：向量回填（每个进度检查点检查一次：已写入 LanceDB 的向量保留，
  *   剩余素材下次「一键向量化」或重新攒批时自动补上）
@@ -88,6 +90,7 @@ export const CANCELABLE_TASK_TYPES = [
   'f2_import',
   'batch_analyze',
   'multi_analyze',
+  'apply_analysis',
   'quality_check',
   'vector_backfill',
   'image_gen',
@@ -188,6 +191,31 @@ export function isPausedSettling(status: string, claimedBy?: string | null): boo
   return status === 'paused' && Boolean(claimedBy)
 }
 
+/**
+ * 任务列表「取消」二次确认文案。
+ *
+ * `apply_analysis` 应用/回滚共用类型，取消语义与普通任务不同：
+ * - apply：已应用素材可用快照回滚，未应用项不进入快照；取消后重跑不会自动跳过已应用项；
+ * - rollback：已恢复状态保留，可重试回滚从头恢复快照内素材；
+ * 其它类型保持原有通用文案（f2 下载/入库产物保留、重跑跳过）。
+ */
+export function cancelTaskConfirmText(
+  task: Pick<UnifiedTask, 'type' | 'applyMode'> & Partial<Pick<UnifiedTask, 'title' | 'detail'>>,
+): string {
+  if (task.type === 'apply_analysis') {
+    // applyMode 由 normalizeQueueTask 从 result.mode 带出；旧数据/手工构造行再按标题/摘要兜底识别回滚
+    const isRollback =
+      task.applyMode === 'rollback' ||
+      task.title === '回滚分析结果' ||
+      (typeof task.detail === 'string' && task.detail.startsWith('回滚'))
+    if (isRollback) {
+      return '确定取消该回滚任务？已恢复的状态会保留；可稍后重新发起回滚，从头恢复快照内素材（未恢复的素材不受影响）。'
+    }
+    return '确定取消该应用任务？已应用的素材可以用快照回滚，未应用的素材不会进入快照；取消后重跑不会自动跳过已应用项。'
+  }
+  return '确定取消该任务？已下载的文件与已入库的素材都会保留，重跑自动跳过。'
+}
+
 /** 采集任务原始条目（/api/scraper/tasks 返回项） */
 export interface ScraperTaskRaw {
   id: number
@@ -276,6 +304,20 @@ export function summarizeResult(
       ]
         .filter(Boolean)
         .join(' · ')
+    case 'apply_analysis': {
+      // 应用/回滚共用任务类型：按 result.mode 区分动作与计数键（apply 用 applied_count，
+      // rollback 用 restored_count）。失败/跳过为 0 也展示（与 §6 摘要口径一致），
+      // 字段缺失才省略；result 尚未落计数时给「应用完成/回滚完成」兜底，避免任务行空白。
+      const rollback = r.mode === 'rollback'
+      const verb = rollback ? '回滚' : '应用'
+      const doneCount = rollback ? r.restored_count : r.applied_count
+      const parts = [
+        doneCount != null ? `${verb} ${doneCount} 个素材` : '',
+        r.failed_count != null ? `失败 ${r.failed_count}` : '',
+        r.skipped_count != null ? `跳过 ${r.skipped_count}` : '',
+      ].filter(Boolean)
+      return parts.length > 0 ? parts.join(' · ') : `${verb}完成`
+    }
     case 'quality_check':
       return [
         r.approved != null ? `通过 ${r.approved}` : '',
@@ -560,6 +602,11 @@ export function normalizeQueueTask(t: QueueTask): UnifiedTask {
   const personalMode = t.result?.fetch_mode
   const personalTitle =
     personalMode === 'collection' ? '抖音我的收藏' : personalMode === 'like' ? '抖音我的喜欢' : ''
+  // 应用/回滚共用 apply_analysis 类型：回滚任务标题显示「回滚分析结果」，
+  // 否则显示「应用分析结果」（与 TASK_TYPE_LABELS 同一中文名）
+  const applyMode: UnifiedTask['applyMode'] =
+    t.type === 'apply_analysis' ? (t.result?.mode === 'rollback' ? 'rollback' : 'apply') : undefined
+  const applyTitle = applyMode === 'rollback' ? '回滚分析结果' : ''
   return {
     id: t.id,
     source: 'queue',
@@ -571,7 +618,7 @@ export function normalizeQueueTask(t: QueueTask): UnifiedTask {
     done: t.done,
     target: t.total,
     started_at: null,
-    title: personalTitle || TASK_TYPE_LABELS[t.type] || t.type,
+    title: personalTitle || applyTitle || TASK_TYPE_LABELS[t.type] || t.type,
     // 已结束 → 汇总结果；未结束（排队/运行/暂停）→ 说明当前阶段在干什么
     // result 缺失/过大未回传（旧任务无 result_summary）时，f2 任务用 done 兜底，
     // 否则「任务」列左下只剩一个类型标签，看不出这次到底入库了多少。
@@ -583,6 +630,7 @@ export function normalizeQueueTask(t: QueueTask): UnifiedTask {
     created_at: t.created_at,
     finished_at: finished ? t.updated_at : null,
     claimed_by: t.claimed_by ?? null,
+    ...(applyMode ? { applyMode } : {}),
   }
 }
 

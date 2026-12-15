@@ -12,7 +12,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import ArcoVue from '@arco-design/web-vue'
+import ArcoVue, { Popconfirm } from '@arco-design/web-vue'
 
 vi.mock('@/api/aiModelStats', () => ({
   fetchModelStats: vi.fn().mockResolvedValue([]),
@@ -20,7 +20,7 @@ vi.mock('@/api/aiModelStats', () => ({
 }))
 
 import TaskList from '../TaskList.vue'
-import type { UnifiedTask } from '@/types/task'
+import { isTaskTerminalStatus, type UnifiedTask } from '@/types/task'
 
 function queueTask(over: Partial<UnifiedTask> = {}): UnifiedTask {
   return {
@@ -142,6 +142,17 @@ describe('TaskList 按钮矩阵', () => {
     expect(texts).not.toContain('暂停')
   })
 
+  it('应用分析结果（apply_analysis）运行中：可取消（已应用素材仍可回滚）、不可暂停', async () => {
+    const wrapper = mountList([queueTask({ type: 'apply_analysis', status: 'running' })])
+    await flushPromises()
+
+    const texts = buttonTexts(wrapper)
+    expect(texts).toContain('取消')
+    expect(texts).not.toContain('暂停')
+    // 运行中仍显示「删除任务」：仅当执行进程已停止（心跳超时）时后端才允许删
+    expect(texts).toContain('删除任务')
+  })
+
   it('采集任务：显示「删除」（采集专用接口），不显示队列的「删除任务」', async () => {
     const wrapper = mountList([scraperTask({ status: 'running' })])
     await flushPromises()
@@ -172,5 +183,90 @@ describe('TaskList 按钮矩阵', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('883 / 883')
+  })
+
+  it('canCompareAnalysis 为真时显示「对比/推荐」并 emit compare-analysis（与「查看结果」并存）', async () => {
+    const row = queueTask({ id: 11, type: 'multi_analyze', status: 'success' })
+    const wrapper = mount(TaskList, {
+      props: {
+        tasks: [row],
+        loading: false,
+        canViewResults: () => true,
+        canCompareAnalysis: (t: UnifiedTask) =>
+          t.source === 'queue' && t.type === 'multi_analyze' && isTaskTerminalStatus(t.status),
+      },
+      global: { plugins: [ArcoVue] },
+    })
+    await flushPromises()
+
+    const texts = buttonTexts(wrapper)
+    expect(texts).toContain('对比/推荐')
+    expect(texts).toContain('查看结果')
+    expect(texts).toContain('删除任务')
+
+    const btn = wrapper.findAll('button').find((b) => b.text().trim() === '对比/推荐')!
+    await btn.trigger('click')
+    expect(wrapper.emitted('compare-analysis')).toHaveLength(1)
+    expect(wrapper.emitted('compare-analysis')?.[0]?.[0]).toMatchObject({
+      id: 11,
+      type: 'multi_analyze',
+      status: 'success',
+    })
+  })
+
+  it('未提供 canCompareAnalysis 或返回 false 时不显示「对比/推荐」；运行中组合任务由调用方禁用入口', async () => {
+    const plain = mountList([queueTask({ id: 11, type: 'multi_analyze', status: 'success' })])
+    await flushPromises()
+    expect(buttonTexts(plain)).not.toContain('对比/推荐')
+
+    const running = mount(TaskList, {
+      props: {
+        tasks: [queueTask({ id: 12, type: 'multi_analyze', status: 'running' })],
+        loading: false,
+        canCompareAnalysis: (t: UnifiedTask) =>
+          t.source === 'queue' && t.type === 'multi_analyze' && isTaskTerminalStatus(t.status),
+      },
+      global: { plugins: [ArcoVue] },
+    })
+    await flushPromises()
+    expect(buttonTexts(running)).not.toContain('对比/推荐')
+  })
+
+  it('运行中取消确认文案：apply_analysis 按应用/回滚用专用文案，其它类型保持原文案', async () => {
+    const wrapper = mountList([
+      queueTask({
+        id: 21,
+        type: 'apply_analysis',
+        status: 'running',
+        title: '应用分析结果',
+        applyMode: 'apply',
+      }),
+      queueTask({
+        id: 22,
+        type: 'apply_analysis',
+        status: 'running',
+        title: '回滚分析结果',
+        applyMode: 'rollback',
+      }),
+      queueTask({ id: 23, type: 'batch_analyze', status: 'running' }),
+    ])
+    await flushPromises()
+
+    const contents = wrapper
+      .findAllComponents(Popconfirm)
+      .map((p) => String(p.props('content') ?? ''))
+    expect(
+      contents.some(
+        (c) =>
+          c.includes('已应用的素材可以用快照回滚') &&
+          c.includes('未应用的素材不会进入快照') &&
+          c.includes('取消后重跑不会自动跳过已应用项'),
+      ),
+    ).toBe(true)
+    expect(
+      contents.some((c) => c.includes('已恢复的状态会保留') && c.includes('从头恢复快照内素材')),
+    ).toBe(true)
+    // 普通任务仍用通用文案
+    expect(contents).toContain('确定取消该任务？已下载的文件与已入库的素材都会保留，重跑自动跳过。')
   })
 })

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 /** 任务管理页：聚合任务队列与采集任务，统一查看与操作。 */
 
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { TASK_CENTER_PAGE_SIZE, useTaskCenter } from '@/composables/useTaskCenter'
 import { TASK_TYPE_LABELS } from '@/utils/taskLabel'
+import { isTaskTerminalStatus, type UnifiedTask } from '@/types/task'
 import BackupStatusCard from '@/components/task/BackupStatusCard.vue'
 import TaskList from '@/components/task/TaskList.vue'
+import AnalysisTaskCompareModal from '@/components/model/AnalysisTaskCompareModal.vue'
 
 const {
   loading,
@@ -43,6 +45,26 @@ const statusOptions = [
   { label: '失败', value: 'failed' },
   { label: '已取消', value: 'cancelled' },
 ]
+
+/** 组合分析对比入口：仅队列来源的 multi_analyze 终态任务（success/failed/cancelled 均可，
+ *  failed/cancelled 可能无日志，由弹窗给出中文提示） */
+function canCompareAnalysis(t: UnifiedTask): boolean {
+  return t.source === 'queue' && t.type === 'multi_analyze' && isTaskTerminalStatus(t.status)
+}
+
+/** 对比/推荐弹窗：任务中心与「标签分析」面板共用 AnalysisTaskCompareModal */
+const compareVisible = ref(false)
+const compareTaskId = ref<number | null>(null)
+
+function onCompareAnalysis(t: UnifiedTask): void {
+  compareTaskId.value = t.id
+  compareVisible.value = true
+}
+
+/** 应用/回滚任务成功后刷新任务列表（新任务记录与状态由服务端返回） */
+function onReviewChanged(): void {
+  void loadTasks()
+}
 
 onMounted(() => {
   loadTasks()
@@ -84,10 +106,12 @@ onUnmounted(stopPoll)
     <task-list
       :tasks="pageItems"
       :loading="loading"
+      :can-compare-analysis="canCompareAnalysis"
       @cancel="cancelTask"
       @delete="deleteTask"
       @pause="pauseTask"
       @resume="resumeTask"
+      @compare-analysis="onCompareAnalysis"
     />
 
     <a-pagination
@@ -95,6 +119,14 @@ onUnmounted(stopPoll)
       :total="total"
       :page-size="TASK_CENTER_PAGE_SIZE"
       style="margin-top: 16px; justify-content: flex-end"
+    />
+
+    <!-- 组合分析结果对比 / 推荐 / 应用 / 回滚弹窗 -->
+    <AnalysisTaskCompareModal
+      v-model:visible="compareVisible"
+      :task-id="compareTaskId"
+      @applied="onReviewChanged"
+      @rolled-back="onReviewChanged"
     />
   </div>
 </template>

@@ -51,6 +51,12 @@ WATCHED: list[tuple[str, str]] = [
     ("get", "/api/bloggers"),
     ("get", "/api/bloggers/{blogger_id}"),
     ("get", "/api/models"),
+    # 组合分析结果对比 / 推荐 / 批量应用（2026-12-15）：前端 AnalysisTaskCompareModal
+    # 消费这 4 个新端点；均有 response_model，纳入字段契约保护（改名/删字段会先红）。
+    ("get", "/api/ai/compare/task/{task_id}"),
+    ("get", "/api/ai/compare/task/{task_id}/apply-preview"),
+    ("post", "/api/ai/compare/task/{task_id}/apply"),
+    ("post", "/api/ai/compare/apply-batches/{batch_id}/rollback"),
 ]
 
 # 前端在消费、但后端**没有 response_model**（返回自由 dict）的接口。

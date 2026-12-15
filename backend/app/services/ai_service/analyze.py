@@ -16,6 +16,7 @@ import json
 import re
 import time
 
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +39,32 @@ from app.services.ai_tag_saver import (
 from app.services.model_config import get_model_config
 from app.services.model_prompt import get_model_prompt
 from app.services.tag_service import get_or_create_tag
+
+
+_ANALYSIS_TASK_ID: ContextVar[int | None] = ContextVar(
+    "analysis_task_id", default=None
+)
+
+
+def set_analysis_task_id(task_id: int | None) -> Token[int | None]:
+    """设置当前协程上下文的分析任务 id，返回供 :func:`reset_analysis_task_id` 使用的 token。
+
+    为什么用 contextvar 而不是新增函数参数：``analyze_image_detail`` / ``analyze_image``
+    被大量调用方与单测直接调用，改公开签名会连锁破坏；contextvar 让执行器在
+    ``asyncio.gather`` 前设置一次，日志写入函数（``_write_analysis_log`` /
+    ``write_unavailable_log``）自动带上当前任务 id，直接调用分析函数时保持 NULL。
+    """
+    return _ANALYSIS_TASK_ID.set(task_id)
+
+
+def reset_analysis_task_id(token: Token[int | None]) -> None:
+    """恢复进入分析上下文前的任务 id（与 :func:`set_analysis_task_id` 成对使用）。"""
+    _ANALYSIS_TASK_ID.reset(token)
+
+
+def get_analysis_task_id() -> int | None:
+    """读取当前分析上下文的任务 id；未设置时返回 None。"""
+    return _ANALYSIS_TASK_ID.get()
 
 
 @dataclass(frozen=True)
@@ -96,6 +123,7 @@ async def write_unavailable_log(
             db.add(
                 AIAnalysisLog(
                     inspiration_id=inspiration_id,
+                    task_id=get_analysis_task_id(),
                     model_name=used_model,
                     model_version=used_model,
                     prompt_version=_prompt_version(prompt) if prompt else "",
@@ -392,6 +420,7 @@ async def _write_analysis_log(
         used_model = model_name or settings.ollama_vision_model
         log_entry = AIAnalysisLog(
             inspiration_id=inspiration_id,
+            task_id=get_analysis_task_id(),
             model_name=used_model,
             prompt_version=_prompt_version(prompt) if prompt else "",
             model_version=used_model,

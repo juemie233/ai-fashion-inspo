@@ -19,6 +19,10 @@ from app.services.task_runners.batch_analyze import (
     execute_batch_analyze,
     execute_multi_analyze,
 )
+from app.services.task_runners.apply_analysis import (
+    create_apply_analysis_task,
+    execute_apply_analysis,
+)
 from app.services.task_runners.batch_delete import (
     create_batch_delete_task,
     execute_batch_delete,
@@ -133,6 +137,9 @@ TASK_REGISTRY: dict[str, TaskSpec] = {
     "tag_cluster_scan": TaskSpec(execute_tag_cluster_scan),
     "tag_network_analyze": TaskSpec(execute_tag_network_analyze),
     "image_gen": TaskSpec(execute_image_gen, gpu_exclusive=True),
+    # 组合分析结果批量应用/回滚：只读写 SQLite + 登记向量回填，不直连 Ollama/GPU，
+    # 允许与分析/出图等重负载任务并发；max_retries=0（避免重复应用破坏快照语义）。
+    "apply_analysis": TaskSpec(execute_apply_analysis),
 }
 
 TASK_HANDLERS: dict[str, Callable[..., Awaitable[None]]] = {
@@ -159,6 +166,8 @@ __all__ = [
     "create_multi_analyze_task",
     "execute_batch_analyze",
     "execute_multi_analyze",
+    "create_apply_analysis_task",
+    "execute_apply_analysis",
     "create_batch_delete_task",
     "execute_batch_delete",
     "PermanentTaskError",

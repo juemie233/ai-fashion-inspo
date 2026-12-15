@@ -12,7 +12,7 @@ import logging
 from datetime import datetime, UTC
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -1065,3 +1065,165 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
         f"已把分析记录 #{log_id} 的 {applied} 个标签应用到素材 {log.inspiration_id}"
     )
     return {"inspiration_id": log.inspiration_id, "applied": applied}
+
+
+async def snapshot_previous_ai_state(
+    db: AsyncSession, inspiration_id: str
+) -> dict | None:
+    """记录素材当前的 AI 标签关联与主色调（批量应用前的回滚快照）。
+
+    口径：
+    - 只记录 ``source=ai_generated`` 的标签关联（手动/种子标签不受批量应用影响，
+      也无需回滚）；
+    - ``dominant_colors`` 原样记录字符串或 NULL；
+    - 素材不存在或已移入垃圾桶返回 None（调用方计入 skipped，不写入快照）。
+
+    返回:
+        ``{"tags": [{"tag_id": int, "confidence": float}], "dominant_colors": str | None}``；
+        素材不存在/已删除时返回 None。
+    """
+    insp_row = (
+        await db.execute(
+            select(Inspiration.deleted_at, Inspiration.dominant_colors).where(
+                Inspiration.id == inspiration_id
+            )
+        )
+    ).first()
+    if insp_row is None or insp_row.deleted_at is not None:
+        return None
+    tag_rows = (
+        await db.execute(
+            select(InspirationTag.tag_id, InspirationTag.confidence)
+            .where(
+                InspirationTag.inspiration_id == inspiration_id,
+                InspirationTag.source == "ai_generated",
+            )
+            .order_by(InspirationTag.tag_id)
+        )
+    ).all()
+    return {
+        "tags": [
+            {
+                "tag_id": int(tag_id),
+                "confidence": float(confidence) if confidence is not None else 1.0,
+            }
+            for tag_id, confidence in tag_rows
+        ],
+        "dominant_colors": insp_row.dominant_colors,
+    }
+
+
+async def restore_previous_ai_state(
+    db: AsyncSession, inspiration_id: str, previous: dict
+) -> tuple[bool, int]:
+    """按应用前快照恢复素材的 AI 标签关联与主色调（回滚用）。
+
+    规则：
+    - 素材不存在或已在垃圾桶：返回 ``(False, 0)``，不修改任何数据（调用方计入 skipped）；
+    - 先清除当前 AI 标签关联（``source=ai_generated``），手动/种子标签保留；
+    - 按快照 ``tag_id`` 查 ``tags`` 表：仍存在则重新关联并保留原 ``confidence``，
+      已删除的标签跳过并计入缺失数；
+    - 恢复 ``dominant_colors``（原样字符串或 NULL）；
+    - 提交后登记文本向量回填（与 ``apply_analysis_to_material`` 同口径，失败仅警告）。
+
+    返回:
+        ``(是否已恢复, 缺失标签数)``。缺失标签不视为恢复失败——素材其余状态正常回滚。
+
+    抛出:
+        ValueError: 快照条目格式无效（无法安全恢复）。
+    """
+    if not isinstance(previous, dict):
+        raise ValueError("应用前快照格式无效：应为对象")
+    raw_tags = previous.get("tags", [])
+    if raw_tags is None:
+        raw_tags = []
+    if not isinstance(raw_tags, list):
+        raise ValueError("应用前快照格式无效：tags 应为列表")
+
+    insp_row = (
+        await db.execute(
+            select(Inspiration.deleted_at, Inspiration.dominant_colors).where(
+                Inspiration.id == inspiration_id
+            )
+        )
+    ).first()
+    if insp_row is None or insp_row.deleted_at is not None:
+        return False, 0
+
+    # 解析快照标签：同 tag_id 只恢复一次（取较高置信度），无效条目按缺失处理
+    tag_conf: dict[int, float] = {}
+    invalid_tag_entries = 0
+    for entry in raw_tags:
+        if not isinstance(entry, dict):
+            invalid_tag_entries += 1
+            continue
+        raw_tag_id = entry.get("tag_id")
+        if raw_tag_id is None:
+            invalid_tag_entries += 1
+            continue
+        try:
+            tag_id = int(raw_tag_id)
+        except (TypeError, ValueError):
+            invalid_tag_entries += 1
+            continue
+        raw_conf = entry.get("confidence", 1.0)
+        try:
+            confidence = float(raw_conf) if raw_conf is not None else 1.0
+        except (TypeError, ValueError):
+            confidence = 1.0
+        tag_conf[tag_id] = max(confidence, tag_conf.get(tag_id, confidence))
+
+    try:
+        await clear_ai_tags(db, inspiration_id)
+        existing_ids: set[int] = set()
+        for chunk in _chunk_ids(list(tag_conf)):
+            rows = await db.execute(select(Tag.id).where(Tag.id.in_(chunk)))
+            existing_ids.update(row[0] for row in rows.all())
+        missing = invalid_tag_entries
+        restored_tags = 0
+        for tag_id, confidence in tag_conf.items():
+            if tag_id not in existing_ids:
+                missing += 1
+                continue
+            await link_tag(db, inspiration_id, tag_id, confidence=confidence)
+            restored_tags += 1
+        await db.execute(
+            update(Inspiration)
+            .where(Inspiration.id == inspiration_id)
+            .values(dominant_colors=previous.get("dominant_colors"))
+        )
+        await db.commit()
+    except Exception:
+        # 回滚单条素材失败时清理半成品事务，避免脏会话影响后续条目
+        try:
+            await db.rollback()
+        except Exception as rollback_err:
+            logger.debug(
+                "restore_previous_ai_state 失败后回滚异常（预期降级）：%s",
+                rollback_err,
+            )
+        raise
+
+    # 标签/主色调已恢复：登记文本向量重建（攒批队列；失败仅警告，不推翻回滚结果）
+    try:
+        from app.services.task_runners.vector_backfill import enqueue_vector_backfills
+
+        await enqueue_vector_backfills(db, [inspiration_id])
+        # 未达攒批阈值时登记行不自动提交，此处补一次提交，保证登记持久化
+        await db.commit()
+    except Exception as vec_err:
+        logger.warning(
+            f"回滚素材 {inspiration_id} 后登记向量重建失败（忽略，不影响回滚结果）: {vec_err}"
+        )
+        try:
+            await db.rollback()
+        except Exception as rollback_err:
+            logger.debug(
+                "restore_previous_ai_state 向量登记失败后回滚异常（预期降级）：%s",
+                rollback_err,
+            )
+    logger.info(
+        f"已恢复素材 {inspiration_id} 的应用前 AI 状态：{restored_tags} 个标签"
+        + (f"，缺失 {missing} 个标签" if missing else "")
+    )
+    return True, missing

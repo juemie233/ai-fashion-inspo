@@ -28,6 +28,7 @@ NON_GPU_TASK_TYPES = frozenset(
         "tag_health_scan",
         "tag_cluster_scan",
         "tag_network_analyze",
+        "apply_analysis",
     }
 )
 

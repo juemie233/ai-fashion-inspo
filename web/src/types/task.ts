@@ -99,4 +99,10 @@ export interface UnifiedTask {
   finished_at: string | null
   /** 认领执行器标识：paused 且非空表示执行器仍在暂停收尾，此时恢复/删除会被后端 409 拒绝 */
   claimed_by?: string | null
+  /**
+   * 应用/回滚共用任务（apply_analysis）的模式：apply=应用分析结果，rollback=回滚分析结果。
+   *
+   * 仅 `type === 'apply_analysis'` 有值；用于任务列表标题/取消确认文案等展示。
+   */
+  applyMode?: 'apply' | 'rollback'
 }

@@ -28,6 +28,9 @@ from app.schemas.task import (
     UnifiedTaskListOut,
 )
 from app.services.task_runners.common import _broadcast_task_event
+from app.services.task_runners.apply_analysis import (
+    sync_apply_batch_on_task_cancel_or_delete,
+)
 from app.utils.time import utcnow
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
@@ -222,6 +225,8 @@ def _created_at_or_min(value: datetime | None) -> datetime:
 # 向量回填同理（每 _PROGRESS_EVERY 条一个检查点）：它是全库级任务（数千条素材要
 # 逐条跑文本 embedding / CLIP 图像编码），已写入 LanceDB 的向量天然幂等，
 # 取消后「一键向量化」或攒批重跑会自动补上没做的那些。
+# 组合分析结果批量应用/回滚（apply_analysis）同理：每处理一条素材检查一次取消，
+# 已应用条目已写入批次快照与素材，取消后可直接回滚（不适合暂停：无断点续算状态）。
 #
 # ⚠ 前端 `web/src/utils/taskPresentation.ts` 的 CANCELABLE_TASK_TYPES 必须与本表一致
 # （否则界面上不显示取消按钮，或显示了后端却拒绝）；两侧都有用例锁内容，改一处会两处红。
@@ -235,6 +240,7 @@ _CANCELABLE_RUNNING_TYPES = (
     "quality_check",
     "vector_backfill",
     "image_gen",
+    "apply_analysis",
 )
 
 # 支持「运行中暂停」的任务类型：执行器每批检查 paused 后保存进度并返回。
@@ -592,12 +598,14 @@ async def cancel_task(
         raise HTTPException(status_code=404, detail="任务未找到")
 
     if task.status == "pending":
+        # 先捕获普通值：物理删除后不再依赖 task ORM 对象状态
+        task_type = task.type
         result = await db.execute(
             delete(TaskQueue).where(TaskQueue.id == task_id, TaskQueue.status == "pending")
         )
         # 台账已由 task_run_logs.task_id 的 ON DELETE CASCADE 自动清理
-        await db.commit()
         if result.rowcount == 0:
+            await db.commit()
             # 竞态：读取 pending 后任务已被 worker 认领为 running（或已被并发删除），
             # 按非 pending 处理，绝不误删正在执行的任务
             current = await db.get(TaskQueue, task_id, populate_existing=True)
@@ -606,6 +614,12 @@ async def cancel_task(
                 status_code=409,
                 detail=f"任务已开始执行（当前状态 {state}），不能删除",
             )
+        # pending 任务「取消」= 物理删除，runner 永远不会执行：同步收尾 apply 批次，
+        # 否则 AnalysisApplyBatch 会卡在 pending（latest_apply 卡 pending、无法回滚）。
+        await sync_apply_batch_on_task_cancel_or_delete(
+            db, task_type=task_type, task_id=task_id
+        )
+        await db.commit()
         return {"message": "任务已删除", "task_id": task_id, "deleted": True}
 
     # 运行中（白名单内）或已暂停（可暂停类型）都可取消：前者执行器感知后自行停止，
@@ -630,13 +644,19 @@ async def cancel_task(
             )
             .values(status="cancelled", error="用户手动取消", updated_at=utcnow())
         )
-        await db.commit()
         if result.rowcount == 0:
+            await db.commit()
             await db.refresh(task)
             raise HTTPException(
                 status_code=409,
                 detail=f"任务状态已变化（当前状态 {task.status}），无法取消",
             )
+        # 运行中取消同样同步 apply 批次（runner 存活时会在条目边界收尾，这里兜底
+        # 覆盖「执行器已死/尚未进入循环」等不会经过 runner 收尾的情况；幂等）。
+        await sync_apply_batch_on_task_cancel_or_delete(
+            db, task_type=task.type, task_id=task.id
+        )
+        await db.commit()
         # 取消达到终态：广播 cancelled 事件（安全入口，失败静默降级为轮询）
         task.status = "cancelled"
         task.error = "用户手动取消"
@@ -810,6 +830,8 @@ async def delete_task(
             status_code=409,
             detail="任务正在暂停收尾，请稍后重试或先取消",
         )
+    # 删除后不再依赖 task ORM 对象状态
+    task_type = task.type
     # 原子删除：二次确认状态仍落在可删范围（终态 / 僵尸 running / 暂停），
     # 防止删除瞬间正在执行 / 已被 worker 重置为 pending
     result = await db.execute(
@@ -832,12 +854,18 @@ async def delete_task(
         )
     )
     # 台账已由 task_run_logs.task_id 的 ON DELETE CASCADE 自动清理
-    await db.commit()
     if result.rowcount == 0:
+        await db.commit()
         current = await db.get(TaskQueue, task_id, populate_existing=True)
         state = current.status if current else "已删除"
         raise HTTPException(
             status_code=409,
             detail=f"任务状态已变化（当前状态 {state}），不能删除",
         )
+    # 删除的是 apply_analysis 任务：同步收尾绑定批次（pending/running 批次 → cancelled，
+    # 保留已落快照可回滚；回滚任务 → 清空绑定、保留快照可重试）。
+    await sync_apply_batch_on_task_cancel_or_delete(
+        db, task_type=task_type, task_id=task_id
+    )
+    await db.commit()
     return {"message": "任务已删除", "task_id": task_id, "deleted": True}

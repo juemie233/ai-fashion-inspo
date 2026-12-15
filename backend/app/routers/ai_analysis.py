@@ -16,6 +16,7 @@ from app.database import get_db
 from app.models.inspiration import Inspiration
 from app.models.tag import InspirationTag, Tag
 from app.services import ai_analysis_service as ai_svc
+from app.services import ai_analysis_review as review_svc
 from app.services.ai_service.analyze import _prompt_version
 from app.services.model_prompt import get_model_prompt, get_prompt_versions
 from app.services.ollama_utils import is_ollama_running, start_ollama
@@ -27,7 +28,15 @@ from app.services.task_runner import (
 from app.services.task_runners.batch_analyze import MAX_MULTI_ANALYSIS_ITEMS
 from app.services.task_runners.common import _chunked
 from app.utils.csv_safety import sanitize_csv_cell
-from app.schemas.ai_analysis import BatchAnalyzeRequest, MAX_BATCH_ANALYZE_IDS
+from app.schemas.ai_analysis import (
+    ApplyPreviewOut,
+    ApplyTaskCreatedOut,
+    BatchAnalyzeRequest,
+    MAX_BATCH_ANALYZE_IDS,
+    RollbackTaskCreatedOut,
+    TaskCompareApplyIn,
+    TaskComparisonOut,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -1066,6 +1075,81 @@ async def delete_analysis_log(
 
 
 # ============ 分析结果对比 ============
+
+
+# ── 任务级对比 / 推荐 / 批量应用（2026-12-15 组合分析结果推荐与批量应用） ──
+# 必须定义在 `/compare/{inspiration_id}` 之前：任务路由虽为多段路径、不会与单段
+# `{inspiration_id}` 冲突，但前置定义可避免未来改成动态前缀时被抢路由。
+
+
+@router.get("/compare/task/{task_id}", response_model=TaskComparisonOut)
+async def compare_task_analyses(
+    task_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """获取组合分析任务（multi_analyze）的任务级对比、综合分与推荐。
+
+    仅支持已终态（success/failed/cancelled）且日志带 task_id 的新组合分析任务：
+    - 任务不存在 → 404；非 multi_analyze / 旧任务无 task_id 日志 → 400；
+    - 任务 pending/running/paused → 409 中文提示。
+    """
+    try:
+        return await review_svc.get_task_comparison(db, task_id)
+    except review_svc.AnalysisReviewError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message) from None
+
+
+@router.get("/compare/task/{task_id}/apply-preview", response_model=ApplyPreviewOut)
+async def preview_task_apply(
+    task_id: int,
+    combo_key: str | None = Query(
+        None, description="组合标识：模型名|提示词版本（对比接口返回的 combo_key）"
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """预览某组合批量应用到素材的影响（可应用数/跳过数/已有 AI 标签/样例）。"""
+    if not combo_key:
+        raise HTTPException(status_code=400, detail="请提供组合标识 combo_key")
+    try:
+        return await review_svc.get_apply_preview(db, task_id, combo_key)
+    except review_svc.AnalysisReviewError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message) from None
+
+
+@router.post("/compare/task/{task_id}/apply", response_model=ApplyTaskCreatedOut)
+async def apply_task_combination(
+    task_id: int,
+    payload: TaskCompareApplyIn,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """为选中的组合创建应用批次与 ``apply_analysis`` 任务（批量覆盖 AI 标签）。
+
+    需破坏性接口鉴权（DESTRUCTIVE_ROUTES，X-API-Key）。重复提交同任务同组合的
+    进行中应用 → 409「已有应用任务进行中」；无可用成功日志 → 400。
+    """
+    try:
+        return await review_svc.create_apply_for_task(db, task_id, payload.combo_key)
+    except review_svc.AnalysisReviewError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message) from None
+
+
+@router.post(
+    "/compare/apply-batches/{batch_id}/rollback",
+    response_model=RollbackTaskCreatedOut,
+)
+async def rollback_apply_batch(
+    batch_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """为某应用批次创建回滚任务（按快照恢复应用前 AI 标签与主色调）。
+
+    需破坏性接口鉴权（DESTRUCTIVE_ROUTES，X-API-Key）。无快照/未应用/已回滚 → 400；
+    已有回滚任务进行中 / 应用任务未结束 → 409。
+    """
+    try:
+        return await review_svc.create_rollback_for_batch(db, batch_id)
+    except review_svc.AnalysisReviewError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message) from None
 
 
 @router.get("/compare/{inspiration_id}")

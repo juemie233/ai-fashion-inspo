@@ -21,6 +21,8 @@ from app.services.ai_service import analyze_image, analyze_video
 from app.services.ai_service.analyze import (
     analyze_image_detail,
     analyze_video_detail,
+    reset_analysis_task_id,
+    set_analysis_task_id,
     write_unavailable_log,
 )
 from app.services.task_runners.common import (
@@ -437,34 +439,41 @@ async def execute_batch_analyze(db: AsyncSession, task: TaskQueue) -> None:
 
     for start in range(0, len(items), concurrency):
         chunk = items[start:start + concurrency]
-        # 懒抽帧：本批次里 frames 为 None 的视频此时才抽关键帧（加载阶段不抽）。
-        # 抽帧失败（文件缺失/ffmpeg 报错）计入 unavailable 并跳过，不算分析失败
-        # ——ffmpeg 系统性故障时任务不该整体重试。
-        resolvable: list[tuple[str, list[str]]] = []
-        for iid, frames in chunk:
-            if frames is None:
-                frames = await _resolve_frames_safely(db, iid)
-                if not frames:
-                    unavailable += 1
-                    reason = "分析源不可用：视频关键帧提取失败（视频过短或 ffmpeg 异常）"
-                    logger.warning(f"素材分析源不可用，跳过: {iid}")
-                    # 落一条失败日志：否则素材既不算已分析、历史里也看不到原因，
-                    # 用户只能看到一个永远清不掉的「未分析」计数
-                    await write_unavailable_log(
-                        iid,
-                        reason,
-                        model_name=default_model,
-                        prompt=default_prompt,
-                        apply_tags=True,
-                    )
-                    continue
-            resolvable.append((iid, frames))
-        # return_exceptions=True：单条分析抛异常（非取消）只计为失败项，
-        # 不打断整批；取消（CancelledError）仍原样上抛。
-        results = await asyncio.gather(
-            *(_analyze_one(sem, iid, frames) for iid, frames in resolvable),
-            return_exceptions=True,
-        )
+        # 任务 id 上下文：本批次所有日志（含懒抽帧失败日志）统一带上当前任务 id。
+        # 在 gather 前 set、finally reset——子协程创建时继承 contextvar；直接调用
+        # _analyze_one 的单测没有任务上下文，日志 task_id 保持 NULL。
+        task_id_token = set_analysis_task_id(task.id)
+        try:
+            # 懒抽帧：本批次里 frames 为 None 的视频此时才抽关键帧（加载阶段不抽）。
+            # 抽帧失败（文件缺失/ffmpeg 报错）计入 unavailable 并跳过，不算分析失败
+            # ——ffmpeg 系统性故障时任务不该整体重试。
+            resolvable: list[tuple[str, list[str]]] = []
+            for iid, frames in chunk:
+                if frames is None:
+                    frames = await _resolve_frames_safely(db, iid)
+                    if not frames:
+                        unavailable += 1
+                        reason = "分析源不可用：视频关键帧提取失败（视频过短或 ffmpeg 异常）"
+                        logger.warning(f"素材分析源不可用，跳过: {iid}")
+                        # 落一条失败日志：否则素材既不算已分析、历史里也看不到原因，
+                        # 用户只能看到一个永远清不掉的「未分析」计数
+                        await write_unavailable_log(
+                            iid,
+                            reason,
+                            model_name=default_model,
+                            prompt=default_prompt,
+                            apply_tags=True,
+                        )
+                        continue
+                resolvable.append((iid, frames))
+            # return_exceptions=True：单条分析抛异常（非取消）只计为失败项，
+            # 不打断整批；取消（CancelledError）仍原样上抛。
+            results = await asyncio.gather(
+                *(_analyze_one(sem, iid, frames) for iid, frames in resolvable),
+                return_exceptions=True,
+            )
+        finally:
+            reset_analysis_task_id(task_id_token)
         for (iid, _frames), item_result in zip(resolvable, results, strict=True):
             if isinstance(item_result, asyncio.CancelledError):
                 raise item_result
@@ -945,45 +954,51 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
 
         for start in range(0, len(todo), concurrency):
             chunk = todo[start:start + concurrency]
-            # 懒抽帧：视频素材在本批次才抽关键帧（加载阶段不抽）；抽帧失败的
-            # 素材写失败日志（保留模型/Prompt/apply_tags 上下文）并计入
-            # failed_items + unavailable，不阻断其它组合项。
-            resolvable: list[tuple[str, list[str]]] = []
-            for iid, frames in chunk:
-                if frames is None:
-                    frames = await _resolve_frames_safely(db, iid)
-                    if not frames:
-                        unavailable += 1
-                        reason = (
-                            "分析源不可用：视频关键帧提取失败（视频过短或 ffmpeg 异常）"
-                        )
-                        logger.warning(
-                            f"组合分析素材分析源不可用（视频关键帧提取失败），跳过: {iid}"
-                        )
-                        await write_unavailable_log(
+            # 任务 id 上下文：本批次所有日志（含懒抽帧失败日志）带上当前任务 id；
+            # gather 前 set、finally reset，子协程创建时继承。
+            task_id_token = set_analysis_task_id(task.id)
+            try:
+                # 懒抽帧：视频素材在本批次才抽关键帧（加载阶段不抽）；抽帧失败的
+                # 素材写失败日志（保留模型/Prompt/apply_tags 上下文）并计入
+                # failed_items + unavailable，不阻断其它组合项。
+                resolvable: list[tuple[str, list[str]]] = []
+                for iid, frames in chunk:
+                    if frames is None:
+                        frames = await _resolve_frames_safely(db, iid)
+                        if not frames:
+                            unavailable += 1
+                            reason = (
+                                "分析源不可用：视频关键帧提取失败（视频过短或 ffmpeg 异常）"
+                            )
+                            logger.warning(
+                                f"组合分析素材分析源不可用（视频关键帧提取失败），跳过: {iid}"
+                            )
+                            await write_unavailable_log(
+                                iid,
+                                reason,
+                                model_name=model_name,
+                                prompt=effective_prompt,
+                                apply_tags=apply_tags,
+                            )
+                            failed_items.append((iid, model_name, reason))
+                            continue
+                    resolvable.append((iid, frames))
+                results = await asyncio.gather(
+                    *(
+                        _analyze_one_multi(
+                            sem,
                             iid,
-                            reason,
-                            model_name=model_name,
-                            prompt=effective_prompt,
-                            apply_tags=apply_tags,
+                            frames,
+                            model_name,
+                            effective_prompt,
+                            apply_tags,
                         )
-                        failed_items.append((iid, model_name, reason))
-                        continue
-                resolvable.append((iid, frames))
-            results = await asyncio.gather(
-                *(
-                    _analyze_one_multi(
-                        sem,
-                        iid,
-                        frames,
-                        model_name,
-                        effective_prompt,
-                        apply_tags,
-                    )
-                    for iid, frames in resolvable
-                ),
-                return_exceptions=True,
-            )
+                        for iid, frames in resolvable
+                    ),
+                    return_exceptions=True,
+                )
+            finally:
+                reset_analysis_task_id(task_id_token)
             for (iid, _frames), item_result in zip(resolvable, results, strict=True):
                 if isinstance(item_result, asyncio.CancelledError):
                     raise item_result

@@ -51,6 +51,14 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-15｜本地全量 pytest：apply_analysis 静默 except 被日志规范测试拦截
+
+- **运行**：开发自测 `cd backend && python -m pytest -q`（组合分析结果推荐与批量应用功能批次；未产生远端 run 链接）。
+- **失败 job/step**：`tests/test_logging_conventions.py::test_静默except必须分类记录`。首轮报错指向新增 `app/services/task_runners/apply_analysis.py:102/113` 两处 except 直接 return、未记录日志；复审修复轮又报 `app/services/ai_analysis_review.py:547` 的 `payload.batch_id` 解析 except 直接 return。
+- **根因**：新增快照 JSON 解析、日志 id 解析与任务归属校验的容错分支只 return 空值/None/False，未按仓库约定 `logger.debug` 分类记录。
+- **修复**：三处改为 `except ... as exc` 并补 `logger.debug` 分类说明；复跑日志规范与新增 apply/review 测试通过；随后全量后端 pytest、全量前端 vitest（2676 条）与 `bash scripts/ci/test.sh`（14/16，按范围跳过 browser-extension/face-service）均通过。
+- **防复发**：新增 except 分支必须带分类日志（debug 忽略/exception 记录）；开发中尽早跑全量后端 pytest，不要只跑新增测试。
+
 ### 2026-12-15｜本地门禁：批量 AI 分析修复批次新增导出类型成死代码
 
 - **运行**：本地 `bash scripts/ci/test.sh`（批量/组合分析审查修复批次，未产生远端 run 链接）。

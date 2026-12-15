@@ -545,6 +545,14 @@ async def test_execute_video_frame_failure_counts_unavailable(monkeypatch):
 
     assert refreshed.result["unavailable"] == 1
     assert refreshed.total == 1  # 仍计入总量（否则进度条分母不对）
+    # 抽帧失败日志同样带当前任务 id（contextvar 覆盖懒抽帧分支）
+    async with async_session() as db:
+        log = (
+            await db.execute(
+                select(AIAnalysisLog).where(AIAnalysisLog.inspiration_id == "v1")
+            )
+        ).scalars().one()
+    assert log.task_id == task_id
 
 
 async def test_execute_single_exception_counts_failed_without_aborting_batch(monkeypatch):
@@ -871,6 +879,7 @@ async def test_multi_video_frame_failure_writes_log_and_counts_failed(monkeypatc
     assert logs[0].prompt_version == ba._prompt_version(prompt)
     assert logs[0].apply_tags is False
     assert "关键帧" in (logs[0].error or "")
+    assert logs[0].task_id == task_id
 
 
 async def test_multi_partial_video_unavailable_keeps_task_successful(monkeypatch):
@@ -1029,3 +1038,39 @@ async def test_analyze_one_multi_dispatches_by_frame_count(monkeypatch):
     await ba._analyze_one_multi(sem, "df1", ["a.jpg", "b.jpg"], "m1", None, False)
 
     assert calls == ["image", "video"]
+
+
+async def test_execute_batch_analyze_logs_carry_task_id(monkeypatch):
+    """task_id 链路（batch）：gather 前设置 contextvar，分析日志自动带当前任务 id。"""
+    from app.services.ai_service.analyze import (
+        AnalysisOutcome,
+        _write_analysis_log,
+        get_analysis_task_id,
+    )
+
+    await _insp("tid-b1")
+    task_id = await _task(ids=["tid-b1"])
+    assert get_analysis_task_id() is None
+
+    async def _detail(db, insp_id, path, **kwargs):
+        # 真实 _analyze_one → gather 子协程内执行，应继承 execute_batch_analyze 设置的上下文
+        assert get_analysis_task_id() == task_id
+        logged = await _write_analysis_log(
+            db, insp_id, "p", '{"style": ["极简"]}', None, 10, [], model_name="m1"
+        )
+        assert logged is True
+        return AnalysisOutcome(success=True)
+
+    monkeypatch.setattr(ba, "analyze_image_detail", _detail)
+    async with async_session() as db:
+        await ba.execute_batch_analyze(db, await db.get(TaskQueue, task_id))
+
+    async with async_session() as db:
+        log = (
+            await db.execute(
+                select(AIAnalysisLog).where(AIAnalysisLog.inspiration_id == "tid-b1")
+            )
+        ).scalars().one()
+    assert log.task_id == task_id
+    # 批次结束 reset：上下文不泄漏到后续执行
+    assert get_analysis_task_id() is None

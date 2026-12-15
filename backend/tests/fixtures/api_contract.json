@@ -16,6 +16,33 @@
     "tag_id",
     "usage_count"
   ],
+  "GET /api/ai/compare/task/{task_id}": [
+    "apply_batches",
+    "combination_count",
+    "combinations",
+    "comparable",
+    "formula",
+    "generated_at",
+    "latest_apply",
+    "material_count",
+    "recommendation",
+    "task"
+  ],
+  "GET /api/ai/compare/task/{task_id}/apply-preview": [
+    "applicable_count",
+    "combo_key",
+    "existing_ai_tag_count",
+    "existing_ai_tagged_count",
+    "material_count",
+    "model_name",
+    "prompt_label",
+    "sample",
+    "skipped_deleted_count",
+    "skipped_failed_count",
+    "skipped_no_log_count",
+    "skipped_no_tags_count",
+    "task_id"
+  ],
   "GET /api/bloggers": [
     "items",
     "page",
@@ -207,6 +234,19 @@
   "POST /api/admin/douyin-folder-tags/{folder_name}/apply": [
     "applied",
     "folders"
+  ],
+  "POST /api/ai/compare/apply-batches/{batch_id}/rollback": [
+    "batch_id",
+    "count",
+    "message",
+    "task_id"
+  ],
+  "POST /api/ai/compare/task/{task_id}/apply": [
+    "batch_id",
+    "count",
+    "message",
+    "skipped_count",
+    "task_id"
   ],
   "POST /api/collections/{collection_id}/to-semi": [
     "auto_source",

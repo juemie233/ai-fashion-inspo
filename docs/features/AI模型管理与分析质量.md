@@ -50,8 +50,10 @@
 | `AnalysisHistoryCard` | 历史列表（772 行）：按时间/状态筛，点开看单条结果 |
 | `AnalysisDetailModal` / `AnalysisCompareModal` / `AnalysisCompareBatchModal` | 单条结果、两条对比、两批对比 |
 | `MultiModelAnalyzeCard` | 同一批素材用不同模型跑，横向比标签质量 |
+| `AnalysisTaskResultsCard` | 最近完成的组合分析任务列表，点击进入任务级对比/推荐 |
+| `AnalysisTaskCompareModal` | 组合指标汇总、推荐组合、应用前预览、批量应用与回滚 |
 
-分析任务本身跑在 worker 上（任务类型 `batch_analysis` / `combined_analysis`），本页只是触发与查看。
+分析任务本身跑在 worker 上（任务类型 `batch_analyze` / `multi_analyze`；应用/回滚为 `apply_analysis`），本页负责触发、查看以及把推荐组合应用到素材。
 
 ## 5. 参数调优（改哪里、何时生效）
 

@@ -68,6 +68,22 @@ describe('taskRowActions：前端按钮 ↔ 后端白名单', () => {
     })
   })
 
+  it('应用/回滚分析结果（apply_analysis）：运行中可取消、不可暂停（与后端白名单一致）', () => {
+    expect(isCancelableTaskType('apply_analysis')).toBe(true)
+    expect(isPausableTaskType('apply_analysis')).toBe(false)
+    expect(taskRowActions('running', 'apply_analysis', 'queue')).toMatchObject({
+      canCancel: true,
+      canPause: false,
+      canResume: false,
+      canDelete: false,
+    })
+    // 不可暂停类型即使处于 paused（异常态）也不给恢复/取消，避免点出后端 400
+    expect(taskRowActions('paused', 'apply_analysis', 'queue')).toMatchObject({
+      canCancel: false,
+      canResume: false,
+    })
+  })
+
   it('采集任务不可取消（走采集专用接口，不能在任务中心取消）', () => {
     expect(taskRowActions('running', 'scraper', 'scraper')).toMatchObject({
       canCancel: false,
@@ -107,6 +123,7 @@ describe('三份白名单的内容（与后端常量逐条对齐）', () => {
         'quality_check',
         'tag_network_analyze',
         'vector_backfill',
+        'apply_analysis',
       ].sort(),
     )
   })
