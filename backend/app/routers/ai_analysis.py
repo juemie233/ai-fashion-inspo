@@ -1,6 +1,8 @@
 """AI 子路由。"""
 
+import asyncio
 import csv
+import functools
 import io
 import logging
 
@@ -29,6 +31,23 @@ from app.schemas.ai_analysis import BatchAnalyzeRequest, MAX_BATCH_ANALYZE_IDS
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# 分析提交串行锁：API 是单进程 uvicorn，多个提交入口都做「查 inflight → 建任务」，
+# 两步之间若不串行，两个并发请求可能同时通过检查、各自建任务（暂停/重试/组合场景
+# 会重复分析甚至重复落标签）。锁覆盖整个提交 handler；DB 读写/启动 Ollama 也在锁内，
+# 提交频率远低于任务执行，串行成本可接受。
+_SUBMIT_LOCK = asyncio.Lock()
+
+
+def _serialize_submission(fn):
+    """串行化分析提交入口（保留 FastAPI 依赖签名与测试直接调用能力）。"""
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        async with _SUBMIT_LOCK:
+            return await fn(*args, **kwargs)
+
+    return wrapper
 
 
 async def _check_ollama_before_analysis() -> tuple[bool, str | None]:
@@ -69,6 +88,7 @@ async def _exclude_inflight_ids(
 
 
 @router.post("/analyze/{inspiration_id}")
+@_serialize_submission
 async def analyze_inspiration(
     inspiration_id: str,
     db: AsyncSession = Depends(get_db),
@@ -364,6 +384,7 @@ async def _create_retry_tasks(
 
 
 @router.post("/batch-analyze")
+@_serialize_submission
 async def batch_analyze(
     payload: list[str] | BatchAnalyzeRequest,
     db: AsyncSession = Depends(get_db),
@@ -631,6 +652,7 @@ async def export_analysis_history_csv(
 
 
 @router.post("/retry/{inspiration_id}")
+@_serialize_submission
 async def retry_analysis(
     inspiration_id: str,
     db: AsyncSession = Depends(get_db),
@@ -716,6 +738,7 @@ async def retry_analysis(
 
 
 @router.post("/retry-all-failed")
+@_serialize_submission
 async def retry_all_failed(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str | int | bool | list]:
@@ -793,6 +816,7 @@ async def batch_delete_logs(
 
 
 @router.post("/history/batch-retry")
+@_serialize_submission
 async def batch_retry_logs(
     payload: dict,
     db: AsyncSession = Depends(get_db),
@@ -858,6 +882,7 @@ async def batch_retry_logs(
 
 
 @router.post("/retag/{tag_id}")
+@_serialize_submission
 async def retag_analysis_by_tag(
     tag_id: int,
     exclude_tag_id: int | None = Query(

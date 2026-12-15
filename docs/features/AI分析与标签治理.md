@@ -220,3 +220,4 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **应用到素材**：按日志原始响应恢复 `dominant_colors`，提交后登记文本向量重建队列；标签、主色、向量保持一致。
 - **对比与边界**：单素材对比的 `tag_diff` 仅用成功日志且至少 2 条；历史/对比排序用 `(created_at, id)`；删除日志/重试只处理标签分析日志；批量/重试请求限长（去重后 30000）、输入分片、总分析数上限 100000；`compare-batch` 拒绝重复 ID/布尔值；`/retry/{id}` 过滤垃圾桶。
 - **组合/视频不可用可观测**：任务 result 增加 `success_count/failed_count/already_analyzed/unavailable/skipped_by_inflight/total_requested/prompt_fallbacks/auto_delete_no_content` 等字段；`auto_deleted/unavailable` 会在完成提示与任务中心摘要中展示。
+- **提交入口串行化**：API 单进程内 `/ai/analyze`、`/ai/batch-analyze`、`/ai/retry*`、`/ai/history/batch-retry`、`/ai/retag` 的「查 inflight → 建任务」经进程内 `asyncio.Lock` 串行，避免并发提交同时通过检查；跨进程/多实例部署仍需后续用素材级领取表或唯一约束兜底。
