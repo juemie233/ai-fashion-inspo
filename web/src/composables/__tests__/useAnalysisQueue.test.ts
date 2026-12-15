@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Message } from '@arco-design/web-vue'
 import { useAnalysisQueue } from '../useAnalysisQueue'
 
 const mocks = vi.hoisted(() => ({
@@ -109,13 +110,18 @@ describe('useAnalysisQueue.loadAnalysisTasks（已完成批量分析不再展示
 
 describe('useAnalysisQueue.triggerBatchAnalyze（按指定数量分析）', () => {
   /** 模拟「未分析 ID 列表 + 任务创建 + 批量轮询」三段响应 */
-  function mockAnalyzeFlow(unanalyzed: string[]) {
+  function mockAnalyzeFlow(unanalyzed: string[], taskType = 'batch_analyze') {
     mocks.get.mockImplementation((url: string) => {
       if (url === '/ai/unanalyzed-ids') {
         return Promise.resolve({ data: { ids: unanalyzed, count: unanalyzed.length } })
       }
+      if (url === '/tasks/999/result') {
+        return Promise.resolve({
+          data: { id: 999, result: { success_count: unanalyzed.length, failed_count: 0 } },
+        })
+      }
       if (url.startsWith('/tasks/')) {
-        return Promise.resolve({ data: makeTask(999, 'success') })
+        return Promise.resolve({ data: makeTask(999, 'success', taskType) })
       }
       if (url === '/ai/queue') {
         return Promise.resolve({
@@ -200,8 +206,64 @@ describe('useAnalysisQueue.triggerBatchAnalyze（按指定数量分析）', () =
         inspiration_ids: ['a', 'b'],
         models: ['qwen3-vl:8b'],
         prompt_ids: [1],
-        apply_tags: true,
+        // 组合分析始终不合并标签：即使旧调用方传 applyTags=true 也强制 false（后端会 400）
+        apply_tags: false,
       }),
     )
+  })
+
+  it('limit 超过后端上限 5000 时夹取为 5000（/ai/unanalyzed-ids limit 1~5000）', async () => {
+    mockAnalyzeFlow(['a', 'b'])
+
+    const { triggerBatchAnalyze } = useAnalysisQueue()
+    await triggerBatchAnalyze(undefined, 99999)
+
+    expect(mocks.get).toHaveBeenCalledWith('/ai/unanalyzed-ids', { params: { limit: 5000 } })
+    expect(mocks.post).toHaveBeenCalledWith('/ai/batch-analyze', ['a', 'b'])
+  })
+
+  it('空模型 / 空提示词选择仍按组合分析提交对象体，apply_tags=false，combinations 缺失兜底 1', async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === '/ai/unanalyzed-ids') {
+        return Promise.resolve({ data: { ids: ['a'], count: 1 } })
+      }
+      if (url === '/tasks/999') {
+        // 轮询立即返回运行中快照：type/total 保持组合分析口径
+        return Promise.resolve({
+          data: { ...makeTask(999, 'running', 'multi_analyze'), total: 1, done: 0, progress: 0 },
+        })
+      }
+      if (url === '/ai/queue') {
+        return Promise.resolve({ data: { total: 1, analyzed: 0, unanalyzed: 1, failed: 0 } })
+      }
+      return Promise.resolve({ data: { items: [], total: 0 } })
+    })
+    mocks.post.mockResolvedValue({
+      data: {
+        task_id: 999,
+        message: '已创建组合分析任务',
+        count: 1,
+        skipped: 0,
+        // 旧/异常后端未返回 combinations：不能出现 undefined 个组合或 NaN 总数
+      },
+    })
+    const successSpy = vi.spyOn(Message, 'success').mockImplementation((() => {}) as never)
+
+    const { batchTask, triggerBatchAnalyze } = useAnalysisQueue()
+    await triggerBatchAnalyze({ models: [], promptIds: [], applyTags: false })
+    await Promise.resolve()
+
+    expect(mocks.post).toHaveBeenCalledWith('/ai/batch-analyze', {
+      inspiration_ids: ['a'],
+      models: [],
+      prompt_ids: [],
+      apply_tags: false,
+    })
+    expect(batchTask.value?.type).toBe('multi_analyze')
+    expect(batchTask.value?.total).toBe(1)
+    expect(batchTask.value?.total).not.toBeNaN()
+    // combinations 缺失兜底 1：提示里不能出现 undefined 个组合
+    expect(successSpy).toHaveBeenCalledWith('已创建组合分析任务 #999，共 1 个素材，1 个组合')
+    successSpy.mockRestore()
   })
 })

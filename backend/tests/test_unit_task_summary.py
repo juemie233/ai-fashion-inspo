@@ -155,3 +155,37 @@ async def test_历史行摘要为空时启动回填(client):
         task = await db.get(TaskQueue, task_id)
         assert task is not None
         assert task.result_summary == {"done": 1, "total": 1}
+
+
+def test_批量分析统计字段在摘要裁剪时优先保留():
+    """批量/组合分析的统计口径不能被超预算裁剪丢掉（任务中心标题/摘要要读）。
+
+    历史问题：``success_count``/``failed_count`` 等不在 PRIORITY_KEYS，结果超 8KB
+    时按体积从大到小丢弃，可能先丢掉这些整数统计，只剩「完成 N 张」看不出失败/
+    自动删除/跳过数量。
+    """
+    from app.utils.task_summary import PRIORITY_KEYS, summarize_result
+
+    priority_stats = {
+        "success_count": 8,
+        "failed_count": 2,
+        "auto_deleted": 1,
+        "already_analyzed": 3,
+        "unavailable": 1,
+        "skipped_by_inflight": 2,
+    }
+    assert set(priority_stats) <= set(PRIORITY_KEYS)
+
+    result = {
+        **priority_stats,
+        "done": 10,
+        # 非优先的大字段：预算不足时应被丢掉，腾空间给统计字段
+        "huge_details": "x" * 2000,
+    }
+    summary = summarize_result(result, limit=300)
+
+    assert summary is not None
+    assert len(json.dumps(summary, ensure_ascii=False)) <= 300
+    for key, value in priority_stats.items():
+        assert summary[key] == value, f"优先字段 {key} 被裁剪丢掉了"
+    assert "huge_details" not in summary

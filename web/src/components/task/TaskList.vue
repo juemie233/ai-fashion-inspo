@@ -16,7 +16,7 @@ import TaskRunHistoryModal from '@/components/task/TaskRunHistoryModal.vue'
 import { isTaskTerminalStatus, type UnifiedTask } from '@/types/task'
 import { TASK_TYPE_ICONS, taskTypeTagColor, predictEta } from '@/utils/taskLabel'
 import { formatDate, renderTimeCell } from '@/utils/format'
-import { taskRowActions } from '@/utils/taskPresentation'
+import { isPausedSettling, taskRowActions } from '@/utils/taskPresentation'
 import { fetchModelStats, overallAvgMs } from '@/api/aiModelStats'
 
 /** 批量 AI 分析的「平均耗时（毫秒）」：取自 AI 模型管理的统计（全部模型汇总）。
@@ -125,8 +125,25 @@ const columns: TableColumnData[] = [
   {
     title: '状态',
     dataIndex: 'status',
-    width: 90,
-    render: ({ record }) => h(StatusTag, { status: (record as UnifiedTask).status }),
+    width: 108,
+    render: ({ record }) => {
+      const row = record as UnifiedTask
+      const settling = isPausedSettling(row.status, row.claimed_by)
+      return h(
+        'div',
+        { style: 'display:flex;flex-direction:column;gap:4px;align-items:flex-start' },
+        [
+          h(StatusTag, { status: row.status }),
+          settling
+            ? h(
+                TypographyText,
+                { type: 'secondary', style: 'font-size:12px;white-space:nowrap' },
+                { default: () => '暂停收尾中…' },
+              )
+            : null,
+        ],
+      )
+    },
   },
   {
     title: '进度',
@@ -170,6 +187,8 @@ const columns: TableColumnData[] = [
       const row = record as UnifiedTask
       // 按钮矩阵的唯一判据（与后端接收矩阵同口径、可单测；见 taskRowActions 注释）
       const actions = taskRowActions(row.status, row.type, row.source)
+      // 暂停且执行器仍在收尾：恢复/删除会被后端 409 拒绝，禁用并提示稍候
+      const settling = isPausedSettling(row.status, row.claimed_by)
       return h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, [
         row.source === 'queue'
           ? h(
@@ -211,6 +230,8 @@ const columns: TableColumnData[] = [
                 size: 'small',
                 type: 'outline',
                 status: 'success',
+                disabled: settling,
+                title: settling ? '任务正在暂停收尾，请稍候再恢复' : undefined,
                 onClick: () => emit('resume', row),
               },
               { default: () => '恢复' },
@@ -293,13 +314,20 @@ const columns: TableColumnData[] = [
                     : row.status === 'paused'
                       ? '任务已暂停（不会再自动执行），确定删除该任务记录？'
                       : '确定删除该任务历史记录？',
+                disabled: settling,
                 onOk: () => emit('delete', row),
               },
               {
                 default: () =>
                   h(
                     Button,
-                    { size: 'small', type: 'text', status: 'danger' },
+                    {
+                      size: 'small',
+                      type: 'text',
+                      status: 'danger',
+                      disabled: settling,
+                      title: settling ? '任务正在暂停收尾，请稍候再删除' : undefined,
+                    },
                     { default: () => '删除任务' },
                   ),
               },

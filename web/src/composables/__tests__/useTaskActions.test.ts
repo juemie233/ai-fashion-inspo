@@ -132,4 +132,25 @@ describe('useTaskActions', () => {
 
     expect(mocks.message.error).toHaveBeenCalledTimes(2)
   })
+
+  it('同一任务同一操作在途时防双击：重复点击只发一次请求，结束后复位', async () => {
+    let resolvePost!: (value: unknown) => void
+    mocks.post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve
+        }),
+    )
+    const { pauseTask, isPending } = useTaskActions()
+    const t = task({ id: 9 })
+
+    const first = pauseTask(t)
+    expect(isPending(t, 'pause')).toBe(true)
+    await pauseTask(t) // 在途重复点击：忽略
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+
+    resolvePost({ data: {} })
+    await first
+    expect(isPending(t, 'pause')).toBe(false)
+  })
 })

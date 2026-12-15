@@ -10,6 +10,7 @@
 主函数只保留编排与向量重建。
 """
 
+import asyncio
 import hashlib
 import json
 import re
@@ -61,7 +62,13 @@ class AnalysisOutcome:
         return self.success
 
 
-async def write_unavailable_log(inspiration_id: str, error: str) -> None:
+async def write_unavailable_log(
+    inspiration_id: str,
+    error: str,
+    model_name: str | None = None,
+    prompt: str | None = None,
+    apply_tags: bool = True,
+) -> bool:
     """写入「分析源不可用」的失败日志（视频抽帧失败 / 素材已删除）。
 
     为什么必须落一条日志：抽帧失败原先只记 logger，素材既没有成功日志（仍算未分析）
@@ -71,24 +78,39 @@ async def write_unavailable_log(inspiration_id: str, error: str) -> None:
     Args:
         inspiration_id: 素材 ID。
         error: 失败原因（会直接展示在分析历史里）。
+        model_name: 本次分析所用模型名（组合分析必须传，才能按组合追溯/重试）；
+            缺省回退到全局默认视觉模型。
+        prompt: 本次分析所用 Prompt 文本（写 prompt_version，供重试恢复上下文）；
+            缺省写空版本。
+        apply_tags: 本次分析是否会合并标签（组合分析 False 时不能算「已分析」）。
+
+    Returns:
+        日志是否成功写入（失败不抛异常，由调用方计入 failed_items）。
     """
     from app.database import async_session
 
+    normalized_error = (error or "").strip() or "分析源不可用（未记录具体原因）"
+    used_model = model_name or settings.ollama_vision_model
     try:
         async with async_session() as db:
             db.add(
                 AIAnalysisLog(
                     inspiration_id=inspiration_id,
-                    model_name=settings.ollama_vision_model,
-                    model_version=settings.ollama_vision_model,
-                    prompt_version="",
+                    model_name=used_model,
+                    model_version=used_model,
+                    prompt_version=_prompt_version(prompt) if prompt else "",
                     processing_time_ms=0,
-                    error=error,
+                    error=normalized_error,
+                    apply_tags=apply_tags,
                 )
             )
             await db.commit()
+        return True
+    except asyncio.CancelledError:
+        raise
     except Exception as log_err:  # 日志失败不能影响分析主流程
         logger.exception(f"写入分析源不可用日志出错 {inspiration_id}: {log_err}")
+        return False
 
 
 def _prompt_version(prompt: str) -> str:
@@ -341,12 +363,31 @@ async def _write_analysis_log(
     processing_time: int,
     extracted_tags: list[tuple[str, str, float]],
     model_name: str | None = None,
-) -> None:
+    apply_tags: bool = True,
+) -> bool:
     """记录分析日志与标签快照（同一会话写入，失败时回滚，避免脏会话）。
 
     参数:
         model_name: 本次分析所用模型名，缺省回退到全局默认视觉模型
+        apply_tags: 本次分析是否合并素材标签（组合分析 False 时日志不计入「已分析」）
+
+    返回:
+        True 表示日志已成功提交；False 表示写入失败（已回滚，调用方须把结果视为
+        失败——即使标签已提交，也应让任务可重试，不能写成功日志/假成功）。
+
+    日志口径（重要）：
+    - 成功日志必须带 ``raw_response``；缺少模型原始输出时不写成功日志；
+    - ``error`` 不得为空串：空/纯空白错误统一落兜底文案，避免出现
+      ``error=""`` 这种「既非成功也非失败」的歧义日志。
     """
+    # 统一错误口径：空串不是合法错误（读取侧按 error 是否为空判断成败），
+    # 用兜底文案替代；若既没有 raw_response 也没有 error_msg，则不能写成功日志。
+    normalized_error = error_msg
+    if normalized_error is not None:
+        normalized_error = normalized_error.strip() or "分析失败（未记录错误详情）"
+    elif not raw_response:
+        normalized_error = "分析失败（未获取到模型原始输出且未记录错误详情）"
+
     try:
         used_model = model_name or settings.ollama_vision_model
         log_entry = AIAnalysisLog(
@@ -356,14 +397,15 @@ async def _write_analysis_log(
             model_version=used_model,
             raw_response=raw_response,
             processing_time_ms=processing_time,
-            error=error_msg,
+            error=normalized_error,
+            apply_tags=apply_tags,
         )
         db.add(log_entry)
         await db.flush()
 
         # 结构化快照：记录「本次分析提取了哪些标签」（仅成功路径），
         # 支撑多版本对比与追溯；快照只引用已有标签，不创建新标签。
-        if not error_msg and extracted_tags:
+        if not normalized_error and extracted_tags:
             # get_or_create_tag 会做 DB 别名归并，提取名可能不是最终 Tag.name；
             # 快照按最终名反查，避免别名标签在快照里静默缺失。
             from app.utils.tag_normalizer import normalize_tag_name_async
@@ -386,6 +428,14 @@ async def _write_analysis_log(
                     )
                 )
         await db.commit()
+        return True
+    except asyncio.CancelledError:
+        # 取消不是「日志写入失败」，原样上抛让调用方按取消处理（不落成功日志）
+        try:
+            await db.rollback()
+        except Exception as exc:
+            logger.debug("_write_analysis_log 取消后回滚异常（预期降级）：%s", exc)
+        raise
     except Exception as log_err:
         logger.exception(f"写入分析日志失败 {inspiration_id}: {log_err}")
         # 显式回滚，避免会话进入 pending-rollback 状态；
@@ -395,6 +445,49 @@ async def _write_analysis_log(
         except Exception as exc:
             logger.debug("_write_analysis_log: 忽略异常（预期降级）：%s", exc)
             pass
+        return False
+
+
+async def _verify_frame_tags(
+    file_path: str,
+    tags_data: dict,
+    model_cfg: dict,
+    used_model: str,
+    inspiration_id: str,
+) -> dict:
+    """对单帧解析结果做袜类 / 腿部姿态二次验证（图片与视频逐帧共用）。
+
+    二次验证是增强项：任何未预期异常都只记录并沿用第一轮结果，不能让一个验证器
+    把整帧分析打断；日志 raw_response 始终保留模型原始输出（调用方负责）。
+    """
+    try:
+        from app.services.ai_service.sock_verify import maybe_verify_socks
+
+        tags_data = await maybe_verify_socks(
+            file_path, tags_data, model_cfg, used_model, inspiration_id
+        )
+    except Exception as verify_err:
+        logger.exception(
+            "袜类二次验证异常，沿用第一轮结果 %s: %s",
+            inspiration_id,
+            verify_err,
+        )
+
+    try:
+        from app.services.ai_service.leg_posture_verify import (
+            maybe_verify_leg_posture,
+        )
+
+        tags_data = await maybe_verify_leg_posture(
+            file_path, tags_data, model_cfg, used_model, inspiration_id
+        )
+    except Exception as verify_err:
+        logger.exception(
+            "腿部姿态二次验证异常，沿用第一轮结果 %s: %s",
+            inspiration_id,
+            verify_err,
+        )
+    return tags_data
 
 
 async def analyze_image_detail(
@@ -420,6 +513,9 @@ async def analyze_image_detail(
         :class:`AnalysisOutcome`：``success`` 为真表示分析成功（含模型判定「无穿搭内容」
         的情况）；``empty_payload`` 标记模型返回了合法但全空的 JSON——调用方据此决定
         是否物理删除这张图片（批量分析里会删，详见 batch_analyze）。
+
+    取消语义：``asyncio.CancelledError`` 会先回滚事务再原样上抛，**不写成功日志**；
+    否则被取消的分析会留下一条 error=None 的「成功」日志，素材被误判为已分析。
     """
     used_model = model_name or settings.ollama_vision_model
     start_time = time.time()
@@ -429,6 +525,7 @@ async def analyze_image_detail(
     extracted_tags: list[tuple[str, str, float]] = []
     success = False
     empty_payload = False
+    cancelled = False
 
     try:
         # 先取配置与 Prompt，再读图：读图失败时日志也能记录真实 prompt_version，
@@ -455,35 +552,9 @@ async def analyze_image_detail(
         # 「模型判定没有穿搭内容」，否则下游会物理删除图片。
         empty_payload = bool(tags_data) and is_empty_tag_payload(tags_data)
         if tags_data:
-            # 二次验证是增强项：任何未预期异常都只记录并沿用第一轮结果，
-            # 不能让一个验证器把整张图的分析打断。
-            try:
-                from app.services.ai_service.sock_verify import maybe_verify_socks
-
-                tags_data = await maybe_verify_socks(
-                    file_path, tags_data, model_cfg, used_model, inspiration_id
-                )
-            except Exception as verify_err:
-                logger.exception(
-                    "袜类二次验证异常，沿用第一轮结果 %s: %s",
-                    inspiration_id,
-                    verify_err,
-                )
-
-            try:
-                from app.services.ai_service.leg_posture_verify import (
-                    maybe_verify_leg_posture,
-                )
-
-                tags_data = await maybe_verify_leg_posture(
-                    file_path, tags_data, model_cfg, used_model, inspiration_id
-                )
-            except Exception as verify_err:
-                logger.exception(
-                    "腿部姿态二次验证异常，沿用第一轮结果 %s: %s",
-                    inspiration_id,
-                    verify_err,
-                )
+            tags_data = await _verify_frame_tags(
+                file_path, tags_data, model_cfg, used_model, inspiration_id
+            )
 
         # 解析分析结果并保存标签（tags_data 已预解析，二次验证结果在此生效）
         tags_data, extracted_tags, error_msg = await _parse_and_save_tags(
@@ -498,6 +569,11 @@ async def analyze_image_detail(
                 await _update_dominant_colors(db, inspiration_id, tags_data)
             await db.commit()
         success = error_msg is None
+        if success and not raw_response:
+            # 成功必须有模型原始输出可追溯；否则不能写成功日志（防假成功）
+            success = False
+            empty_payload = False
+            error_msg = "分析失败（未获取到模型原始输出）"
 
         # AI 分析完成（单条分析与批量分析共用本函数，均运行于后台任务）：
         # 立即重建文本 + 图像向量，保证新素材可被语义搜索 / 相似推荐检索到。
@@ -524,6 +600,19 @@ async def analyze_image_detail(
                         rollback_err,
                     )
 
+    except asyncio.CancelledError:
+        # 任务被取消/超时打断：已提交的标签无法回滚（若取消发生在 commit 之后），
+        # 但必须回滚当前事务并跳过成功日志，让任务按取消/重试处理，不能写假成功。
+        cancelled = True
+        success = False
+        empty_payload = False
+        error_msg = None
+        try:
+            await db.rollback()
+        except Exception as exc:
+            logger.debug("analyze_image_detail 取消后回滚异常（预期降级）：%s", exc)
+        logger.info("AI 分析被取消 %s（不写成功日志）", inspiration_id)
+        raise
     except Exception as e:
         error_msg = str(e)
         success = False
@@ -537,17 +626,28 @@ async def analyze_image_detail(
             logger.debug("analyze_image_detail: 忽略异常（预期降级）：%s", exc)
 
     finally:
-        processing_time = int((time.time() - start_time) * 1000)
-        await _write_analysis_log(
-            db,
-            inspiration_id,
-            used_prompt,
-            raw_response,
-            error_msg,
-            processing_time,
-            extracted_tags,
-            model_name=used_model,
-        )
+        # 取消时完全不写日志（包括失败日志）：取消不是分析结论，不能留下
+        # error=None 的假成功，也不该把取消误报成一次失败记录。
+        if not cancelled:
+            processing_time = int((time.time() - start_time) * 1000)
+            logged = await _write_analysis_log(
+                db,
+                inspiration_id,
+                used_prompt,
+                raw_response,
+                error_msg,
+                processing_time,
+                extracted_tags,
+                model_name=used_model,
+                apply_tags=apply_tags,
+            )
+            if not logged:
+                # 日志写入失败：即使标签已提交也不能算成功（素材会被当成已分析
+                # 而跳过；失败结果让任务可重试并留下可观测原因）。
+                success = False
+                empty_payload = False
+                if not error_msg:
+                    error_msg = "分析日志写入失败（数据库写入异常，任务可重试）"
 
     # 注意：return 必须放在 finally 之外。放在 finally 里会**吞掉** try 块的异常
     # （Python 语义：finally 中的 return 会取代正在传播的异常），导致失败被伪装成正常返回。
@@ -612,16 +712,25 @@ async def analyze_video_detail(
     返回:
         :class:`AnalysisOutcome`：至少一帧解析成功即 ``success``；``empty_payload`` 表示
         帧都解析成功但一条标签都没得到（无穿搭内容）。视频不做自动删除（仅图片删）。
+
+    取消语义：任意时刻收到 ``asyncio.CancelledError`` 都会回滚并原样上抛，
+    且不写成功日志（避免取消后留下 error=None 的假成功记录）。
     """
+    used_model = model_name or settings.ollama_vision_model
+    used_prompt = prompt or get_model_prompt(used_model)
     if not frame_paths:
         message = "视频无可用关键帧"
         logger.warning("视频分析无可用关键帧: %s", inspiration_id)
-        await write_unavailable_log(inspiration_id, message)
+        await write_unavailable_log(
+            inspiration_id,
+            message,
+            model_name=used_model,
+            prompt=used_prompt,
+            apply_tags=apply_tags,
+        )
         return AnalysisOutcome(success=False, error=message)
 
-    used_model = model_name or settings.ollama_vision_model
     start_time = time.time()
-    used_prompt = prompt or get_model_prompt(used_model)
     model_cfg = get_model_config(used_model)
 
     fused: dict[str, tuple[str, float]] = {}  # 标签名 -> (类别, 最高置信度)
@@ -629,51 +738,62 @@ async def analyze_video_detail(
     raw_parts: list[str] = []  # 各帧原始输出（日志留痕）
     frame_errors: list[str] = []
     ok_frames = 0
-
-    for idx, frame_rel in enumerate(frame_paths, start=1):
-        try:
-            image_data, file_size_mb = await _read_image_base64(frame_rel)
-            raw_response = await _call_ollama_vision(
-                image_data, used_prompt, model_cfg, file_size_mb,
-                f"{inspiration_id}#f{idx}", used_model,
-            )
-            tags_data = parse_analysis_response(raw_response)
-            if not tags_data:
-                frame_errors.append(f"第 {idx} 帧: AI 响应无法解析为 JSON")
-                logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧解析失败 {inspiration_id}")
-                continue
-            ok_frames += 1
-            raw_parts.append(f"[帧 {idx}] {raw_response}")
-            tags_data_list.append(tags_data)
-            for name, category, confidence in iter_extracted_tags(tags_data):
-                existing = fused.get(name)
-                if existing is None or confidence > existing[1]:
-                    fused[name] = (category, confidence)
-        except Exception as e:
-            frame_errors.append(f"第 {idx} 帧: {e}")
-            logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧分析失败 {inspiration_id}: {e}")
-
-    # 判定整体成败：至少一帧解析出结果即视为成功。
-    # 「帧都解析成功但一条标签都没有」= 模型判定没有穿搭内容（短视频的封面帧、
-    # 纯环境镜头），属正确回答而不是失败——记成功 + 0 标签，让它离开「未分析」。
     error_msg: str | None = None
-    empty_payload = ok_frames > 0 and not fused
-    if ok_frames == 0:
-        error_msg = "视频全部关键帧分析失败：" + ("；".join(frame_errors[:3]) or "未知错误")
-        empty_payload = False
-    elif empty_payload:
-        # 和图片路径对齐：只有所有帧都是「合法但全空」才算无穿搭内容；
-        # 帧有标签但全部被规则过滤掉，是失败，不能静默离开未分析队列。
-        has_raw_content = any(not is_empty_tag_payload(data) for data in tags_data_list)
-        if has_raw_content:
-            error_msg = "视频关键帧未提取到任何有效标签"
-            empty_payload = False
-        else:
-            logger.info(f"视频分析结果无穿搭内容（{ok_frames} 帧均无标签）: {inspiration_id}")
-
-    success = error_msg is None
-
+    empty_payload = False
+    success = False
+    cancelled = False
     try:
+        for idx, frame_rel in enumerate(frame_paths, start=1):
+            try:
+                image_data, file_size_mb = await _read_image_base64(frame_rel)
+                raw_response = await _call_ollama_vision(
+                    image_data, used_prompt, model_cfg, file_size_mb,
+                    f"{inspiration_id}#f{idx}", used_model,
+                )
+                tags_data = parse_analysis_response(raw_response)
+                if not tags_data:
+                    frame_errors.append(f"第 {idx} 帧: AI 响应无法解析为 JSON")
+                    logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧解析失败 {inspiration_id}")
+                    continue
+                # 与图片路径一致的二次验证（逐帧）：日志 raw_parts 保留模型原始输出，
+                # 验证只改写落库标签；异常沿用该帧第一轮结果（_verify_frame_tags 内兜底）。
+                tags_data = await _verify_frame_tags(
+                    frame_rel,
+                    tags_data,
+                    model_cfg,
+                    used_model,
+                    f"{inspiration_id}#f{idx}",
+                )
+                ok_frames += 1
+                raw_parts.append(f"[帧 {idx}] {raw_response}")
+                tags_data_list.append(tags_data)
+                for name, category, confidence in iter_extracted_tags(tags_data):
+                    existing = fused.get(name)
+                    if existing is None or confidence > existing[1]:
+                        fused[name] = (category, confidence)
+            except Exception as e:
+                frame_errors.append(f"第 {idx} 帧: {e}")
+                logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧分析失败 {inspiration_id}: {e}")
+
+        # 判定整体成败：至少一帧解析出结果即视为成功。
+        # 「帧都解析成功但一条标签都没有」= 模型判定没有穿搭内容（短视频的封面帧、
+        # 纯环境镜头），属正确回答而不是失败——记成功 + 0 标签，让它离开「未分析」。
+        empty_payload = ok_frames > 0 and not fused
+        if ok_frames == 0:
+            error_msg = "视频全部关键帧分析失败：" + ("；".join(frame_errors[:3]) or "未知错误")
+            empty_payload = False
+        elif empty_payload:
+            # 和图片路径对齐：只有所有帧都是「合法但全空」才算无穿搭内容；
+            # 帧有标签但全部被规则过滤掉，是失败，不能静默离开未分析队列。
+            has_raw_content = any(not is_empty_tag_payload(data) for data in tags_data_list)
+            if has_raw_content:
+                error_msg = "视频关键帧未提取到任何有效标签"
+                empty_payload = False
+            else:
+                logger.info(f"视频分析结果无穿搭内容（{ok_frames} 帧均无标签）: {inspiration_id}")
+
+        success = error_msg is None
+
         if success:
             if apply_tags:
                 # 先清后写一次（与 save_tags 的「重新分析」语义一致），同名标签
@@ -682,16 +802,20 @@ async def analyze_video_detail(
                 for name, (category, confidence) in fused.items():
                     tag = await get_or_create_tag(db, name, category, "ai_generated")
                     await link_tag(db, inspiration_id, tag.id, confidence=confidence)
+                # 主色调：取首个产出了合法 hex 的帧；与标签合并同受 apply_tags 控制
+                # （组合分析 apply_tags=False 时不得改素材主色调）。
+                for tags_data in tags_data_list:
+                    if (
+                        isinstance(tags_data.get("dominant_colors"), list)
+                        and tags_data["dominant_colors"]
+                    ):
+                        await _update_dominant_colors(db, inspiration_id, tags_data)
+                        break
             else:
                 # 不应用模式也要确保标签存在于 tags 表，否则快照 resolve_tag_ids
                 # 查不到新标签，组合分析的视频快照会静默缺失。
                 for name, (category, _confidence) in fused.items():
                     await get_or_create_tag(db, name, category, "ai_generated")
-            # 主色调：取首个产出了合法 hex 的帧
-            for tags_data in tags_data_list:
-                if isinstance(tags_data.get("dominant_colors"), list) and tags_data["dominant_colors"]:
-                    await _update_dominant_colors(db, inspiration_id, tags_data)
-                    break
 
         await db.commit()
 
@@ -709,6 +833,18 @@ async def analyze_video_detail(
                         "analyze_video_detail 向量失败后回滚异常（预期降级）：%s",
                         rollback_err,
                     )
+    except asyncio.CancelledError:
+        # 取消/超时打断：回滚并跳过日志，绝不落 error=None 的假成功记录
+        cancelled = True
+        success = False
+        empty_payload = False
+        error_msg = None
+        try:
+            await db.rollback()
+        except Exception as exc:
+            logger.debug("analyze_video_detail 取消后回滚异常（预期降级）：%s", exc)
+        logger.info("视频分析被取消 %s（不写成功日志）", inspiration_id)
+        raise
     except Exception as e:
         error_msg = error_msg or str(e)
         success = False
@@ -719,18 +855,25 @@ async def analyze_video_detail(
         except Exception as exc:
             logger.debug("analyze_video_detail: 忽略异常（预期降级）：%s", exc)
 
-    processing_time = int((time.time() - start_time) * 1000)
     extracted = [(name, cat, conf) for name, (cat, conf) in fused.items()]
-    await _write_analysis_log(
-        db,
-        inspiration_id,
-        used_prompt,
-        "\n----\n".join(raw_parts) if raw_parts else None,
-        error_msg,
-        processing_time,
-        extracted,
-        model_name=used_model,
-    )
+    if not cancelled:
+        processing_time = int((time.time() - start_time) * 1000)
+        logged = await _write_analysis_log(
+            db,
+            inspiration_id,
+            used_prompt,
+            "\n----\n".join(raw_parts) if raw_parts else None,
+            error_msg,
+            processing_time,
+            extracted,
+            model_name=used_model,
+            apply_tags=apply_tags,
+        )
+        if not logged:
+            success = False
+            empty_payload = False
+            if not error_msg:
+                error_msg = "分析日志写入失败（数据库写入异常，任务可重试）"
     logger.info(
         f"视频多帧分析完成 {inspiration_id}: {ok_frames}/{len(frame_paths)} 帧有效，"
         f"融合标签 {len(extracted)} 个，成功={success}"

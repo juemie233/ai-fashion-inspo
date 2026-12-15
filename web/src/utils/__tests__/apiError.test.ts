@@ -22,4 +22,35 @@ describe('getApiErrorMessage', () => {
   it('非对象错误回退兜底文案', () => {
     expect(getApiErrorMessage(null, '兜底')).toBe('兜底')
   })
+
+  it('422 校验错误 detail 为数组时收敛成可读中文（含字段路径）', () => {
+    const error = {
+      response: {
+        data: {
+          detail: [
+            {
+              loc: ['body', 'inspiration_ids'],
+              msg: 'List should have at most 30000 items after validation, not 50000',
+              type: 'too_long',
+            },
+            { loc: ['query', 'limit'], msg: 'Input should be less than or equal to 5000' },
+          ],
+        },
+        headers: {},
+      },
+    }
+    const message = getApiErrorMessage(error, '兜底')
+    expect(message).toContain('请求参数校验失败')
+    expect(message).toContain('inspiration_ids')
+    expect(message).toContain('at most 30000')
+    expect(message).toContain('limit')
+  })
+
+  it('422 数组为空 / 无法解析项时仍给出中文兜底', () => {
+    const empty = { response: { data: { detail: [] }, headers: {} } }
+    expect(getApiErrorMessage(empty)).toBe('请求参数校验失败')
+
+    const unknown = { response: { data: { detail: [{ foo: 'bar' }] }, headers: {} } }
+    expect(getApiErrorMessage(unknown)).toBe('请求参数校验失败')
+  })
 })

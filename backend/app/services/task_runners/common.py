@@ -89,8 +89,16 @@ def _is_recoverable_error(message: str) -> bool:
     """判断错误消息是否属于「可恢复错误」。
 
     可恢复错误包括：模型响应超时、无法连接 Ollama、Ollama 服务不可用、
-    SQLite 数据库被锁（database is locked）。其余错误（图片损坏、文件不存在等）
-    视为永久错误，不重试。
+    Ollama 响应读取失败/连接被重置（httpx.ReadError / RemoteProtocolError 在
+    analyze 层被包装成「读取 Ollama 响应失败」，quality 层退化为「调用失败」）、
+    SQLite 数据库被锁（database is locked）。其余错误（图片损坏、文件不存在、
+    模型未安装、请求被拒绝等）视为永久错误，不重试。
+
+    为什么补「读取响应失败 / 调用失败 / 连接被重置」：Ollama 在长推理中途被
+    OOM/重启掐断连接时，analyze 抛的是 httpx.ReadError/RemoteProtocolError，
+    包装后的文案原先不在关键词表里，会被误判成永久错误直接 failed；而质量审核
+    的 generic 兜底写的是「调用失败: ...」，同样会一次抖动就判死。这里只在
+    文案层面补可恢复特征，不改变「模型未安装/图片损坏/文件不存在」等永久错误。
 
     参数:
         message: 错误消息
@@ -113,6 +121,24 @@ def _is_recoverable_error(message: str) -> bool:
         "请求过于频繁",
         "database is locked",
         "locked",
+        # httpx 读响应/连接被对端重置：Ollama 中途重启、显存不足被杀等
+        "读取 Ollama 响应失败",
+        "读取响应失败",
+        "调用失败",
+        "连接被重置",
+        "连接被关闭",
+        "Connection reset",
+        "connection reset",
+        "ConnectionResetError",
+        "ConnectionAbortedError",
+        "RemoteProtocolError",
+        "ReadError",
+        "远程主机强迫关闭",
+        "Server disconnected",
+        "peer closed connection",
+        "Remote end closed connection",
+        "BrokenPipe",
+        "broken pipe",
     )
     return any(k in message for k in keywords)
 
@@ -195,4 +221,3 @@ async def current_status(db: AsyncSession, task_id: int) -> str:
     """
     result = await db.execute(select(TaskQueue.status).where(TaskQueue.id == task_id))
     return result.scalar() or "running"
-

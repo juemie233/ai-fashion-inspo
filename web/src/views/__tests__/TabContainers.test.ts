@@ -46,6 +46,7 @@ vi.mock('@/stores/aiModels', async () => {
 vi.mock('@/composables/useTaskCenter', async () => {
   const { ref: r } = await import('vue')
   return {
+    TASK_CENTER_PAGE_SIZE: 20,
     useTaskCenter: () => ({
       loading: r(false),
       statusFilter: r(''),
@@ -217,6 +218,40 @@ describe('ModelManageView：五个面板 Tab', () => {
     expect(query.tab).toBeUndefined()
     expect(query.model).toBe('qwen3-vl:8b')
   })
+
+  it('隐藏 tab 懒加载：标签分析面板在切到「标签分析」前不挂载（不请求、不轮询）', async () => {
+    const mounted = vi.fn()
+    const { defineComponent, h } = await import('vue')
+    const wrapper = mount(ModelManageView, {
+      global: {
+        plugins: [ArcoVue, createPinia()],
+        stubs: {
+          ...MODEL_STUBS,
+          AnalysisPanel: defineComponent({
+            name: 'AnalysisPanel',
+            setup() {
+              mounted()
+              return () => h('div', 'analysis-panel-mounted')
+            },
+          }),
+        },
+      },
+    })
+    await flushPromises()
+    // 默认在模型管理 tab：标签分析面板不挂载
+    expect(mounted).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('analysis-panel-mounted')
+
+    ;(wrapper.vm as unknown as { activeTab: string }).activeTab = 'queue'
+    await flushPromises()
+    expect(mounted).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('analysis-panel-mounted')
+
+    // 切走后卸载：隐藏 tab 不再持有轮询/请求
+    ;(wrapper.vm as unknown as { activeTab: string }).activeTab = 'models'
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('analysis-panel-mounted')
+  })
 })
 
 describe('TaskManageView：拉取 + 轮询生命周期', () => {
@@ -254,6 +289,8 @@ describe('TaskManageView：拉取 + 轮询生命周期', () => {
     // 至少覆盖到常见类型，且都是非空中文标签
     const values = vm.typeOptions.slice(1).map((o) => o.value)
     expect(values).toContain('batch_analyze')
+    expect(values).toContain('multi_analyze')
+    expect(values).toContain('phash_backfill')
     expect(values).toContain('image_gen')
     for (const option of vm.typeOptions.slice(1)) {
       expect(option.label).toBeTruthy()

@@ -87,7 +87,13 @@ async def _tag(insp_id: str, name: str) -> int:
         return tag.id
 
 
-async def _log(insp_id: str, *, error: str | None = None, log_type: str = "analysis") -> None:
+async def _log(
+    insp_id: str,
+    *,
+    error: str | None = None,
+    log_type: str = "analysis",
+    apply_tags: bool = True,
+) -> None:
     async with async_session() as db:
         db.add(
             AIAnalysisLog(
@@ -96,6 +102,7 @@ async def _log(insp_id: str, *, error: str | None = None, log_type: str = "analy
                 log_type=log_type,
                 raw_response="{}",
                 error=error,
+                apply_tags=apply_tags,
             )
         )
         await db.commit()
@@ -474,6 +481,20 @@ async def test_list_inspirations_analysis_status_uses_latest_log(client):
     assert set((await _list_ids(analysis_status="error"))[0]) == {"an-error"}
     pending = set((await _list_ids(analysis_status="pending"))[0])
     assert pending == {"an-pending"}
+
+
+async def test_list_inspirations_analysis_status_ignores_comparison_only_logs(client):
+    """组合分析（apply_tags=False）只写日志不改素材，不能算「已分析」。"""
+    await _insp("cmp-only", created=datetime(2026, 1, 1))
+    await _log("cmp-only", apply_tags=False)
+    await _insp("applied", created=datetime(2026, 1, 2))
+    await _log("applied", apply_tags=True)
+
+    done, _ = await _list_ids(analysis_status="done")
+    assert set(done) == {"applied"}
+    pending, _ = await _list_ids(analysis_status="pending")
+    assert "cmp-only" in set(pending)
+    assert "applied" not in set(pending)
 
 
 async def test_rating_null_is_unrated_and_passes_rating_min_zero(client):

@@ -22,6 +22,9 @@
 
 import asyncio
 import logging
+import os
+import shutil
+import uuid
 from pathlib import Path
 
 from app.config import settings
@@ -41,11 +44,25 @@ def keyframes_dir(inspiration_id: str) -> Path:
     return settings.keyframes_dir / inspiration_id
 
 
-def _list_frames(directory: Path) -> list[Path]:
-    """列出现有关键帧（按文件名排序，帧序号即时间顺序），目录不存在返回空。"""
+def _list_frame_files(directory: Path) -> list[Path]:
+    """列出指定目录内的关键帧文件（按文件名排序，帧序号即时间顺序）。"""
     if not directory.is_dir():
         return []
     return sorted(directory.glob("frame_*.jpg"))
+
+
+def _list_frames(directory: Path) -> list[Path]:
+    """列出现有关键帧（只读正式目录，读不到临时抽帧目录里的半成品）。"""
+    return _list_frame_files(directory)
+
+
+def _temp_keyframes_dir(out_dir: Path) -> Path:
+    """构造与正式目录同级的临时抽帧目录（含 pid + uuid，并发提取互不覆盖）。
+
+    临时目录以 ``.`` 开头且不匹配 ``frame_*.jpg``，即使被误列也不会被当成缓存；
+    抽帧完成后通过 :func:`_publish_keyframes` 原子改名为正式目录。
+    """
+    return out_dir.parent / f".{out_dir.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
 
 def _build_filter_args() -> list[str]:
@@ -69,6 +86,10 @@ async def _run_ffmpeg(
 
     单独抽成函数是为了让「兜底重试」与测试都能复用同一段调用逻辑（子进程启动、
     超时终止、僵尸回收）。输出文件命名固定 ``frame_%03d.jpg``。
+
+    取消语义：协程被 cancel 时 ``asyncio.wait_for`` 抛 ``CancelledError``，
+    ffmpeg 子进程不会自动退出，必须先 kill 并回收再向上抛——否则会留下孤儿
+    ffmpeg 继续占用 CPU/文件句柄（Windows 上还会锁住临时目录导致清理失败）。
     """
     cmd = [
         "ffmpeg", "-y",
@@ -83,23 +104,83 @@ async def _run_ffmpeg(
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=_FFMPEG_TIMEOUT)
-        except TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError as exc:
-                logger.debug("_run_ffmpeg: 忽略异常（预期降级）：%s", exc)
-                pass
-            # kill 后回收子进程，避免留下僵尸进程
-            try:
-                await proc.wait()
-            except Exception as exc:
-                logger.debug("_run_ffmpeg: 忽略异常（预期降级）：%s", exc)
-                pass
-            logger.warning(f"关键帧提取超时（{_FFMPEG_TIMEOUT}s），已终止: {video_rel_path}")
     except Exception as e:
         logger.warning(f"关键帧提取失败（ffmpeg 启动异常，忽略）: {video_rel_path} — {e}")
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_FFMPEG_TIMEOUT)
+    except TimeoutError:
+        await _kill_and_reap(proc)
+        logger.warning(f"关键帧提取超时（{_FFMPEG_TIMEOUT}s），已终止: {video_rel_path}")
+    except asyncio.CancelledError:
+        # 暂停/取消/进程关闭触发的协程取消：必须先终止并回收子进程再向上抛
+        await _kill_and_reap(proc)
+        raise
+    except Exception as e:
+        await _kill_and_reap(proc)
+        logger.warning(f"关键帧提取失败（ffmpeg 运行异常，忽略）: {video_rel_path} — {e}")
+    except BaseException:
+        # KeyboardInterrupt / SystemExit 等同样不能留下孤儿 ffmpeg
+        await _kill_and_reap(proc)
+        raise
+
+
+async def _kill_and_reap(proc: asyncio.subprocess.Process) -> None:
+    """终止 ffmpeg 子进程并回收（kill 后必须 wait，避免僵尸进程/句柄泄漏）。"""
+    try:
+        proc.kill()
+    except ProcessLookupError as exc:
+        logger.debug("_kill_and_reap: 进程已退出（预期降级）：%s", exc)
+    except Exception as exc:  # noqa: BLE001 —— 清理失败不能掩盖原始异常/取消
+        logger.debug("_kill_and_reap: kill 失败（忽略）：%s", exc)
+    try:
+        await proc.wait()
+    except Exception as exc:  # noqa: BLE001 —— 回收失败同样只记日志
+        logger.debug("_kill_and_reap: 回收子进程失败（忽略）：%s", exc)
+
+
+def _publish_keyframes(tmp_dir: Path, out_dir: Path) -> list[Path]:
+    """把临时抽帧目录原子发布为正式关键帧目录，返回正式目录中的帧列表。
+
+    - 目标目录不存在：``os.replace`` 原子改名为正式目录（同文件系统 rename）；
+    - 目标目录已存在（并发提取抢先完成 / 历史遗留）：丢弃临时目录并返回现有帧；
+      若目标目录存在但没有帧（空目录），先移除空目录再重试一次，避免卡在
+      「目录存在但无帧、每次 rename 都失败」的死循环；
+    - Windows 对已存在目录 rename 会抛 ``FileExistsError`` / ``PermissionError``
+      （均为 ``OSError``），统一走上述回退逻辑；
+    - 其它 ``OSError``：记录告警并回退读取正式目录现有帧（没有则返回空）。
+    """
+    try:
+        os.replace(tmp_dir, out_dir)
+        return _list_frames(out_dir)
+    except OSError as exc:
+        existing = _list_frames(out_dir)
+        if existing:
+            logger.info(
+                "关键帧正式目录已由其它提取生成（%s 帧），丢弃本次临时目录: %s（%s）",
+                len(existing),
+                out_dir.name,
+                exc,
+            )
+            return existing
+        # 目标存在但没有任何帧（空目录/历史残留）：清掉空目录后再原子改名一次
+        try:
+            if out_dir.is_dir():
+                out_dir.rmdir()
+                os.replace(tmp_dir, out_dir)
+                return _list_frames(out_dir)
+        except OSError as retry_exc:
+            logger.warning(
+                "关键帧临时目录落盘失败（回退现有帧）: %s — %s / %s",
+                out_dir.name,
+                exc,
+                retry_exc,
+            )
+            return _list_frames(out_dir)
+        logger.warning(
+            "关键帧临时目录落盘失败（回退现有帧）: %s — %s", out_dir.name, exc
+        )
+        return _list_frames(out_dir)
 
 
 async def extract_keyframes_for_video(
@@ -113,6 +194,10 @@ async def extract_keyframes_for_video(
 
     说明:
         - 已有帧（目录存在且帧数 > 0）时直接返回，不重复提取；
+        - **并发安全与原子落盘**：ffmpeg 输出到与正式目录同级的临时目录
+          （含 pid + uuid），成功后原子 rename 为正式目录；目标目录已存在
+          （别的提取抢先完成）则丢弃临时目录并返回现有帧。这样 ``_list_frames``
+          只会看到完整帧集合，不会把「抽到一半的帧」当缓存；
         - 先按 ``keyframe_interval_seconds`` 固定间隔抽帧；**一帧都没抽到**时
           退化取前 3 帧（短视频兜底，否则 < 间隔的视频永远抽不到帧）；
         - 视频文件缺失、ffmpeg 报错或超时均静默降级返回空列表，仅记日志，
@@ -130,40 +215,40 @@ async def extract_keyframes_for_video(
     if existing:
         return existing  # 幂等：已有帧直接返回
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # 主路径：固定间隔抽帧 + 帧数上限（长视频不会把磁盘刷爆）
-    await _run_ffmpeg(
-        video_path,
-        out_dir,
-        [*_build_filter_args(), "-frames:v", str(settings.keyframe_max_frames)],
-        video_rel_path,
-    )
-
-    frames = _list_frames(out_dir)
-    if not frames:
-        # 兜底：固定间隔抽帧（fps=1/interval）对**短于间隔**的视频一帧都抽不到
-        # （实测 0.7~2.7 秒的抖音片段，ffmpeg 直接报 `Output file is empty`），
-        # 于是这些素材永远「分析源不可用」、永远挂在未分析里。改为退化取前 N 帧。
-        logger.info(f"关键帧按间隔抽取为空，改用「取前几帧」兜底: {video_rel_path}")
+    tmp_dir = _temp_keyframes_dir(out_dir)
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        # 主路径：固定间隔抽帧 + 帧数上限（长视频不会把磁盘刷爆）
         await _run_ffmpeg(
             video_path,
-            out_dir,
-            ["-frames:v", str(min(3, settings.keyframe_max_frames))],
+            tmp_dir,
+            [*_build_filter_args(), "-frames:v", str(settings.keyframe_max_frames)],
             video_rel_path,
         )
-        frames = _list_frames(out_dir)
-    if frames:
-        logger.info(f"关键帧提取完成: 素材 {inspiration_id}，共 {len(frames)} 帧")
-    else:
-        # 空目录移除，保持存储干净；同时让下次调用可重试
-        try:
-            out_dir.rmdir()
-        except OSError as exc:
-            logger.debug("extract_keyframes_for_video: 忽略异常（预期降级）：%s", exc)
-            pass
-        logger.warning(f"关键帧提取失败（无帧产出，忽略）: {video_rel_path}")
-    return frames
+        frames = _list_frame_files(tmp_dir)
+        if not frames:
+            # 兜底：固定间隔抽帧（fps=1/interval）对**短于间隔**的视频一帧都抽不到
+            # （实测 0.7~2.7 秒的抖音片段，ffmpeg 直接报 `Output file is empty`），
+            # 于是这些素材永远「分析源不可用」、永远挂在未分析里。改为退化取前 N 帧。
+            logger.info(f"关键帧按间隔抽取为空，改用「取前几帧」兜底: {video_rel_path}")
+            await _run_ffmpeg(
+                video_path,
+                tmp_dir,
+                ["-frames:v", str(min(3, settings.keyframe_max_frames))],
+                video_rel_path,
+            )
+            frames = _list_frame_files(tmp_dir)
+        if not frames:
+            logger.warning(f"关键帧提取失败（无帧产出，忽略）: {video_rel_path}")
+            return []
+        published = _publish_keyframes(tmp_dir, out_dir)
+        if published:
+            logger.info(f"关键帧提取完成: 素材 {inspiration_id}，共 {len(published)} 帧")
+        return published
+    finally:
+        # 成功 rename 后 tmp_dir 已不存在；失败/取消/空产出都清理临时目录
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 async def extract_keyframes(inspiration) -> list[Path]:
@@ -195,8 +280,6 @@ async def ensure_first_frame(inspiration) -> Path | None:
 
 def _cleanup_keyframes_sync(inspiration_id: str) -> None:
     """同步删除素材的关键帧目录（物理删除链路调用，失败仅记日志）。"""
-    import shutil
-
     directory = keyframes_dir(inspiration_id)
     try:
         if directory.is_dir():

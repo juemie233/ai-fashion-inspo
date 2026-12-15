@@ -14,7 +14,7 @@ from app.services.task_runners.batch_delete import (
     create_batch_delete_task,
     execute_batch_delete,
 )
-from app.services.task_runners.common import PermanentTaskError
+from app.services.task_runners.common import PermanentTaskError, RecoverableTaskError
 from app.services.task_runners.quality_check import (
     create_quality_check_task,
     execute_quality_check,
@@ -876,3 +876,82 @@ async def test_vector_backfill_text_embed_concurrency_follows_setting(client, mo
     monkeypatch.setattr(settings, "vector_embed_concurrency", 4)
     await run_once()
     assert state["peak"] > 1
+
+
+# ============ 可恢复错误分类（P1） ============
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "读取 Ollama 响应失败: peer closed connection without sending complete message body",
+        "读取响应失败",
+        "调用失败: ReadTimeout",
+        "连接被重置",
+        "Connection reset by peer",
+        "ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接",
+        "AI 模型响应超时 (30 秒)",
+        "无法连接 Ollama 服务，请确认 Ollama 已启动",
+        "database is locked",
+    ],
+)
+def test_is_recoverable_error_accepts_transport_and_retryable_messages(message):
+    """Ollama 读响应失败/连接被重置/调用失败等传输层错误必须判可恢复（自动重试）。"""
+    from app.services.task_runners.common import _is_recoverable_error
+
+    assert _is_recoverable_error(message) is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "图片损坏",
+        "模型 'qwen3-vl:8b' 未安装。请先在模型管理页下载模型。",
+        "文件不存在",
+        "参考素材文件缺失：images/2026-10/x.jpg",
+        "Ollama 请求被拒绝（HTTP 400）",
+        "请求参数错误 (400): 请检查图片格式和大小",
+        "图片体积过大 (12.0MB)，超过服务端限制。请压缩图片。",
+        "未知任务类型: nope",
+        "出图参数缺少 seed 列表，请重新提交",
+    ],
+)
+def test_is_recoverable_error_rejects_permanent_messages(message):
+    """永久错误不能被新关键词误伤：图片损坏/模型未安装/文件不存在仍不重试。"""
+    from app.services.task_runners.common import _is_recoverable_error
+
+    assert _is_recoverable_error(message) is False
+
+
+class _RaiseOllama:
+    """模拟 Ollama 请求抛出非 HTTP 异常（quality 的 generic 兜底会转成「调用失败」）。"""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    async def post(self, url, json=None, **kwargs):
+        raise RuntimeError("connection dropped by peer")
+
+
+async def test_quality_check_generic_call_failure_is_recoverable(client, upload, monkeypatch):
+    """质量审核 generic 兜底写「调用失败」：整批失败要抛 RecoverableTaskError 交给 worker 重试。"""
+    from app.services.ai_service import quality as quality_mod
+
+    monkeypatch.setattr(quality_mod, "_precheck_image", lambda _data: None)
+    monkeypatch.setattr(httpx, "AsyncClient", _RaiseOllama)
+    a = upload().json()["id"]
+    b = upload().json()["id"]
+    for iid in (a, b):
+        client.patch(f"/api/inspirations/{iid}", json={"quality_status": "pending"})
+
+    async with async_session() as db:
+        task = await create_quality_check_task(db, [a, b])
+        with pytest.raises(RecoverableTaskError) as exc_info:
+            await execute_quality_check(db, task)
+        assert "调用失败" in str(exc_info.value)

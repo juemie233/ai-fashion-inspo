@@ -480,6 +480,8 @@ async def test_retry_all_failed_enqueues_even_when_ollama_down(client, upload, m
         assert task.type == "batch_analyze"
         assert task.result["retry"] is True  # 强制重跑标志（不跳过已有成功日志）
         assert task.result["inspiration_ids"] == [insp_id]
+        # P0：重试入口不得自动删图
+        assert task.result["auto_delete_no_content"] is False
 
 
 async def test_batch_retry_logs_enqueues_when_ollama_down(client, upload, monkeypatch):
@@ -517,6 +519,7 @@ async def test_batch_retry_logs_enqueues_when_ollama_down(client, upload, monkey
     async with async_session() as db:
         task = await db.get(TaskQueue, data["task_id"])
         assert task.result["retry"] is True
+        assert task.result["auto_delete_no_content"] is False
 
 
 async def test_force_retry_task_reruns_already_successful(client, upload):
@@ -582,6 +585,7 @@ async def test_retag_analysis_by_tag_ai_source_only(client, upload, monkeypatch)
         task = await db.get(TaskQueue, data["task_id"])
         assert task.type == "batch_analyze"
         assert task.result["retry"] is True  # 强制重跑（不跳过已有成功日志）
+        assert task.result["auto_delete_no_content"] is False
         assert task.result["inspiration_ids"] == [insp_ai]
         assert insp_manual not in task.result["inspiration_ids"]
 

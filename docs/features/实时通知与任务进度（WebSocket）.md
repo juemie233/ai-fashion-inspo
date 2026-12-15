@@ -67,8 +67,11 @@
 | `useTaskPolling` | 标签高级管理（健康度/聚类/网络图）的通用任务轮询 | 订阅 `task_event`，未连接时回退轮询 |
 | `useF2TaskHistory` | f2 采集任务历史 | 订阅 `task_event` |
 
-**降级约定**：`isWsConnected()` 为 false 时，各消费方回退到既有轮询（间隔由各自实现决定），
-WS 恢复后由 `onWsReconnected` 主动刷新，两条路不会同时高频跑。
+**降级约定（2026-12-15 审查修订）**：worker 是独立进程，当前 `task_events` 广播只在调用方
+进程内生效，worker 的 `running/progress/success/failed` 实际到不了浏览器（见 §6.4）；因此
+**不能仅凭 `isWsConnected()` 判断「worker 推送可用」而把轮询降频**。当前消费方保持正常轮询
+节奏（分析批量约 1s、任务列表约 3s、任务中心 5s/空闲 15s），WS 只用于 API 侧 pause/resume/cancel
+等即时合流；未来补跨进程事件桥后再按「是否收到本任务事件」评估降频。
 
 ## 5. 一个诚实说明：`ai_analysis_done` 是预留类型
 

@@ -2,15 +2,18 @@
 
 import json
 import logging
-from datetime import timedelta
-from typing import Any
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BeforeValidator
 from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
+from app.models.scraper import ScraperTask
 from app.models.task import TaskQueue, TaskStatus
 from app.models.task_run_log import TaskRunLog
 from app.schemas.task import (
@@ -20,12 +23,26 @@ from app.schemas.task import (
     TaskResultOut,
     TaskRunOut,
     TaskTypesOut,
+    UnifiedQueueTaskOut,
+    UnifiedScraperTaskOut,
+    UnifiedTaskListOut,
 )
 from app.services.task_runners.common import _broadcast_task_event
 from app.utils.time import utcnow
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 logger = logging.getLogger(__name__)
+
+
+def _empty_query_to_none(value: Any) -> Any:
+    """空字符串查询参数视为未传：``?status=`` 等价于不筛选（前端拼接空参数不报 422）。"""
+    if value is None or value == "":
+        return None
+    return value
+
+
+# status 查询参数：空串→None；其余交给 TaskStatus 枚举校验（非法值仍 422）。
+TaskStatusQuery = Annotated[TaskStatus | None, BeforeValidator(_empty_query_to_none)]
 
 """列表接口回退用的 result 前缀长度（字符）。
 
@@ -66,6 +83,131 @@ def _task_list_item(row: Any, result: dict | None) -> TaskOut:
     payload = dict(row._mapping)
     payload["result"] = result
     return TaskOut.model_validate(payload)
+
+
+async def _resolve_result_summaries(
+    db: AsyncSession, rows: Sequence[Any]
+) -> dict[int, dict | None]:
+    """解析列表页各行的 result：优先 result_summary，历史空摘要行回退 result 前缀。
+
+    仅当 ``result_summary`` 为 NULL（启动回填尚未跑完/失败的历史行）才查询
+    ``result`` 的 8KB 前缀；返回 ``{task_id: result_or_None}``，没有需要回退的行
+    时返回空字典（不额外查库）。
+    """
+    missing_ids = [
+        row.id
+        for row in rows
+        if row._mapping["result_summary"] is None
+    ]
+    if not missing_ids:
+        return {}
+    # 只有 result 非空的历史行才需要前缀回退；pending/running 本来就没有结果
+    with_result = (
+        await db.execute(
+            select(TaskQueue.id).where(
+                TaskQueue.id.in_(missing_ids), TaskQueue.result.isnot(None)
+            )
+        )
+    ).scalars().all()
+    missing_ids = list(with_result)
+    if not missing_ids:
+        return {}
+    preview_rows = await db.execute(
+        select(
+            TaskQueue.id,
+            func.substr(TaskQueue.result, 1, RESULT_PREVIEW_CHARS),
+        ).where(TaskQueue.id.in_(missing_ids))
+    )
+    return {row_id: _parse_result_preview(prefix) for row_id, prefix in preview_rows}
+
+
+# 统一列表状态筛选映射：前端传归一化状态（采集任务 completed 归一化为 success），
+# scraper 侧按此映射到库内真实状态；未列出的值按原值匹配（防御未知脏状态）。
+_SCRAPER_STATUS_BY_NORMALIZED: dict[str, tuple[str, ...]] = {
+    "pending": ("pending",),
+    "running": ("running",),
+    "paused": ("paused",),
+    "success": ("completed", "success"),
+    "failed": ("failed",),
+    "cancelled": ("cancelled",),
+}
+
+
+def _status_filter_value(status: TaskStatus | str | None) -> str | None:
+    """把状态筛选参数归一化为字符串（兼容直接调用 handler 时传 str）。"""
+    if status is None:
+        return None
+    return status.value if isinstance(status, TaskStatus) else str(status)
+
+
+def _unified_queue_conditions(
+    status: TaskStatus | str | None, task_type: str | None
+) -> list[Any]:
+    """统一列表的队列任务筛选条件。"""
+    conditions: list[Any] = []
+    status_value = _status_filter_value(status)
+    if status_value:
+        conditions.append(TaskQueue.status == status_value)
+    if task_type and task_type != "scraper":
+        conditions.append(TaskQueue.type == task_type)
+    return conditions
+
+
+def _unified_scraper_conditions(status: TaskStatus | str | None) -> list[Any]:
+    """统一列表的采集任务筛选条件（completed ↔ success 归一化口径）。"""
+    conditions: list[Any] = []
+    status_value = _status_filter_value(status)
+    if status_value:
+        conditions.append(
+            ScraperTask.status.in_(
+                _SCRAPER_STATUS_BY_NORMALIZED.get(status_value, (status_value,))
+            )
+        )
+    return conditions
+
+
+async def _fetch_unified_queue_rows(
+    db: AsyncSession, conditions: list[Any], limit: int
+) -> list[Any]:
+    """取统一列表窗口内（前 limit 条）的队列任务行，轻量列不读大 result。"""
+    rows = (
+        await db.execute(
+            select(*_LIGHT_COLUMNS)
+            .where(*conditions)
+            .order_by(
+                case((TaskQueue.status == "paused", 0), else_=1),
+                TaskQueue.created_at.desc(),
+                TaskQueue.id.desc(),
+            )
+            .limit(limit)
+        )
+    ).all()
+    return list(rows)
+
+
+async def _fetch_unified_scraper_rows(
+    db: AsyncSession, conditions: list[Any], limit: int
+) -> list[ScraperTask]:
+    """取统一列表窗口内（前 limit 条）的采集任务行（暂停优先同前端排序口径）。"""
+    rows = (
+        await db.execute(
+            select(ScraperTask)
+            .where(*conditions)
+            .order_by(
+                case((ScraperTask.status == "paused", 0), else_=1),
+                ScraperTask.created_at.desc(),
+                ScraperTask.id.desc(),
+            )
+            .limit(limit)
+        )
+    ).scalars().all()
+    return list(rows)
+
+
+def _created_at_or_min(value: datetime | None) -> datetime:
+    """排序用 created_at 兜底：异常空值排到最旧，避免排序时 None 比较报错。"""
+    return value or datetime.min
+
 
 # 支持「运行中取消」的任务类型：执行器内部每批检查 cancelled 后自行停止。
 # 人脸扫描/匹配任务耗时较长（分钟级），用户需要能随时中断（增量语义下
@@ -126,7 +268,7 @@ def _type_names(types: tuple[str, ...]) -> str:
 async def list_tasks(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
-    status: TaskStatus | None = None,
+    status: TaskStatusQuery = None,
     type: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -165,32 +307,7 @@ async def list_tasks(
 
     # 正常情况直接读 result_summary；只有历史行摘要为空（启动回填尚未跑完/失败）
     # 才退回旧的前缀解析——避免 147 条大结果行摘要整条为空的老问题。
-    missing_ids = [
-        row.id
-        for row in page_rows
-        if row._mapping["result_summary"] is None
-    ]
-    if missing_ids:
-        # 只有 result 非空的历史行才需要前缀回退；pending/running 本来就没有结果
-        with_result = (
-            await db.execute(
-                select(TaskQueue.id).where(
-                    TaskQueue.id.in_(missing_ids), TaskQueue.result.isnot(None)
-                )
-            )
-        ).scalars().all()
-        missing_ids = list(with_result)
-    fallback: dict[int, dict | None] = {}
-    if missing_ids:
-        preview_rows = await db.execute(
-            select(
-                TaskQueue.id,
-                func.substr(TaskQueue.result, 1, RESULT_PREVIEW_CHARS),
-            ).where(TaskQueue.id.in_(missing_ids))
-        )
-        fallback = {
-            row_id: _parse_result_preview(prefix) for row_id, prefix in preview_rows
-        }
+    fallback = await _resolve_result_summaries(db, page_rows)
 
     return {
         "items": [
@@ -205,6 +322,157 @@ async def list_tasks(
         "total": total,
         "page": page,
         "size": size,
+    }
+
+
+@router.get("/unified", response_model=UnifiedTaskListOut)
+async def list_unified_tasks(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    status: TaskStatusQuery = None,
+    type: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """任务中心统一列表：服务端聚合任务队列与采集任务，并完成筛选/排序/分页。
+
+    **为什么要有这个接口**：前端原先分别拉 ``/api/tasks?size=200`` 与
+    ``/api/scraper/tasks?size=200`` 后在浏览器里合并、筛选、分页——两张表各自
+    只取前 200 条，合并后分页必然漏任务（历史任务被截断、翻页顺序漂移）。
+    这里把两表合并排序后切页：各自最多取前 ``page * size`` 条（有界，不整表
+    load），合并后再切出当前页，跨表分页精确。
+
+    **排序**：``paused`` 优先，其后 ``created_at`` 倒序（同前端
+    ``compareUnifiedTasks`` 口径）；同时间用 id 倒序兜底保证翻页顺序稳定。
+
+    **筛选**：
+    - ``status``：空=全部；``success`` 同时匹配采集任务的 ``completed``
+      （归一化口径）；``pending/running/paused/failed/cancelled`` 匹配各自归一化
+      状态；非法状态由 FastAPI 按 ``TaskStatus`` 枚举返回 422。
+    - ``type``：空=全部；``scraper`` 只匹配采集任务；其它值只匹配队列任务类型。
+
+    **条目字段**：队列条目 = ``TaskOut`` 全部字段（含 ``claimed_by``，供前端在
+    paused 收尾窗口禁用恢复/删除）+ ``source="queue"``；采集条目 =
+    ``ScraperTaskOut`` 全部字段 + ``source="scraper"``。两表 id 各自自增可能
+    重复，前端必须按 ``source + id`` 区分。
+
+    **全局标记**（不受筛选/分页影响，与前端 ``useTaskCenter`` 的 computed 一致）：
+    - ``has_active``：任一表存在 pending/running（非终态且非 paused）；
+    - ``has_failed_scraper``：采集任务存在 failed（驱动「重试失败采集任务」按钮）。
+    """
+    include_queue = type != "scraper"
+    include_scraper = not type or type == "scraper"
+    queue_conditions = _unified_queue_conditions(status, type)
+    scraper_conditions = _unified_scraper_conditions(status)
+    window = page * size
+
+    queue_total = 0
+    scraper_total = 0
+    queue_rows: list[Any] = []
+    scraper_rows: list[ScraperTask] = []
+    if include_queue:
+        queue_total = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(TaskQueue)
+                    .where(*queue_conditions)
+                )
+            ).scalar()
+            or 0
+        )
+        queue_rows = await _fetch_unified_queue_rows(db, queue_conditions, window)
+    if include_scraper:
+        scraper_total = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(ScraperTask)
+                    .where(*scraper_conditions)
+                )
+            ).scalar()
+            or 0
+        )
+        scraper_rows = await _fetch_unified_scraper_rows(
+            db, scraper_conditions, window
+        )
+
+    # 两表各自已按「paused 优先, created_at desc, id desc」取出前 window 条；
+    # 合并排序后切出当前页（同时间戳时队列条目在前，稳定且可复现）。
+    records: list[tuple[bool, datetime, int, str, Any]] = []
+    for row in queue_rows:
+        records.append(
+            (
+                row.status == "paused",
+                _created_at_or_min(row.created_at),
+                row.id,
+                "queue",
+                row,
+            )
+        )
+    for row in scraper_rows:
+        records.append(
+            (
+                row.status == "paused",
+                _created_at_or_min(row.created_at),
+                row.id,
+                "scraper",
+                row,
+            )
+        )
+    records.sort(key=lambda rec: (rec[0], rec[1], rec[2]), reverse=True)
+    start = (page - 1) * size
+    page_records = records[start : start + size]
+
+    # 只对当前页的队列行解析 result（历史空摘要才回退 result 前缀），不在窗口期读大字段
+    page_queue_rows = [rec[4] for rec in page_records if rec[3] == "queue"]
+    fallback = await _resolve_result_summaries(db, page_queue_rows)
+    items: list[UnifiedQueueTaskOut | UnifiedScraperTaskOut] = []
+    for _, _, _, source, row in page_records:
+        if source == "queue":
+            payload = dict(row._mapping)
+            result = payload.get("result_summary")
+            if result is None:
+                result = fallback.get(row.id)
+            payload["result"] = result
+            items.append(UnifiedQueueTaskOut.model_validate(payload))
+        else:
+            items.append(UnifiedScraperTaskOut.model_validate(row))
+
+    # 活动态与前端 isActiveStatus 同口径：非终态、非 paused。
+    # 采集任务的 completed 归一化为 success（终态），这里显式排除。
+    has_active_queue = (
+        await db.execute(
+            select(TaskQueue.id)
+            .where(
+                TaskQueue.status.not_in(("paused", "success", "failed", "cancelled"))
+            )
+            .limit(1)
+        )
+    ).first() is not None
+    has_active_scraper = (
+        await db.execute(
+            select(ScraperTask.id)
+            .where(
+                ScraperTask.status.not_in(
+                    ("paused", "completed", "success", "failed", "cancelled")
+                )
+            )
+            .limit(1)
+        )
+    ).first() is not None
+    has_failed_scraper = (
+        await db.execute(
+            select(ScraperTask.id).where(ScraperTask.status == "failed").limit(1)
+        )
+    ).first() is not None
+
+    return {
+        "items": items,
+        "total": queue_total + scraper_total,
+        "page": page,
+        "size": size,
+        "has_active": has_active_queue or has_active_scraper,
+        "has_failed_scraper": has_failed_scraper,
     }
 
 

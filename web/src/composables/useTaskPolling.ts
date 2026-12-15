@@ -1,53 +1,60 @@
 /** 通用后台任务轮询 composable：创建任务后轮询进度直至终态。
  *
- * 进度来源双通道：WS task_event 推送（优先，即时）+ 1s 轮询（降级兜底，
- * WS 已连接时放慢到 5s）。终态副作用由 settled 标记保证只执行一次。
+ * 进度来源双通道：WS task_event 推送（即时合并 API 广播的 pause/cancel 等事件）+
+ * 1s 轮询（主通道，不因 WS 已连接而放慢——worker 是独立进程，其 task_event 实际到不了
+ * API 前端，只靠 WS 降频会让进度条与终态长时间不更新）。
+ *
+ * 终态必须通过 GET /tasks/{id}/result 拉取完整 result 再回调 onDone；详情接口只返回
+ * 裁剪后的 result_summary，WS 终态事件也不带 result，只有补拉失败时才降级到摘要/当前值。
+ * 终态副作用由 settled 标记保证只执行一次，异步补拉带代际号与任务 id 双重校验防陈旧。
  */
 
 import { ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import apiClient from '@/api/client'
+import { fetchTaskResult } from '@/api/tasks'
 import type { TaskStatus } from '@/types/tagAdvanced'
 import { isTaskTerminalStatus } from '@/types/task'
-import { subscribeWs, isWsConnected } from '@/composables/useWebSocket'
+import { subscribeWs } from '@/composables/useWebSocket'
 
-/** 任务轮询正常间隔（毫秒） */
+/** 任务轮询正常间隔（毫秒）：终端轮询保持 1s，不再因 WS 连接降频 */
 const POLL_NORMAL_MS = 1000
 /** 任务轮询失败重试间隔（毫秒） */
 const POLL_RETRY_MS = 3000
-/** WS 已连接时的保底轮询间隔（毫秒）：推送驱动为主，低频轮询兜底 */
-const WS_CONNECTED_POLL_MS = 5000
 
 export function useTaskPolling() {
   const task = ref<TaskStatus | null>(null)
   let timer: ReturnType<typeof setTimeout> | null = null
   let seq = 0 // 代际号：stop/重启时自增，使在途请求返回后不再续排
   let settled = false // 终态幂等标记：WS 推送与轮询合流后，终态副作用只执行一次
+  let settling = false // 终态补拉在途标记：避免轮询与 WS 同时触发两次补拉
+  let settleSeq = 0 // 终态结算代际号：stop/新轮询/新结算时自增，使旧补拉失效
   let currentOnDone: ((result: Record<string, unknown> | null) => void) | null = null
 
   function stopPolling() {
     seq += 1
+    // 停止后不再允许在途的终态补拉触发 onDone（页面已关/已切换任务）
+    settleSeq += 1
     if (timer) {
       clearTimeout(timer)
       timer = null
     }
   }
 
-  /**
-   * 统一处理一次任务快照（轮询返回 / WS 推送合流后共用）：更新状态 + 终态副作用。
-   * 成功时以任务结果调用 onDone(result)；失败/取消自动提示；settled 保证幂等。
-   */
-  function handleSnapshot(
+  /** 终态收尾：校验代际与任务 id 后只执行一次副作用（onDone / 失败提示 / 取消提示） */
+  function finishSettlement(
     data: TaskStatus,
+    result: Record<string, unknown> | null,
+    token: number,
     onDone: (result: Record<string, unknown> | null) => void,
   ) {
-    task.value = data
-    if (!isTaskTerminalStatus(data.status)) return
+    if (token !== settleSeq || task.value?.id !== data.id) return
     if (settled) return
     settled = true
-    stopPolling()
+    settling = false
+    task.value = { ...data, result }
     if (data.status === 'success') {
-      onDone(data.result)
+      onDone(result)
     } else if (data.status === 'failed') {
       Message.error(`任务失败：${data.error || '未知错误'}`)
     } else {
@@ -56,13 +63,66 @@ export function useTaskPolling() {
   }
 
   /**
-   * 轮询任务直至终态（约 1 秒一次；WS 已连接时 5 秒兜底）。
-   * 成功时以任务结果调用 onDone(result)；失败/取消自动提示。
+   * 处理终态快照：成功时先拉完整 /tasks/{id}/result，失败才降级到快照里的摘要结果；
+   * 异步补拉期间用 settleSeq + 任务 id 双校验，旧任务的响应不能覆盖/结算新任务。
+   */
+  function settleTerminal(
+    data: TaskStatus,
+    onDone: (result: Record<string, unknown> | null) => void,
+  ) {
+    if (settled || settling) return
+    settling = true
+    // 先停掉轮询链（清定时器并让在途轮询失效），再开启本次结算代际
+    stopPolling()
+    const token = ++settleSeq
+    const targetId = data.id
+    const stillCurrent = () => token === settleSeq && task.value?.id === targetId
+    task.value = data
+    if (data.status !== 'success') {
+      finishSettlement(data, data.result ?? null, token, onDone)
+      return
+    }
+    void fetchTaskResult(targetId)
+      .then((res) => {
+        if (!stillCurrent()) return
+        // 响应 id 必须与当前任务一致：不一致时不能把别的任务结果套到当前任务上，降级摘要
+        const full =
+          res.id === targetId ? (res.result ?? data.result ?? null) : (data.result ?? null)
+        finishSettlement(data, full, token, onDone)
+      })
+      .catch(() => {
+        if (!stillCurrent()) return
+        // 完整结果补拉失败：降级到详情接口返回的 result_summary（旧行为兜底）
+        finishSettlement(data, data.result ?? null, token, onDone)
+      })
+  }
+
+  /**
+   * 统一处理一次任务快照（轮询返回 / WS 推送合流后共用）：更新状态 + 终态副作用。
+   * 成功时先补拉完整结果再以结果调用 onDone(result)；失败/取消自动提示；settled 保证幂等。
+   */
+  function handleSnapshot(
+    data: TaskStatus,
+    onDone: (result: Record<string, unknown> | null) => void,
+  ) {
+    if (!isTaskTerminalStatus(data.status)) {
+      task.value = data
+      return
+    }
+    settleTerminal(data, onDone)
+  }
+
+  /**
+   * 轮询任务直至终态（固定约 1 秒一次，不因 WS 连接降频）。
+   * 成功时以完整任务结果调用 onDone(result)；失败/取消自动提示。
    */
   function pollTask(taskId: number, onDone: (result: Record<string, unknown> | null) => void) {
     stopPolling()
     settled = false
+    settling = false
     currentOnDone = onDone
+    // 先清空旧任务：避免上一个任务的 WS 事件/迟到响应合流到新任务
+    task.value = null
     const mySeq = seq
     let consecutiveFailures = 0
 
@@ -73,8 +133,8 @@ export function useTaskPolling() {
         if (mySeq !== seq) return
         consecutiveFailures = 0
         handleSnapshot(data, onDone)
-        if (task.value && !isTaskTerminalStatus(task.value.status)) {
-          timer = setTimeout(poll, isWsConnected() ? WS_CONNECTED_POLL_MS : POLL_NORMAL_MS)
+        if (mySeq === seq && task.value && !isTaskTerminalStatus(task.value.status)) {
+          timer = setTimeout(poll, POLL_NORMAL_MS)
         }
       } catch {
         if (mySeq !== seq) return
@@ -91,8 +151,10 @@ export function useTaskPolling() {
   }
 
   // WS 推送合流：收到当前跟踪任务的 task_event 时即时合并进度/状态，
-  // 终态事件与轮询返回走同一处理（settled 标记保证副作用只执行一次）
+  // 终态事件与轮询返回走同一处理（settled/settling 保证副作用只执行一次）。
+  // 注意：WS 事件不带 result，终态成功必须补拉 GET /tasks/{id}/result。
   subscribeWs('task_event', (raw) => {
+    if (settled || settling) return
     const ev = raw as {
       task_id?: number
       status?: string
@@ -100,10 +162,9 @@ export function useTaskPolling() {
       done?: number
       total?: number
       error?: string | null
-      result?: Record<string, unknown> | null
     }
     const current = task.value
-    if (!current || !ev || ev.task_id !== current.id || settled) return
+    if (!current || !ev || ev.task_id !== current.id) return
     handleSnapshot(
       {
         ...current,
@@ -112,9 +173,8 @@ export function useTaskPolling() {
         done: typeof ev.done === 'number' ? ev.done : current.done,
         total: typeof ev.total === 'number' ? ev.total : current.total,
         error: ev.error !== undefined ? ev.error : current.error,
-        result: ev.result !== undefined ? ev.result : current.result,
       },
-      (result) => currentOnDone?.(result),
+      currentOnDone ?? (() => {}),
     )
   })
 

@@ -10,8 +10,9 @@
 
 import logging
 from datetime import datetime, UTC
+from typing import Any, NamedTuple
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -34,6 +35,59 @@ from app.services.tag_service import get_or_create_tag
 from app.utils.time import format_utc
 
 logger = logging.getLogger(__name__)
+
+
+class AnalysisRetryTarget(NamedTuple):
+    """失败重试目标：携带原失败日志的模型 / Prompt 版本 / apply_tags 语义。
+
+    为什么不能只返回 (素材 ID, 文件路径)：重试组合分析失败项时若丢失模型与 Prompt
+    上下文，会被静默改用默认模型 + 默认 Prompt + apply_tags=True 重跑（口径被悄悄
+    改掉，且可能把组合结果写成正式标签）。这里保留原日志的可恢复上下文，由
+    路由层按组合分组重建任务。
+    """
+
+    inspiration_id: str
+    file_path: str | None
+    model_name: str
+    prompt_version: str | None
+    apply_tags: bool
+
+
+def _success_error_condition() -> ColumnElement[bool]:
+    """成功日志条件：error 为空（NULL 或空串；空串为历史遗留口径）。"""
+    return or_(AIAnalysisLog.error.is_(None), AIAnalysisLog.error == "")
+
+
+def _failed_error_condition() -> ColumnElement[bool]:
+    """失败日志条件：error 非空且非空串（error="" 不算失败）。"""
+    return and_(AIAnalysisLog.error.isnot(None), AIAnalysisLog.error != "")
+
+
+def _applied_log_condition() -> ColumnElement[bool]:
+    """「真正应用到素材」的日志条件：apply_tags 为 True 或旧数据 NULL。
+
+    apply_tags=False 的组合分析只写日志与快照、不改素材标签，不能算作
+    「素材已分析」；旧数据没有该列时由迁移回填 True，这里同时兼容 NULL。
+    """
+    return or_(
+        AIAnalysisLog.apply_tags.is_(None),
+        AIAnalysisLog.apply_tags.is_(True),
+    )
+
+
+def _normalize_apply_tags(value: bool | None) -> bool:
+    """把三态 apply_tags 归一为布尔：旧数据 NULL 视为 True（已应用）。"""
+    return True if value is None else bool(value)
+
+
+def _log_status(error: str | None) -> str:
+    """日志状态：error 为空（NULL/空串）即成功，其余为失败。"""
+    return "error" if (error is not None and error != "") else "success"
+
+
+def _chunk_ids(ids: list[int], size: int = 500) -> list[list[int]]:
+    """按 SQLite 变量上限分片 ID 列表（500/片，留足余量）。"""
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
 
 
 class AIAnalysisNotFoundError(Exception):
@@ -87,7 +141,7 @@ async def get_analysis_queue_stats(db: AsyncSession) -> dict:
         select(func.count()).select_from(AIAnalysisLog).join(
             latest_log_sub,
             AIAnalysisLog.id == latest_log_sub.c.max_id,
-        ).where(AIAnalysisLog.error.isnot(None))
+        ).where(_failed_error_condition())
     )
     failed_count = failed.scalar() or 0
 
@@ -102,7 +156,8 @@ async def get_analysis_queue_stats(db: AsyncSession) -> dict:
         .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
         .where(
             _analysis_log_filter(),
-            (AIAnalysisLog.error.is_(None)) | (AIAnalysisLog.error == ""),
+            _success_error_condition(),
+            _applied_log_condition(),
             Inspiration.media_type.in_(("image", "video")),
             Inspiration.deleted_at.is_(None),
         )
@@ -126,19 +181,21 @@ async def get_analysis_queue_stats(db: AsyncSession) -> dict:
 async def get_inflight_analysis_ids(db: AsyncSession) -> set[str]:
     """收集所有「分析中/排队中」的素材 ID。
 
-    判定口径：素材 ID 出现在任一**未完成**（pending/running）的
+    判定口径：素材 ID 出现在任一**未完成**（pending/running/paused）的
     batch_analyze / multi_analyze 任务的 result.inspiration_ids 中。
 
     2026-11-16（task-9）起单图分析也创建 batch_analyze 任务（不再有 API 进程内存
     队列），本函数是「分析中」的**唯一真值来源**：单图/批量/重试各入口在调度前
     都用它排除已在进行中的素材，避免同一素材被多个任务重复分析。
+
+    含 paused：暂停中的任务仍认领素材（恢复后继续），不能让新任务重复调度。
     """
     from app.models.task import TaskQueue
 
     rows = await db.execute(
         select(TaskQueue.result).where(
             TaskQueue.type.in_(("batch_analyze", "multi_analyze")),
-            TaskQueue.status.in_(("pending", "running")),
+            TaskQueue.status.in_(("pending", "running", "paused")),
         )
     )
     ids: set[str] = set()
@@ -171,7 +228,8 @@ async def get_unanalyzed_ids(
         select(AIAnalysisLog.inspiration_id)
         .where(
             _analysis_log_filter(),
-            (AIAnalysisLog.error.is_(None)) | (AIAnalysisLog.error == ""),
+            _success_error_condition(),
+            _applied_log_condition(),
         )
         .distinct()
     )
@@ -229,9 +287,9 @@ async def get_analysis_history(
         .where(_analysis_log_filter(), NOT_DELETED)
     )
     if status == "success":
-        query = query.where(AIAnalysisLog.error.is_(None))
+        query = query.where(_success_error_condition())
     elif status == "error":
-        query = query.where(AIAnalysisLog.error.isnot(None))
+        query = query.where(_failed_error_condition())
     if model_name:
         query = query.where(AIAnalysisLog.model_name == model_name)
     if prompt_version:
@@ -248,11 +306,19 @@ async def get_analysis_history(
         query = query.where(AIAnalysisLog.created_at <= end_dt)
 
     if sort_by == "time_asc":
-        query = query.order_by(AIAnalysisLog.processing_time_ms.asc())
+        query = query.order_by(
+            AIAnalysisLog.processing_time_ms.asc(), AIAnalysisLog.id.asc()
+        )
     elif sort_by == "time_desc":
-        query = query.order_by(AIAnalysisLog.processing_time_ms.desc())
+        query = query.order_by(
+            AIAnalysisLog.processing_time_ms.desc(), AIAnalysisLog.id.desc()
+        )
     else:
-        query = query.order_by(AIAnalysisLog.created_at.desc())
+        # id tie-breaker：同一秒创建的多条日志（批量/组合分析高频发生）
+        # 若无稳定次序，翻页会出现重复/漏记录。
+        query = query.order_by(
+            AIAnalysisLog.created_at.desc(), AIAnalysisLog.id.desc()
+        )
 
     # 总数
     count_query = select(func.count()).select_from(query.subquery())
@@ -307,12 +373,13 @@ async def get_analysis_history(
             "inspiration_id": log.inspiration_id,
             "model_name": log.model_name,
             "prompt_version": log.prompt_version,
+            "apply_tags": _normalize_apply_tags(log.apply_tags),
             "log_type": log.log_type or "analysis",
             "thumbnail_path": insp.thumbnail_path if insp else None,
             "file_path": insp.file_path if insp else None,
             "processing_time_ms": log.processing_time_ms,
             "error": log.error,
-            "status": "error" if log.error else "success",
+            "status": _log_status(log.error),
             "created_at": format_utc(log.created_at),
             "tags": log_tags,
         })
@@ -338,11 +405,28 @@ async def export_analysis_history(
     return result["items"]
 
 
-async def get_failed_analysis_targets(db: AsyncSession) -> list[tuple[str, str | None]]:
-    """查询每个素材最新日志为失败的记录，返回 (素材 ID, 文件路径) 列表。
+def _retry_target_from_row(row: Any) -> AnalysisRetryTarget:
+    """由查询行（inspiration_id, file_path, media_type, model_name,
+    prompt_version, apply_tags）组装重试目标。"""
+    return AnalysisRetryTarget(
+        inspiration_id=row[0],
+        file_path=row[1] if row[2] == "image" else None,
+        model_name=row[3] or "",
+        prompt_version=row[4],
+        apply_tags=_normalize_apply_tags(row[5]),
+    )
 
-    子查询：每个素材的最新日志 ID（排除质量审核日志）。
-    视频素材的文件路径返回 None（重试时由 worker 端 batch_analyze 执行器懒解析第一关键帧）。
+
+async def get_failed_analysis_targets(db: AsyncSession) -> list[AnalysisRetryTarget]:
+    """查询每个素材最新日志为失败的记录，返回携带原分析上下文的重试目标列表。
+
+    子查询：每个素材的最新标签分析日志 ID（排除质量审核日志）；只把 error
+    非空且非空串的日志当失败（统一 error 空串规范后，``error=""`` 不再算失败）。
+    视频素材的文件路径返回 None（重试时由执行器懒解析关键帧）。
+
+    返回的 :class:`AnalysisRetryTarget` 保留 model_name / prompt_version /
+    apply_tags，供路由层按「默认单模型」与「组合」分组重试，避免组合失败被
+    默认模型 + 默认 Prompt + apply_tags=True 重跑。
     """
     latest_log = (
         select(AIAnalysisLog.inspiration_id, func.max(AIAnalysisLog.id).label("max_id"))
@@ -351,48 +435,118 @@ async def get_failed_analysis_targets(db: AsyncSession) -> list[tuple[str, str |
         .subquery()
     )
     result = await db.execute(
-        select(AIAnalysisLog.inspiration_id, Inspiration.file_path, Inspiration.media_type)
+        select(
+            AIAnalysisLog.inspiration_id,
+            Inspiration.file_path,
+            Inspiration.media_type,
+            AIAnalysisLog.model_name,
+            AIAnalysisLog.prompt_version,
+            AIAnalysisLog.apply_tags,
+        )
         .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
         .join(latest_log, (AIAnalysisLog.inspiration_id == latest_log.c.inspiration_id)
               & (AIAnalysisLog.id == latest_log.c.max_id))
-        .where(AIAnalysisLog.error.isnot(None))
+        .where(_failed_error_condition())
         .where(Inspiration.media_type.in_(("image", "video")))
         .where(Inspiration.deleted_at.is_(None))
+        .order_by(AIAnalysisLog.id.asc())
     )
-    return [
-        (r[0], r[1] if r[2] == "image" else None) for r in result.all()
-    ]
+    return [_retry_target_from_row(r) for r in result.all()]
+
+
+async def get_latest_analysis_retry_target(
+    db: AsyncSession, inspiration_id: str
+) -> AnalysisRetryTarget | None:
+    """读取素材某条标签分析日志的重试上下文（单素材重试入口用）。
+
+    优先取**最近一条失败**的标签分析日志（保留原失败日志的模型/Prompt/apply_tags
+    语义）；没有失败日志时退回最新一条标签分析日志（用户显式强制重跑）；仍没有
+    则返回 None（按默认单模型 / 当前 Prompt / apply_tags=True 重跑即可）。
+    不存在的素材/垃圾桶素材由路由层先行校验。
+    """
+    base = (
+        select(
+            AIAnalysisLog.inspiration_id,
+            Inspiration.file_path,
+            Inspiration.media_type,
+            AIAnalysisLog.model_name,
+            AIAnalysisLog.prompt_version,
+            AIAnalysisLog.apply_tags,
+        )
+        .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
+        .where(
+            _analysis_log_filter(),
+            AIAnalysisLog.inspiration_id == inspiration_id,
+            Inspiration.deleted_at.is_(None),
+            Inspiration.media_type.in_(("image", "video")),
+        )
+    )
+    # 先找最近失败日志
+    failed_result = await db.execute(
+        base.where(_failed_error_condition())
+        .order_by(AIAnalysisLog.created_at.desc(), AIAnalysisLog.id.desc())
+        .limit(1)
+    )
+    row = failed_result.first()
+    if row is None:
+        latest_result = await db.execute(
+            base.order_by(AIAnalysisLog.created_at.desc(), AIAnalysisLog.id.desc()).limit(1)
+        )
+        row = latest_result.first()
+    return _retry_target_from_row(row) if row else None
 
 
 async def delete_analysis_logs_batch(db: AsyncSession, log_ids: list[int]) -> int:
-    """批量删除分析历史记录，返回删除数量。"""
-    result = await db.execute(
-        delete(AIAnalysisLog).where(AIAnalysisLog.id.in_(log_ids))
-    )
+    """批量删除分析历史记录，返回删除数量（仅标签分析日志，不删质量审核日志）。"""
+    if not log_ids:
+        return 0
+    deleted = 0
+    for chunk in _chunk_ids(list(dict.fromkeys(log_ids))):
+        result = await db.execute(
+            delete(AIAnalysisLog).where(
+                _analysis_log_filter(),
+                AIAnalysisLog.id.in_(chunk),
+            )
+        )
+        deleted += result.rowcount or 0
     await db.commit()
-    return result.rowcount
+    return deleted
 
 
 async def get_batch_retry_targets(
     db: AsyncSession, log_ids: list[int]
-) -> list[tuple[str, str | None]]:
-    """根据日志 ID 查询可重试的素材（图片 + 视频），返回 (素材 ID, 文件路径) 列表（去重，排除垃圾桶）。
+) -> list[AnalysisRetryTarget]:
+    """根据日志 ID 查询可重试目标（图片 + 视频），返回带原日志上下文的目标列表。
 
-    视频素材的文件路径返回 None（重试时由 worker 端 batch_analyze 执行器懒解析第一关键帧）。
+    - 只接受标签分析日志（``_analysis_log_filter()``，排除质量审核日志）；
+    - 排除垃圾桶素材；视频文件路径返回 None（重试时懒解析关键帧）；
+    - 保留 model_name / prompt_version / apply_tags，供路由层按组合分组重试；
+    - 同一素材的不同组合日志各返回一条（重试时各组合分别重跑），由路由层去重分组。
     """
-    result = await db.execute(
-        select(AIAnalysisLog.inspiration_id, Inspiration.file_path, Inspiration.media_type)
-        .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
-        .where(
-            AIAnalysisLog.id.in_(log_ids),
-            Inspiration.media_type.in_(("image", "video")),
-            Inspiration.deleted_at.is_(None),
+    if not log_ids:
+        return []
+    targets: list[AnalysisRetryTarget] = []
+    for chunk in _chunk_ids(list(dict.fromkeys(log_ids))):
+        result = await db.execute(
+            select(
+                AIAnalysisLog.inspiration_id,
+                Inspiration.file_path,
+                Inspiration.media_type,
+                AIAnalysisLog.model_name,
+                AIAnalysisLog.prompt_version,
+                AIAnalysisLog.apply_tags,
+            )
+            .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
+            .where(
+                _analysis_log_filter(),
+                AIAnalysisLog.id.in_(chunk),
+                Inspiration.media_type.in_(("image", "video")),
+                Inspiration.deleted_at.is_(None),
+            )
+            .order_by(AIAnalysisLog.id.asc())
         )
-        .distinct()
-    )
-    return [
-        (r[0], r[1] if r[2] == "image" else None) for r in result.all()
-    ]
+        targets.extend(_retry_target_from_row(r) for r in result.all())
+    return targets
 
 
 async def get_history_model_names(db: AsyncSession) -> list[str]:
@@ -411,7 +565,7 @@ async def delete_failed_logs(db: AsyncSession) -> int:
     result = await db.execute(
         delete(AIAnalysisLog).where(
             _analysis_log_filter(),
-            AIAnalysisLog.error.isnot(None),
+            _failed_error_condition(),
         )
     )
     count = result.rowcount
@@ -476,12 +630,13 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
         "inspiration_id": log.inspiration_id,
         "model_name": log.model_name,
         "prompt_version": log.prompt_version,
+        "apply_tags": _normalize_apply_tags(log.apply_tags),
         "model_version": log.model_version,
         "log_type": log.log_type or "analysis",
         "raw_response": log.raw_response,
         "processing_time_ms": log.processing_time_ms,
         "error": log.error,
-        "status": "error" if log.error else "success",
+        "status": _log_status(log.error),
         "created_at": format_utc(log.created_at),
         "thumbnail_path": insp.thumbnail_path if insp else None,
         "file_path": insp.file_path if insp else None,
@@ -501,8 +656,14 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
 
 
 async def delete_analysis_log(db: AsyncSession, log_id: int) -> bool:
-    """删除指定分析日志，返回是否删除成功。"""
-    log = await db.get(AIAnalysisLog, log_id)
+    """删除指定标签分析日志，返回是否删除成功（质量审核日志不在此接口删除）。"""
+    result = await db.execute(
+        select(AIAnalysisLog).where(
+            AIAnalysisLog.id == log_id,
+            _analysis_log_filter(),
+        )
+    )
+    log = result.scalar_one_or_none()
     if not log:
         return False
     await db.delete(log)
@@ -539,10 +700,11 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
         "id": log.id,
         "model_name": log.model_name,
         "prompt_version": log.prompt_version,
+        "apply_tags": _normalize_apply_tags(log.apply_tags),
         "model_version": log.model_version,
         "processing_time_ms": log.processing_time_ms,
         "error": log.error,
-        "status": "error" if log.error else "success",
+        "status": _log_status(log.error),
         "created_at": format_utc(log.created_at),
         "parsed_response": parsed,
         "structured_tags": tags,
@@ -575,7 +737,9 @@ async def get_analysis_comparison(db: AsyncSession, inspiration_id: str) -> dict
             _analysis_log_filter(),
             AIAnalysisLog.inspiration_id == inspiration_id,
         )
-        .order_by(AIAnalysisLog.created_at.asc())
+        # (created_at, id) 稳定排序：组合分析同一素材会在极短时间写入多条日志，
+        # 仅按 created_at 排序在时间相同/精度不足时顺序不确定，tag_diff 会漂移。
+        .order_by(AIAnalysisLog.created_at.asc(), AIAnalysisLog.id.asc())
     )
     logs = result.scalars().all()
 
@@ -600,14 +764,16 @@ async def get_analysis_comparison(db: AsyncSession, inspiration_id: str) -> dict
         _build_analysis_item(log, snapshot_map.get(log.id)) for log in logs
     ]
 
-    # 标签差异对比（取第一次和最后一次分析，优先用结构化快照）
+    # 标签差异对比：只取**成功**日志（error 为空），且至少 2 条才计算。
+    # 失败日志没有可信标签，混进 first/last 会把「历史失败」误算成标签差异。
     tag_diff = None
-    if len(analyses) >= 2:
-        first_tags = set(analyses[0]["structured_tags"])
-        last_tags = set(analyses[-1]["structured_tags"])
+    success_analyses = [a for a in analyses if a["status"] == "success"]
+    if len(success_analyses) >= 2:
+        first_tags = set(success_analyses[0]["structured_tags"])
+        last_tags = set(success_analyses[-1]["structured_tags"])
         tag_diff = {
-            "first_analysis_id": analyses[0]["id"],
-            "last_analysis_id": analyses[-1]["id"],
+            "first_analysis_id": success_analyses[0]["id"],
+            "last_analysis_id": success_analyses[-1]["id"],
             "added": sorted(list(last_tags - first_tags)),
             "removed": sorted(list(first_tags - last_tags)),
             "common": sorted(list(first_tags & last_tags)),
@@ -664,12 +830,21 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
 
     抛出:
         AIAnalysisNotFoundError: 记录不存在
-        ValueError: 跨素材对比 / 记录数不足
+        ValueError: 非法 ID（bool/非整数）/ 重复 ID 去重后不足 2 条 / 跨素材 /
+            已删除素材
     """
     if not log_ids:
         raise ValueError("请提供要对比的分析记录 ID")
+    # 去重并拒绝 bool（bool 是 int 子类，True/False 会被误当成 1/0）与非整数
+    normalized_ids: list[int] = []
+    for raw_id in log_ids:
+        if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+            raise ValueError("记录 ID 必须为整数")
+        if raw_id not in normalized_ids:
+            normalized_ids.append(raw_id)
+    log_ids = normalized_ids
     if len(log_ids) < 2:
-        raise ValueError("至少选择 2 条分析记录才能对比")
+        raise ValueError("至少选择 2 条不同的分析记录才能对比")
 
     result = await db.execute(
         select(AIAnalysisLog)
@@ -692,6 +867,8 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
     inspiration_id = logs[0].inspiration_id
 
     insp = await db.get(Inspiration, inspiration_id)
+    if insp is None or insp.deleted_at is not None:
+        raise ValueError("素材不存在或已移入垃圾桶，无法对比")
 
     # 批量加载结构化标签快照（含类别与置信度）
     snap_result = await db.execute(
@@ -725,9 +902,10 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
             "inspiration_id": log.inspiration_id,
             "model_name": log.model_name,
             "prompt_version": log.prompt_version,
+            "apply_tags": _normalize_apply_tags(log.apply_tags),
             "processing_time_ms": log.processing_time_ms,
             "error": log.error,
-            "status": "error" if log.error else "success",
+            "status": _log_status(log.error),
             "created_at": format_utc(log.created_at),
             "tags": tags or [],
         })
@@ -787,6 +965,8 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
     - 先清除素材既有 AI 标签关联（source=ai_generated），再写入本次快照标签，
       保证素材 AI 标签唯一；手动标签（manual）与种子标签关联不受影响；
     - 标签按名称取自结构化快照（无快照时回退解析 raw_response）。
+    - 同时按 raw_response 恢复 dominant_colors（与 _update_dominant_colors 同口径，
+      失败忽略，不阻断标签应用）；提交后登记文本向量重建（失败仅警告）。
 
     返回:
         {"inspiration_id": 素材 ID, "applied": 应用标签数}
@@ -812,6 +992,11 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
     if not insp or insp.deleted_at is not None:
         raise ValueError("素材不存在或已移入垃圾桶，无法应用标签")
 
+    # 解析一次 raw_response：既用于无快照时回退取标签，也用于恢复主色调
+    parsed: dict = {}
+    if log.raw_response:
+        parsed = parse_analysis_response(log.raw_response) or {}
+
     # 优先取结构化快照；无快照时回退解析原始响应
     snap_result = await db.execute(
         select(Tag.name, Tag.category, AIAnalysisTag.confidence)
@@ -821,8 +1006,7 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
     snapshot_tags = [(r.name, r.category, r.confidence) for r in snap_result.all()]
     if snapshot_tags:
         tags_to_apply = snapshot_tags
-    elif log.raw_response:
-        parsed = parse_analysis_response(log.raw_response)
+    elif parsed:
         tags_to_apply = list(iter_extracted_tags(parsed))
     else:
         tags_to_apply = []
@@ -841,7 +1025,42 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
         tag = await get_or_create_tag(db, name, category, "ai_generated")
         await link_tag(db, log.inspiration_id, tag.id, confidence=confidence or 0.8)
         applied += 1
+
+    # 主色调恢复：与标签写入在同一提交点落库，但用 savepoint 隔离——
+    # 主色调解析/更新失败只警告，不能把已写入的标签一起回滚。
+    if parsed:
+        try:
+            from app.services.ai_service.analyze import _update_dominant_colors
+
+            async with db.begin_nested():
+                await _update_dominant_colors(db, log.inspiration_id, parsed)
+        except Exception as color_err:
+            logger.warning(
+                f"应用分析记录 #{log_id} 恢复主色调失败（忽略，不影响标签应用）: {color_err}"
+            )
+
     await db.commit()
+
+    # 标签已变化：登记文本向量重建（攒批队列；失败仅警告）。
+    # 不用 rebuild_inspiration_vectors 同步重建：apply 是 HTTP 请求，
+    # 同步跑 CLIP/嵌入会阻塞响应；enqueue 与标签变更链路（tag_crud 等）一致。
+    try:
+        from app.services.task_runners.vector_backfill import enqueue_vector_backfills
+
+        await enqueue_vector_backfills(db, [log.inspiration_id])
+        # 未达攒批阈值时登记行不自动提交，此处补一次提交，保证登记持久化
+        await db.commit()
+    except Exception as vec_err:
+        logger.warning(
+            f"应用分析记录 #{log_id} 后登记向量重建失败（忽略，不影响标签应用）: {vec_err}"
+        )
+        try:
+            await db.rollback()
+        except Exception as rollback_err:
+            logger.debug(
+                "apply_analysis_to_material 向量登记失败后回滚异常（预期降级）：%s",
+                rollback_err,
+            )
     logger.info(
         f"已把分析记录 #{log_id} 的 {applied} 个标签应用到素材 {log.inspiration_id}"
     )

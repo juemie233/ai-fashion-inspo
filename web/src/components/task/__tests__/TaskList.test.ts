@@ -98,6 +98,19 @@ describe('TaskList 按钮矩阵', () => {
     expect(texts).toContain('删除任务')
   })
 
+  it('已暂停且 claimed_by 非空（暂停收尾中）：显示提示，禁用「恢复」与「删除任务」，取消仍可用', async () => {
+    const wrapper = mountList([queueTask({ status: 'paused', claimed_by: 'worker-1' })])
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('暂停收尾中…')
+    const findByText = (text: string) =>
+      wrapper.findAll('button').find((b) => b.text().trim() === text)!
+    expect(findByText('恢复').attributes('disabled')).toBeDefined()
+    expect(findByText('删除任务').attributes('disabled')).toBeDefined()
+    // 取消仍可用（后端 paused 可直接取消）
+    expect(findByText('取消').attributes('disabled')).toBeUndefined()
+  })
+
   it('终态（success/failed/cancelled）：只有「删除任务」，没有取消/恢复', async () => {
     for (const status of ['success', 'failed', 'cancelled']) {
       const wrapper = mountList([queueTask({ status })])

@@ -12,8 +12,10 @@
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.database import async_session
+from app.config import settings
 from app.models.inspiration import AIAnalysisLog, Inspiration
 from app.models.task import TaskQueue
 from app.routers import ai_analysis as router
@@ -22,6 +24,8 @@ from app.schemas.ai_analysis import BatchAnalyzeRequest
 
 # 最近一次 create_batch_analyze_task 的入参（单图分析断言用；每个用例前清空）
 CAPTURED: dict[str, object] = {}
+# 最近一次 create_multi_analyze_task 的入参（组合重试断言用；每个用例前清空）
+MULTI_CAPTURED: dict[str, object] = {}
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +46,7 @@ def _patch_env(monkeypatch):
         id = 777
 
     CAPTURED.clear()
+    MULTI_CAPTURED.clear()
 
     async def _create_batch(db, ids, *args, **kwargs):
         CAPTURED["ids"] = ids
@@ -49,8 +54,14 @@ def _patch_env(monkeypatch):
         CAPTURED["kwargs"] = kwargs
         return _Task()
 
+    class _MultiTask:
+        id = 778
+
     async def _create_multi(db, ids, combos, *args, **kwargs):
-        return _Task()
+        MULTI_CAPTURED["ids"] = ids
+        MULTI_CAPTURED["combos"] = combos
+        MULTI_CAPTURED["kwargs"] = kwargs
+        return _MultiTask()
 
     monkeypatch.setattr(router, "create_batch_analyze_task", _create_batch)
     monkeypatch.setattr(router, "create_multi_analyze_task", _create_multi)
@@ -93,7 +104,12 @@ async def test_analyze_single_creates_worker_task(client):
     assert result["task_id"] == 777
     assert result["inspiration_id"] == "a1"
     assert CAPTURED["ids"] == ["a1"]
-    assert CAPTURED["kwargs"] == {"priority": 10, "force_retry": True}
+    # P0：单图分析不自动删图
+    assert CAPTURED["kwargs"] == {
+        "priority": 10,
+        "force_retry": True,
+        "auto_delete_no_content": False,
+    }
     # 旧响应字段保留（上传后 fire-and-forget 的调用方不读它）
     assert result["ollama_will_start"] is False
 
@@ -115,6 +131,7 @@ async def test_analyze_single_persists_real_task(client, monkeypatch):
     assert task.status == "pending"
     assert (task.result or {}).get("inspiration_ids") == ["a6"]
     assert (task.result or {}).get("retry") is True
+    assert (task.result or {}).get("auto_delete_no_content") is False
 
 
 async def test_analyze_single_404_and_400(client):
@@ -196,6 +213,8 @@ async def test_batch_analyze_legacy_list_format(client):
     assert result["count"] == 2
     assert result["task_id"] == 777
     assert "批量分析任务" in result["message"]
+    assert CAPTURED["kwargs"]["auto_delete_no_content"] is True
+    assert result["auto_delete_no_content"] is True
 
 
 async def test_batch_analyze_filters_invalid_and_reports_skipped(client):
@@ -249,7 +268,10 @@ async def test_batch_analyze_multi_model_combinations(client):
     # 2 个模型（去重后）× 1 个提示词 = 2
     assert result["combinations"] == 2
     assert result["apply_tags"] is False
+    assert result["auto_delete_no_content"] is False
     assert "组合分析任务" in result["message"]
+    assert MULTI_CAPTURED["kwargs"]["apply_tags"] is False
+    assert len(MULTI_CAPTURED["combos"]) == 2
 
 
 async def test_batch_analyze_rejects_too_many_combinations(client, monkeypatch):
@@ -258,7 +280,10 @@ async def test_batch_analyze_rejects_too_many_combinations(client, monkeypatch):
 
     async with async_session() as db:
         payload = BatchAnalyzeRequest(
-            inspiration_ids=["b8"], models=["m1", "m2"], prompt_ids=[0]
+            inspiration_ids=["b8"],
+            models=["m1", "m2"],
+            prompt_ids=[0],
+            apply_tags=False,
         )
         with pytest.raises(HTTPException) as exc:
             await router.batch_analyze(payload, db=db)
@@ -273,7 +298,10 @@ async def test_batch_analyze_rejects_invalid_prompt_version(client):
 
     async with async_session() as db:
         payload = BatchAnalyzeRequest(
-            inspiration_ids=["b9"], models=["m1"], prompt_ids=[99]
+            inspiration_ids=["b9"],
+            models=["m1"],
+            prompt_ids=[99],
+            apply_tags=False,
         )
         with pytest.raises(HTTPException) as exc:
             await router.batch_analyze(payload, db=db)
@@ -286,6 +314,99 @@ def test_resolve_prompt_combinations_defaults():
     """不给模型/提示词时退化成「当前模型 × 当前提示词」一组，而不是空组合。"""
     combos = router._resolve_prompt_combinations(None, None)
     assert len(combos) == 1
+
+
+async def test_batch_analyze_object_batch_passes_auto_delete_flag(client):
+    """对象格式的显式批量分析：auto_delete_no_content 默认 True 并透传到任务。"""
+    await _insp("b10")
+    async with async_session() as db:
+        result = await router.batch_analyze(
+            BatchAnalyzeRequest(inspiration_ids=["b10"]), db=db
+        )
+    assert result["auto_delete_no_content"] is True
+    assert CAPTURED["kwargs"]["auto_delete_no_content"] is True
+
+    await _insp("b11")
+    CAPTURED.clear()
+    async with async_session() as db:
+        result2 = await router.batch_analyze(
+            BatchAnalyzeRequest(
+                inspiration_ids=["b11"], auto_delete_no_content=False
+            ),
+            db=db,
+        )
+    assert result2["auto_delete_no_content"] is False
+    assert CAPTURED["kwargs"]["auto_delete_no_content"] is False
+
+
+async def test_batch_analyze_rejects_multi_with_apply_tags_true(client):
+    """P2：组合分析不支持自动合并标签，前端须传 apply_tags=false，否则 400。"""
+    await _insp("b12")
+    async with async_session() as db:
+        payload = BatchAnalyzeRequest(
+            inspiration_ids=["b12"],
+            models=["m1"],
+            prompt_ids=[0],
+            apply_tags=True,
+        )
+        with pytest.raises(HTTPException) as exc:
+            await router.batch_analyze(payload, db=db)
+    assert exc.value.status_code == 400
+    assert "不支持自动合并标签" in str(exc.value.detail)
+    assert CAPTURED == {}
+    assert MULTI_CAPTURED == {}
+
+
+def test_batch_analyze_schema_rejects_too_many_ids_and_invalid_models():
+    """输入上限：素材数组（去重后）> 30000、模型名明显非法 → 校验失败（422）。"""
+    from app.schemas.ai_analysis import MAX_BATCH_ANALYZE_IDS
+
+    too_many = [f"id-{i}" for i in range(MAX_BATCH_ANALYZE_IDS + 1)]
+    with pytest.raises(ValidationError):
+        BatchAnalyzeRequest(inspiration_ids=too_many)
+    # 去重后不超限则通过
+    ok = BatchAnalyzeRequest(inspiration_ids=too_many[:-1] + ["id-0"])
+    assert len(ok.inspiration_ids) == MAX_BATCH_ANALYZE_IDS
+
+    with pytest.raises(ValidationError):
+        BatchAnalyzeRequest(inspiration_ids=["x"], models=["bad model!"])
+    with pytest.raises(ValidationError):
+        BatchAnalyzeRequest(inspiration_ids=["x"], models=["a" * 129])
+    with pytest.raises(ValidationError):
+        BatchAnalyzeRequest(inspiration_ids=["x"], prompt_ids=[True])
+    with pytest.raises(ValidationError):
+        BatchAnalyzeRequest(inspiration_ids=["x"], prompt_ids=[-1])
+
+
+async def test_batch_analyze_legacy_list_rejects_too_many_ids(client):
+    """旧版数组格式绕过 Pydantic → 路由层同样拦截超限（400）。"""
+    from app.schemas.ai_analysis import MAX_BATCH_ANALYZE_IDS
+
+    too_many = [f"id-{i}" for i in range(MAX_BATCH_ANALYZE_IDS + 1)]
+    async with async_session() as db:
+        with pytest.raises(HTTPException) as exc:
+            await router.batch_analyze(too_many, db=db)
+    assert exc.value.status_code == 400
+    assert "素材数量过多" in str(exc.value.detail)
+
+
+async def test_batch_analyze_rejects_total_analysis_limit(client, monkeypatch):
+    """总分析数（素材数 × 组合数）超上限 → 400，避免单任务无限膨胀。"""
+    await _insp("b13")
+    await _insp("b14")
+    monkeypatch.setattr(router, "MAX_MULTI_ANALYSIS_ITEMS", 1)
+    async with async_session() as db:
+        payload = BatchAnalyzeRequest(
+            inspiration_ids=["b13", "b14"],
+            models=["m1"],
+            prompt_ids=[0],
+            apply_tags=False,
+        )
+        with pytest.raises(HTTPException) as exc:
+            await router.batch_analyze(payload, db=db)
+    assert exc.value.status_code == 400
+    assert "总分析数过多" in str(exc.value.detail)
+    assert MULTI_CAPTURED == {}
 
 
 # ── 队列 / 未分析 / 历史 ──
@@ -397,13 +518,23 @@ async def test_retry_single_queues_task(client):
         result = await router.retry_analysis("r1", db=db)
 
     assert result["task_id"] == 777
+    assert result["task_type"] == "batch_analyze"
     assert "已重新加入分析队列" in result["message"]
+    # P0：重试入口一律不自动删图
+    assert CAPTURED["kwargs"]["force_retry"] is True
+    assert CAPTURED["kwargs"]["auto_delete_no_content"] is False
 
 
 async def test_retry_single_404_and_400(client):
+    await _insp("r2t", deleted=True)
     async with async_session() as db:
         with pytest.raises(HTTPException) as exc:
             await router.retry_analysis("不存在", db=db)
+        assert exc.value.status_code == 404
+
+        # 垃圾桶素材不可重试
+        with pytest.raises(HTTPException) as exc:
+            await router.retry_analysis("r2t", db=db)
         assert exc.value.status_code == 404
 
         await _insp("r2", media_type="document")
@@ -432,7 +563,10 @@ async def test_retry_all_failed_creates_task(client):
     async with async_session() as db:
         db.add(
             AIAnalysisLog(
-                inspiration_id="rf1", model_name="m", log_type="analysis", error="超时"
+                inspiration_id="rf1",
+                model_name=settings.ollama_vision_model,
+                log_type="analysis",
+                error="超时",
             )
         )
         await db.commit()
@@ -442,6 +576,8 @@ async def test_retry_all_failed_creates_task(client):
 
     assert result["count"] >= 1
     assert result["task_id"] == 777
+    assert result["task_type"] == "batch_analyze"
+    assert CAPTURED["kwargs"]["auto_delete_no_content"] is False
 
 
 async def test_retry_all_failed_when_none(client):
@@ -497,7 +633,10 @@ async def test_batch_retry_logs(client):
     await _insp("br1")
     async with async_session() as db:
         log = AIAnalysisLog(
-            inspiration_id="br1", model_name="m", log_type="analysis", error="超时"
+            inspiration_id="br1",
+            model_name=settings.ollama_vision_model,
+            log_type="analysis",
+            error="超时",
         )
         db.add(log)
         await db.commit()
@@ -506,6 +645,8 @@ async def test_batch_retry_logs(client):
     async with async_session() as db:
         result = await router.batch_retry_logs({"ids": [log_id]}, db=db)
         assert result["count"] == 1
+        assert result["task_id"] == 777
+        assert CAPTURED["kwargs"]["auto_delete_no_content"] is False
 
         empty = await router.batch_retry_logs({"ids": [999999]}, db=db)
         assert empty["count"] == 0
@@ -513,6 +654,198 @@ async def test_batch_retry_logs(client):
         with pytest.raises(HTTPException) as exc:
             await router.batch_retry_logs({"ids": "不是列表"}, db=db)
         assert exc.value.status_code == 400
+
+        with pytest.raises(HTTPException) as exc:
+            await router.batch_retry_logs({"ids": [True]}, db=db)
+        assert exc.value.status_code == 400
+
+
+# ── 重试上下文保持（P1-3）──
+
+
+async def test_retry_single_preserves_combination_context(client, monkeypatch):
+    """组合失败记录重试：保留原模型/Prompt/apply_tags，走 multi 而不是默认 batch。"""
+    await _insp("rc1")
+    saved_prompt = "组合分析专用提示词"
+    versions = [{"saved_at": "2026-01-02T03:04:05", "prompt": saved_prompt}]
+    monkeypatch.setattr(
+        router,
+        "get_prompt_versions",
+        lambda model: list(versions) if model == "custom-vision" else [],
+    )
+    monkeypatch.setattr(router, "get_model_prompt", lambda model: "当前模型提示词")
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="rc1",
+                model_name="custom-vision",
+                log_type="analysis",
+                prompt_version=router._prompt_version(saved_prompt),
+                error="超时",
+                apply_tags=False,
+            )
+        )
+        await db.commit()
+
+    async with async_session() as db:
+        result = await router.retry_analysis("rc1", db=db)
+
+    assert result["task_id"] == 778
+    assert result["task_type"] == "multi_analyze"
+    assert result["mode"] == "multi"
+    assert result["apply_tags"] is False
+    assert result["prompt_fallbacks"] == []
+    assert "组合分析队列" in result["message"]
+    assert CAPTURED == {}  # 没有落回默认单模型 batch
+    combo = MULTI_CAPTURED["combos"][0]
+    assert combo["model"] == "custom-vision"
+    assert combo["prompt"] == saved_prompt
+    assert combo["prompt_restored"] is True
+    assert MULTI_CAPTURED["kwargs"]["apply_tags"] is False
+    assert MULTI_CAPTURED["ids"] == ["rc1"]
+
+
+async def test_retry_single_combo_missing_prompt_falls_back_explicitly(
+    client, monkeypatch
+):
+    """原 Prompt 版本恢复不了：明确回退当前提示词并在响应/任务里注明，不静默改口径。"""
+    await _insp("rc2")
+    monkeypatch.setattr(router, "get_prompt_versions", lambda model: [])
+    monkeypatch.setattr(
+        router, "get_model_prompt", lambda model: f"{model} 当前提示词"
+    )
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="rc2",
+                model_name="custom-vision",
+                log_type="analysis",
+                prompt_version="deadbeef",
+                error="超时",
+                apply_tags=False,
+            )
+        )
+        await db.commit()
+
+    async with async_session() as db:
+        result = await router.retry_analysis("rc2", db=db)
+
+    assert result["task_type"] == "multi_analyze"
+    assert result["prompt_fallbacks"]
+    assert "回退" in result["message"]
+    combo = MULTI_CAPTURED["combos"][0]
+    assert combo["prompt"] == "custom-vision 当前提示词"
+    assert combo["prompt_restored"] is False
+    task_fallbacks = MULTI_CAPTURED["kwargs"]["prompt_fallbacks"]
+    assert task_fallbacks and "未找到提示词版本" in task_fallbacks[0]["message"]
+    assert MULTI_CAPTURED["kwargs"]["apply_tags"] is False
+
+
+async def test_retry_all_failed_groups_combination_and_default(client, monkeypatch):
+    """一键重试失败：默认单模型 → batch；组合失败 → 按组合分组 multi，互不混跑。"""
+    await _insp("rg1")
+    await _insp("rg2")
+    await _insp("rg3")
+    saved_prompt = "组合提示词"
+    versions = [{"saved_at": "", "prompt": saved_prompt}]
+    monkeypatch.setattr(
+        router,
+        "get_prompt_versions",
+        lambda model: list(versions) if model == "combo-model" else [],
+    )
+    monkeypatch.setattr(router, "get_model_prompt", lambda model: "当前提示词")
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="rg1",
+                model_name=settings.ollama_vision_model,
+                log_type="analysis",
+                prompt_version=None,
+                error="超时",
+            )
+        )
+        for iid in ("rg2", "rg3"):
+            db.add(
+                AIAnalysisLog(
+                    inspiration_id=iid,
+                    model_name="combo-model",
+                    log_type="analysis",
+                    prompt_version=router._prompt_version(saved_prompt),
+                    error="超时",
+                    apply_tags=False,
+                )
+            )
+        await db.commit()
+
+    async with async_session() as db:
+        result = await router.retry_all_failed(db=db)
+
+    assert result["count"] == 3
+    assert result["combo_count"] == 1
+    assert result["task_ids"] == [777, 778]
+    assert len(result["tasks"]) == 2
+    assert "组合任务" in result["message"]
+    # 默认单模型失败只进 batch（不自动删图）
+    assert CAPTURED["ids"] == ["rg1"]
+    assert CAPTURED["kwargs"]["force_retry"] is True
+    assert CAPTURED["kwargs"]["auto_delete_no_content"] is False
+    # 组合失败按原组合分组，apply_tags 保持 False、Prompt 已恢复
+    assert MULTI_CAPTURED["ids"] == ["rg2", "rg3"]
+    combo = MULTI_CAPTURED["combos"][0]
+    assert combo["model"] == "combo-model"
+    assert combo["prompt"] == saved_prompt
+    assert combo["prompt_restored"] is True
+    assert MULTI_CAPTURED["kwargs"]["apply_tags"] is False
+
+
+async def test_batch_retry_preserves_context_and_filters_inflight(client, monkeypatch):
+    """历史批量重试：先做 inflight 过滤；组合日志保留上下文，不被默认参数重跑。"""
+    await _insp("bc1")
+    saved_prompt = "历史组合提示词"
+    versions = [{"saved_at": "", "prompt": saved_prompt}]
+    monkeypatch.setattr(
+        router,
+        "get_prompt_versions",
+        lambda model: list(versions) if model == "combo-model" else [],
+    )
+    monkeypatch.setattr(router, "get_model_prompt", lambda model: "当前提示词")
+    async with async_session() as db:
+        log = AIAnalysisLog(
+            inspiration_id="bc1",
+            model_name="combo-model",
+            log_type="analysis",
+            prompt_version=router._prompt_version(saved_prompt),
+            error="超时",
+            apply_tags=False,
+        )
+        db.add(log)
+        await db.commit()
+        log_id = log.id
+
+    # 先模拟 inflight 过滤命中 → 不建任务
+    real_exclude = router._exclude_inflight_ids
+
+    async def _all_inflight(db, ids):
+        return [], set(ids)
+
+    monkeypatch.setattr(router, "_exclude_inflight_ids", _all_inflight)
+    async with async_session() as db:
+        inflight_result = await router.batch_retry_logs({"ids": [log_id]}, db=db)
+    assert inflight_result["count"] == 0
+    assert "均已在分析队列中" in inflight_result["message"]
+    assert MULTI_CAPTURED == {}
+
+    # 恢复真实过滤（无 inflight）→ 按原组合上下文建 multi 任务
+    monkeypatch.setattr(router, "_exclude_inflight_ids", real_exclude)
+    async with async_session() as db:
+        result = await router.batch_retry_logs({"ids": [log_id]}, db=db)
+    assert result["count"] == 1
+    assert result["task_id"] == 778
+    assert CAPTURED == {}
+    combo = MULTI_CAPTURED["combos"][0]
+    assert combo["model"] == "combo-model"
+    assert combo["prompt"] == saved_prompt
+    assert MULTI_CAPTURED["kwargs"]["apply_tags"] is False
 
 
 # ── 按标签重打（标签高级管理入口）──

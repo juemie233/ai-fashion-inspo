@@ -109,8 +109,10 @@ class Settings(BaseSettings):
     ollama_vision_model: str = "qwen3-vl:8b-instruct"
     ollama_embedding_model: str = "all-minilm"
     ai_analysis_timeout: int = 300  # 秒（思考型模型推理耗时更长）
-    # 批量分析时，模型返回「合法但全空」的标签 JSON（= 这张图没有穿搭内容，如蛋糕照/
-    # 风景照/纯文字截图）就**物理删除该图片素材**（不进垃圾桶）。只删图片，视频保留。
+    # 显式批量分析任务（POST /ai/batch-analyze）时，模型返回「合法但全空」的标签 JSON
+    # （= 这张图没有穿搭内容，如蛋糕照/风景照/纯文字截图）就**物理删除该图片素材**
+    # （不进垃圾桶）。只删图片，视频保留。单图分析、上传自动分析、失败重试、按标签重打
+    # 一律不自动删图（任务 payload 的 auto_delete_no_content 必须显式为 True 才生效）。
     # 想保留这些素材（例如留着做负样本）时设 false。
     auto_delete_no_content_images: bool = True
     ai_low_confidence_threshold: float = 0.6

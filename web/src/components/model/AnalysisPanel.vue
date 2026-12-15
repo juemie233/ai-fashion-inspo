@@ -24,9 +24,17 @@ let historyApi: ReturnType<typeof useAnalysisHistory>
 historyApi = useAnalysisHistory({
   loadQueue: () => queueApi.loadQueue(),
   loadActiveAnalyses: () => queueApi.loadActiveAnalyses(),
+  loadAnalysisTasks: () => queueApi.loadAnalysisTasks(),
+  syncActiveTask: () => queueApi.syncActiveTask(),
 })
 queueApi = useAnalysisQueue({
-  loadHistory: () => historyApi.loadHistory(),
+  loadHistory: () => {
+    // 分析进行中：历史列表与筛选下拉一起跟进（下拉刷新在 useAnalysisHistory 内节流）
+    historyApi.loadHistory()
+    void historyApi.refreshFilterOptions()
+  },
+  // 任务完成/失败/取消后，历史筛选的模型/提示词下拉选项可能新增，需一并刷新
+  onTaskSettled: () => historyApi.refreshFilterOptions(true),
 })
 
 const detailApi = useAnalysisDetail()
@@ -40,6 +48,7 @@ const {
   analysisTasks,
   pendingQueue,
   queuePaused,
+  pendingTaskIds,
   triggerBatchAnalyze,
   pauseTaskById,
   resumeTaskById,
@@ -67,7 +76,6 @@ const {
   historyPromptVersions,
   clearingFailed,
   retryingAll,
-  loadHistory,
   filterHistory,
   filterByModel,
   filterByPrompt,
@@ -102,9 +110,16 @@ const {
 /** 组合分析提交入口：转发给队列 composable（对象格式请求体 + 任务轮询） */
 function submitMultiAnalyze(params: MultiAnalyzeParams) {
   queueApi.triggerBatchAnalyze(params).then(() => {
-    // 任务创建后刷新历史（组合分析默认不合并标签，结果在分析历史中查看）
+    // 任务创建后刷新历史与筛选选项（组合分析不合并标签、不删图，结果在分析历史中查看）
     historyApi.loadHistory()
+    void historyApi.refreshFilterOptions(true)
   })
+}
+
+/** 历史「刷新」：重拉列表，并刷新模型/提示词筛选项（新完成的分析可能带新模型/提示词版本） */
+function refreshHistory() {
+  historyApi.loadHistory()
+  void historyApi.refreshFilterOptions(true)
 }
 
 /** 批量对比勾选的记录（需同一素材，历史卡片内已校验） */
@@ -150,6 +165,7 @@ onUnmounted(() => {
       :active-analyses="activeAnalyses"
       :pending-queue="pendingQueue"
       :queue-paused="queuePaused"
+      :pending-task-ids="pendingTaskIds"
       @analyze-all="triggerBatchAnalyze"
       @analyze-count="(count: number) => triggerBatchAnalyze(undefined, count)"
       @pause-task="(t: TaskInfo) => pauseTaskById(t.id)"
@@ -205,7 +221,7 @@ onUnmounted(() => {
       @update-page="onHistoryPageChange"
       @retry-all-failed="retryAllFailed"
       @delete-all-failed="deleteAllFailed"
-      @refresh="loadHistory"
+      @refresh="refreshHistory"
     />
 
     <!-- 分析详情弹窗 -->

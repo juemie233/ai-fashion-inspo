@@ -8,11 +8,27 @@ function extractRequestId(e: unknown): string {
   return typeof requestId === 'string' ? requestId : ''
 }
 
+/** 把 FastAPI 单条校验错误（{loc, msg, type}）拼成可读中文；无法解析时返回空串。 */
+function describeValidationItem(item: unknown): string {
+  if (typeof item === 'string') return item.trim()
+  if (!item || typeof item !== 'object') return ''
+  const obj = item as { loc?: unknown; msg?: unknown }
+  const locParts = Array.isArray(obj.loc)
+    ? obj.loc
+        .map((part) => String(part))
+        // body/query/path 只是参数来源，保留字段路径即可
+        .filter((part) => part !== 'body' && part !== 'query' && part !== 'path')
+    : []
+  const msg = typeof obj.msg === 'string' ? obj.msg.trim() : ''
+  if (locParts.length && msg) return `${locParts.join('.')}：${msg}`
+  return msg
+}
+
 /**
  * 从未知错误中提取可展示的文案（优先后端 detail，其次 error.message）。
  *
- * 后端错误响应为 `{ "detail": "..." }`；FastAPI 校验错误 detail 为数组，
- * 此时回退到 error.message / fallback，避免展示序列化数组。
+ * 后端错误响应为 `{ "detail": "..." }`；FastAPI 422 校验错误 detail 为数组，
+ * 这里收敛成「请求参数校验失败：字段：说明」的中文提示，避免把序列化数组直接抛给用户。
  *
  * 响应带 `X-Request-ID` 时在末尾附上请求 ID（P1-3）：用户报障贴这句，
  * 开发者即可 `grep 'req=<id>' logs/backend.log` 定位同一次请求的完整日志。
@@ -29,6 +45,14 @@ export function getApiErrorMessage(e: unknown, fallback = '操作失败'): strin
     const data = err.response?.data as { detail?: unknown } | undefined
     if (typeof data?.detail === 'string' && data.detail.trim()) {
       return `${data.detail}${suffix}`
+    }
+    if (Array.isArray(data?.detail)) {
+      const readable = data.detail
+        .map(describeValidationItem)
+        .filter(Boolean)
+        .slice(0, 3)
+        .join('；')
+      return `${readable ? `请求参数校验失败：${readable}` : '请求参数校验失败'}${suffix}`
     }
     if (typeof err.message === 'string' && err.message) {
       return `${err.message}${suffix}`

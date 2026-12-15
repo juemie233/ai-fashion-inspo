@@ -14,15 +14,18 @@ from app.database import get_db
 from app.models.inspiration import Inspiration
 from app.models.tag import InspirationTag, Tag
 from app.services import ai_analysis_service as ai_svc
-from app.services.model_prompt import get_prompt_versions
+from app.services.ai_service.analyze import _prompt_version
+from app.services.model_prompt import get_model_prompt, get_prompt_versions
 from app.services.ollama_utils import is_ollama_running, start_ollama
 from app.services.task_runner import (
     MAX_MULTI_COMBINATIONS,
     create_batch_analyze_task,
     create_multi_analyze_task,
 )
+from app.services.task_runners.batch_analyze import MAX_MULTI_ANALYSIS_ITEMS
+from app.services.task_runners.common import _chunked
 from app.utils.csv_safety import sanitize_csv_cell
-from app.schemas.ai_analysis import BatchAnalyzeRequest
+from app.schemas.ai_analysis import BatchAnalyzeRequest, MAX_BATCH_ANALYZE_IDS
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -111,6 +114,7 @@ async def analyze_inspiration(
         [inspiration_id],
         priority=10,
         force_retry=True,
+        auto_delete_no_content=False,
     )
 
     # Ollama 检查仅作提示：任务已入队，离线属可恢复错误，worker 会退避重试
@@ -143,6 +147,10 @@ def _resolve_prompt_combinations(
 
     返回:
         组合列表，每项 {"model", "prompt", "prompt_label", "prompt_id"}
+
+    提示词版本按**每个模型各自的历史**解析（get_prompt_versions(model)）：
+    不同模型的版本列表彼此独立，选中的版本 ID 在某个模型上不存在时明确 400，
+    不能静默套用默认模型的版本（那会把另一个模型的 Prompt 文本写进日志）。
     """
     # 模型去重（保持选择顺序）
     combo_models: list[str] = []
@@ -153,42 +161,213 @@ def _resolve_prompt_combinations(
     if not combo_models:
         combo_models = [settings.ollama_vision_model]
 
-    # 解析提示词选项：prompt_id=0 表示「当前默认提示词」（prompt 存 None，
-    # 执行时每个模型用自己的当前 Prompt，保证「多模型 × 默认提示词」语义正确）
-    versions = get_prompt_versions(settings.ollama_vision_model)
-    prompts: list[tuple[int, str | None, str]] = []  # (prompt_id, 文本, 展示标签)
-    if prompt_ids:
-        for pid in prompt_ids:
+    # 解析请求的提示词选择（去重保序）；空/None 视为仅「当前默认提示词」
+    requested_pids: list[int] = []
+    for pid in prompt_ids or [0]:
+        if pid not in requested_pids:
+            requested_pids.append(pid)
+
+    combinations: list[dict] = []
+    for model in combo_models:
+        # 每个模型读各自的版本历史，不能跨模型套用
+        versions = get_prompt_versions(model)
+        for pid in requested_pids:
             if pid == 0:
-                if (0, None, "当前默认提示词") not in prompts:
-                    prompts.append((0, None, "当前默认提示词"))
-            elif 1 <= pid <= len(versions):
-                label = f"版本 #{pid}"
-                saved_at = versions[pid - 1].get("saved_at") or ""
-                if saved_at:
-                    label += f"（{saved_at[:19].replace('T', ' ')}）"
-                if (pid, versions[pid - 1].get("prompt", ""), label) not in prompts:
-                    prompts.append((pid, versions[pid - 1].get("prompt", ""), label))
-            else:
+                # prompt 存 None：执行时按模型解析该模型自己的当前 Prompt
+                combinations.append({
+                    "model": model,
+                    "prompt": None,
+                    "prompt_label": "当前默认提示词",
+                    "prompt_id": 0,
+                })
+                continue
+            if not 1 <= pid <= len(versions):
                 raise HTTPException(
                     status_code=400,
-                    detail=f"无效的提示词版本 ID: {pid}（当前可选 0~{len(versions)}）",
+                    detail=(
+                        f"无效的提示词版本 ID: {pid}（模型 {model} "
+                        f"当前可选 0~{len(versions)}）"
+                    ),
                 )
-    else:
-        prompts = [(0, None, "当前默认提示词")]
+            version = versions[pid - 1]
+            label = f"版本 #{pid}"
+            saved_at = version.get("saved_at") or ""
+            if saved_at:
+                label += f"（{saved_at[:19].replace('T', ' ')}）"
+            combinations.append({
+                "model": model,
+                "prompt": version.get("prompt", ""),
+                "prompt_label": label,
+                "prompt_id": pid,
+            })
+    return combinations
 
-    return [
-        {"model": model, "prompt": prompt, "prompt_label": label, "prompt_id": pid}
-        for model in combo_models
-        for pid, prompt, label in prompts
-    ]
+
+def _is_combination_target(target: ai_svc.AnalysisRetryTarget) -> bool:
+    """判断一条失败日志是否属于「组合分析」上下文（重试须保持原模型/Prompt）。"""
+    if target.apply_tags is False:
+        return True
+    default_model = settings.ollama_vision_model
+    if target.model_name != default_model:
+        return True
+    default_version = _prompt_version(get_model_prompt(default_model))
+    return bool(target.prompt_version and target.prompt_version != default_version)
+
+
+def _restore_prompt_for_target(
+    model_name: str, prompt_version: str | None
+) -> tuple[str, str, str | None]:
+    """按原日志的模型 + Prompt 版本哈希恢复 Prompt 文本。
+
+    返回 ``(Prompt 文本, 展示标签, 回退说明)``；回退说明为 None 表示完整恢复。
+    找不到对应版本时**明确回退**到该模型当前 Prompt（并通过回退说明在响应/任务
+    里注明），绝不静默改口径或套用其他模型的版本。
+    """
+    model = model_name or settings.ollama_vision_model
+    versions = get_prompt_versions(model)
+    if prompt_version:
+        for idx, version in enumerate(versions):
+            text = version.get("prompt") or ""
+            if _prompt_version(text) == prompt_version:
+                saved_at = str(version.get("saved_at") or "")[:19].replace("T", " ")
+                label = f"版本 #{idx + 1}" + (f"（{saved_at}）" if saved_at else "")
+                return text, label, None
+    current = get_model_prompt(model)
+    if prompt_version:
+        note = f"模型 {model} 未找到提示词版本 {prompt_version}，已回退该模型当前提示词"
+    else:
+        note = f"原失败记录未记录提示词版本，模型 {model} 已回退当前提示词"
+    return current, "当前默认提示词（回退）", note
+
+
+async def _create_retry_tasks(
+    db: AsyncSession, targets: list[ai_svc.AnalysisRetryTarget]
+) -> dict:
+    """按原失败日志的模型 / Prompt / apply_tags 分组创建重试任务。
+
+    - 默认单模型标签分析 → batch_analyze（force_retry=True, auto_delete=False）；
+    - 组合分析（模型或 Prompt 非当前默认，或 apply_tags=False）→ 按组合
+      （模型 × Prompt 文本 × apply_tags）分组创建 multi_analyze，**apply_tags
+      保持原值**、从不自动删图、日志模型/Prompt 与原失败一致；
+    - 无法恢复旧 Prompt 时回退当前 Prompt，并在返回结果与任务 result 中注明
+      （prompt_fallbacks），不静默改口径。
+    """
+    batch_ids: list[str] = []
+    batch_seen: set[str] = set()
+    combo_groups: dict[tuple[str, str, bool], dict] = {}
+    prompt_fallbacks: list[dict] = []
+    unique_inspiration_ids: list[str] = []
+    seen_insp: set[str] = set()
+
+    for target in targets:
+        iid = target.inspiration_id
+        if iid not in seen_insp:
+            seen_insp.add(iid)
+            unique_inspiration_ids.append(iid)
+
+        if not _is_combination_target(target):
+            if iid not in batch_seen:
+                batch_seen.add(iid)
+                batch_ids.append(iid)
+            continue
+
+        model = target.model_name or settings.ollama_vision_model
+        apply_tags = bool(target.apply_tags)
+        effective_prompt, prompt_label, note = _restore_prompt_for_target(
+            model, target.prompt_version
+        )
+        key = (model, effective_prompt, apply_tags)
+        group = combo_groups.get(key)
+        if group is None:
+            group = {
+                "model": model,
+                "prompt": effective_prompt,
+                "prompt_label": prompt_label,
+                "apply_tags": apply_tags,
+                "ids": [],
+                "fallbacks": [],
+                "requested_versions": [],
+            }
+            combo_groups[key] = group
+        if iid not in group["ids"]:
+            group["ids"].append(iid)
+        if (
+            target.prompt_version
+            and target.prompt_version not in group["requested_versions"]
+        ):
+            group["requested_versions"].append(target.prompt_version)
+        if note:
+            fallback = {
+                "inspiration_id": iid,
+                "model_name": model,
+                "prompt_version": target.prompt_version,
+                "message": note,
+            }
+            if fallback not in group["fallbacks"]:
+                group["fallbacks"].append(fallback)
+                prompt_fallbacks.append(fallback)
+
+    tasks_meta: list[dict] = []
+    if batch_ids:
+        task = await create_batch_analyze_task(
+            db, batch_ids, force_retry=True, auto_delete_no_content=False
+        )
+        tasks_meta.append({
+            "task_id": task.id,
+            "task_type": "batch_analyze",
+            "count": len(batch_ids),
+            "model_name": settings.ollama_vision_model,
+            "apply_tags": True,
+        })
+
+    for group in combo_groups.values():
+        combo: dict = {
+            "model": group["model"],
+            "prompt": group["prompt"],
+            "prompt_label": group["prompt_label"],
+            "prompt_id": None,
+            "prompt_restored": not group["fallbacks"],
+        }
+        if group["requested_versions"]:
+            combo["requested_prompt_version"] = group["requested_versions"][0]
+        try:
+            task = await create_multi_analyze_task(
+                db,
+                group["ids"],
+                [combo],
+                apply_tags=group["apply_tags"],
+                prompt_fallbacks=group["fallbacks"] or None,
+            )
+        except ValueError as exc:
+            # 组合总分析数超过上限等参数问题 → 400，而不是 500
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        tasks_meta.append({
+            "task_id": task.id,
+            "task_type": "multi_analyze",
+            "count": len(group["ids"]),
+            "combinations": 1,
+            "model_name": group["model"],
+            "prompt_label": group["prompt_label"],
+            "apply_tags": group["apply_tags"],
+            "prompt_restored": not group["fallbacks"],
+            "prompt_fallbacks": group["fallbacks"],
+        })
+
+    return {
+        "tasks": tasks_meta,
+        "task_ids": [t["task_id"] for t in tasks_meta],
+        "count": len(unique_inspiration_ids),
+        "prompt_fallbacks": prompt_fallbacks,
+        "combo_count": len(combo_groups),
+        "batch_count": 1 if batch_ids else 0,
+    }
 
 
 @router.post("/batch-analyze")
 async def batch_analyze(
     payload: list[str] | BatchAnalyzeRequest,
     db: AsyncSession = Depends(get_db),
-) -> dict[str, str | int]:
+) -> dict[str, str | int | bool]:
     """批量触发多个素材的 AI 分析。
 
     两种请求格式：
@@ -199,38 +378,73 @@ async def batch_analyze(
       组合逐个分析，每个组合独立写入分析日志与标签快照；
       apply_tags=false 时不修改素材的正式标签。
 
+    语义约定（P2）：
+    - 组合分析不支持自动合并标签：``is_multi and apply_tags`` 直接 400；
+      单模型批量分析才允许 apply_tags=True；
+    - 自动删图（``auto_delete_no_content``）：仅本显式批量入口默认 True
+      （请求体可显式传 false 关闭）；单图分析 / 重试 / 按标签重打等入口不传，
+      均不删图；
+    - 输入上限：素材 ID 去重后最多 MAX_BATCH_ANALYZE_IDS 个；组合分析总分析数
+      （素材数 × 组合数）最多 MAX_MULTI_ANALYSIS_ITEMS 项。
+
     已改造为「数据库驱动的任务队列」：创建任务记录后立即返回 task_id，
     由独立 worker 进程（app/worker.py）异步执行，前端通过轮询
     GET /api/tasks/{task_id} 获取进度。
     """
     # 解析请求体（兼容两种格式）
     if isinstance(payload, list):
-        inspiration_ids = payload
+        raw_ids = payload
         models: list[str] | None = None
         prompt_ids: list[int] | None = None
         apply_tags = True
+        # 旧版纯数组格式即显式批量分析：保持历史「无穿搭内容图片自动删除」行为
+        auto_delete_no_content = True
     else:
-        inspiration_ids = payload.inspiration_ids
+        raw_ids = payload.inspiration_ids
         models = payload.models
         prompt_ids = payload.prompt_ids
         apply_tags = payload.apply_tags
+        auto_delete_no_content = bool(payload.auto_delete_no_content)
+
+    # 去重（保持顺序）+ 数组长度上限（Pydantic 已校验对象格式，这里兜底旧版数组）
+    inspiration_ids = list(dict.fromkeys(raw_ids))
+    if len(inspiration_ids) > MAX_BATCH_ANALYZE_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"素材数量过多（去重后 {len(inspiration_ids)} 个），"
+                f"单次最多支持 {MAX_BATCH_ANALYZE_IDS} 个"
+            ),
+        )
 
     # 是否为多模型 × 多提示词组合模式（任一多选参数出现，或显式关闭自动应用标签）
     is_multi = bool(models or prompt_ids or not apply_tags)
+    if is_multi and apply_tags:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "组合分析不支持自动合并标签（apply_tags 必须为 false）；"
+                "仅单模型批量分析支持 apply_tags=true"
+            ),
+        )
 
     # 先校验可分析的素材（无论 Ollama 状态）；视频素材由执行器解析关键帧后分析
-    result = await db.execute(
-        select(Inspiration).where(
-            Inspiration.id.in_(inspiration_ids),
-            Inspiration.media_type.in_(("image", "video")),
-            Inspiration.deleted_at.is_(None),
+    found_ids: set[str] = set()
+    # 分片 IN：长 IN 子句（数千变量）在 SQLite 上可能超变量上限/异常返回
+    for chunk in _chunked(inspiration_ids):
+        result = await db.execute(
+            select(Inspiration.id).where(
+                Inspiration.id.in_(chunk),
+                Inspiration.media_type.in_(("image", "video")),
+                Inspiration.deleted_at.is_(None),
+            )
         )
-    )
-    inspirations = result.scalars().all()
-    valid_ids = [insp.id for insp in inspirations]
+        found_ids.update(r[0] for r in result.all())
+    valid_ids = [iid for iid in inspiration_ids if iid in found_ids]
     # 排除已在「进行中/排队中」的素材（内存队列 + 数据库任务队列），避免重复分析
     valid_ids, inflight = await _exclude_inflight_ids(db, valid_ids)
     skipped = len(inspiration_ids) - len(valid_ids)
+    skipped_by_inflight = len(inflight)
 
     if not valid_ids:
         if inflight and len(inspiration_ids) == len(inflight):
@@ -253,12 +467,27 @@ async def batch_analyze(
                     f"最多支持 {MAX_MULTI_COMBINATIONS} 个「模型 × 提示词」组合"
                 ),
             )
+        total_analysis = len(valid_ids) * len(combinations)
+        if total_analysis > MAX_MULTI_ANALYSIS_ITEMS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"组合分析总分析数过多（{total_analysis} 项 = "
+                    f"{len(valid_ids)} 素材 × {len(combinations)} 组合），"
+                    f"最多支持 {MAX_MULTI_ANALYSIS_ITEMS} 项"
+                ),
+            )
         task = await create_multi_analyze_task(
             db, valid_ids, combinations, apply_tags=apply_tags, skipped=skipped
         )
     else:
         # 单模型 × 单提示词，保持旧任务类型与旧行为（自动合并标签）
-        task = await create_batch_analyze_task(db, valid_ids, skipped)
+        task = await create_batch_analyze_task(
+            db,
+            valid_ids,
+            skipped,
+            auto_delete_no_content=auto_delete_no_content,
+        )
 
     # Ollama 检查：仅用于消息提示，不影响已创建的任务
     ollama_running, ollama_msg = await _check_ollama_before_analysis()
@@ -266,6 +495,7 @@ async def batch_analyze(
     # 与旧版兼容：Ollama 未运行时前端提示用户，由用户稍后手动重试
     ollama_will_start = None if ollama_running else True
 
+    resp: dict[str, str | int | bool]
     if is_multi:
         resp = {
             "task_id": task.id,
@@ -276,8 +506,10 @@ async def batch_analyze(
             ),
             "count": len(valid_ids),
             "skipped": skipped,
+            "skipped_by_inflight": skipped_by_inflight,
             "combinations": len(combinations),
             "apply_tags": apply_tags,
+            "auto_delete_no_content": False,
             "status": "pending",
         }
     else:
@@ -287,6 +519,8 @@ async def batch_analyze(
                        + (f"，跳过 {skipped} 个素材（不存在或类型不支持）" if skipped > 0 else ""),
             "count": len(valid_ids),
             "skipped": skipped,
+            "skipped_by_inflight": skipped_by_inflight,
+            "auto_delete_no_content": auto_delete_no_content,
             "status": "pending",
         }
     if ollama_will_start:
@@ -400,11 +634,22 @@ async def export_analysis_history_csv(
 async def retry_analysis(
     inspiration_id: str,
     db: AsyncSession = Depends(get_db),
-) -> dict[str, str | int | bool]:
-    """重试失败的分析（走 worker 队列：Ollama 未连接不阻断入队，视为可恢复错误自动重试）。"""
-    # 先校验素材是否存在
+) -> dict[str, str | int | bool | list | None]:
+    """重试失败的分析（走 worker 队列：Ollama 未连接不阻断入队，视为可恢复错误自动重试）。
+
+    上下文保持（P1-3）：读取该素材最新一条标签分析日志的模型 / Prompt 版本 /
+    apply_tags，原样重跑——
+    - 默认单模型分析 → batch_analyze（force_retry=True, auto_delete=False）；
+    - 组合分析失败记录 → 用原模型 + 恢复出的 Prompt + 原 apply_tags 创建
+      multi_analyze，不落正式标签、不自动删图；
+    - 原 Prompt 版本无法恢复时明确回退当前 Prompt，并在 prompt_fallbacks 注明。
+    """
+    # 先校验素材是否存在（垃圾桶素材不可重试，与批量/分析入口口径一致）
     result = await db.execute(
-        select(Inspiration).where(Inspiration.id == inspiration_id)
+        select(Inspiration).where(
+            Inspiration.id == inspiration_id,
+            Inspiration.deleted_at.is_(None),
+        )
     )
     inspiration = result.scalar_one_or_none()
     if not inspiration:
@@ -423,54 +668,107 @@ async def retry_analysis(
             "task_id": None,
         }
 
-    task = await create_batch_analyze_task(db, [inspiration_id], force_retry=True)
+    # 读取最新分析日志上下文；无历史日志时按默认单模型 + 当前 Prompt 重跑
+    target = await ai_svc.get_latest_analysis_retry_target(db, inspiration_id)
+    if target is None:
+        target = ai_svc.AnalysisRetryTarget(
+            inspiration_id=inspiration_id,
+            file_path=inspiration.file_path if inspiration.media_type == "image" else None,
+            model_name=settings.ollama_vision_model,
+            prompt_version=None,
+            apply_tags=True,
+        )
+    plan = await _create_retry_tasks(db, [target])
+    task_meta = plan["tasks"][0]
+    task_id = task_meta["task_id"]
+    is_combo = task_meta["task_type"] == "multi_analyze"
 
     # Ollama 检查仅作提示：任务已入队，Ollama 离线时 worker 按可恢复错误自动退避重试
     ollama_running, ollama_msg = await _check_ollama_before_analysis()
-    resp: dict[str, str | int | bool] = {
-        "task_id": task.id,
+    if is_combo:
+        combo_text = (
+            f"已按原失败记录重新加入组合分析队列（任务 #{task_id}，"
+            f"模型 {task_meta.get('model_name')} × {task_meta.get('prompt_label')}）"
+        )
+        if plan["prompt_fallbacks"]:
+            combo_text += "；原提示词版本未找到，已回退当前提示词"
+    else:
+        combo_text = f"已重新加入分析队列（任务 #{task_id}）"
+    resp: dict[str, str | int | bool | list | None] = {
+        "task_id": task_id,
+        "task_ids": plan["task_ids"],
         "inspiration_id": inspiration_id,
         "message": (
             (f"{ollama_msg}，" if not ollama_running else "")
-            + f"已重新加入分析队列（任务 #{task.id}）"
+            + combo_text
             + ("，worker 将自动重试直至 Ollama 恢复" if not ollama_running else "")
         ),
         "status": "pending",
+        "task_type": task_meta["task_type"],
+        "prompt_fallbacks": plan["prompt_fallbacks"],
     }
+    if is_combo:
+        resp["mode"] = "multi"
+        resp["apply_tags"] = task_meta.get("apply_tags")
     if not ollama_running:
         resp["ollama_will_start"] = True
     return resp
 
 
 @router.post("/retry-all-failed")
-async def retry_all_failed(db: AsyncSession = Depends(get_db)) -> dict[str, str | int | bool]:
+async def retry_all_failed(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str | int | bool | list]:
     """一键重试所有失败的分析（仅取每个素材最新记录为失败的）。
 
     修复点：Ollama 未连接不再直接拒绝入队——「无法连接 Ollama」属可恢复错误，
     任务经 worker 队列执行并按指数退避自动重试，Ollama 恢复后自动成功。
     此前 Ollama 离线时返回「请稍后重试」且不入队，用户点「一键重试失败」形同虚设。
+
+    上下文保持（P1-3）：按原失败日志的模型 / Prompt / apply_tags 分组重试。
+    默认单模型失败走 batch_analyze（force_retry=True, 不自动删图）；组合分析失败
+    按组合创建 multi_analyze（apply_tags 保持原值、Prompt 按版本恢复，恢复失败
+    明确回退并在 prompt_fallbacks 注明），不会静默用默认模型/默认 Prompt 重跑。
     """
     failed = await ai_svc.get_failed_analysis_targets(db)
 
     if not failed:
         return {"message": "没有失败的记录", "count": 0}
 
-    inspiration_ids = [f[0] for f in failed]
     # 排除已在「进行中/排队中」的素材，避免与其它任务重复分析
-    inspiration_ids, _inflight = await _exclude_inflight_ids(db, inspiration_ids)
-    if not inspiration_ids:
+    kept_ids, _inflight = await _exclude_inflight_ids(
+        db, [t.inspiration_id for t in failed]
+    )
+    kept_set = set(kept_ids)
+    targets = [t for t in failed if t.inspiration_id in kept_set]
+    if not targets:
         return {"message": "失败的记录均已在分析队列中", "count": 0}
-    task = await create_batch_analyze_task(db, inspiration_ids, force_retry=True)
+
+    plan = await _create_retry_tasks(db, targets)
+    task_id = plan["task_ids"][0]
+    multi_task_note = ""
+    if len(plan["tasks"]) > 1:
+        multi_task_note = f"，共创建 {len(plan['tasks'])} 个任务"
+    if plan["combo_count"]:
+        multi_task_note += (
+            f"，其中 {plan['combo_count']} 个组合任务按原失败记录的模型/Prompt 重跑"
+        )
 
     ollama_running, ollama_msg = await _check_ollama_before_analysis()
-    resp: dict[str, str | int | bool] = {
-        "task_id": task.id,
+    resp: dict[str, str | int | bool | list] = {
+        "task_id": task_id,
+        "task_ids": plan["task_ids"],
+        "tasks": plan["tasks"],
+        "task_type": plan["tasks"][0]["task_type"],
+        "combo_count": plan["combo_count"],
+        "prompt_fallbacks": plan["prompt_fallbacks"],
         "message": (
             (f"{ollama_msg}，" if not ollama_running else "")
-            + f"已将 {len(inspiration_ids)} 个素材加入分析队列（任务 #{task.id}）"
+            + f"已将 {plan['count']} 个素材加入分析队列（任务 #{task_id}）"
+            + multi_task_note
             + ("，worker 将自动重试直至 Ollama 恢复" if not ollama_running else "")
         ),
-        "count": len(inspiration_ids),
+        "count": plan["count"],
         "status": "pending",
     }
     if not ollama_running:
@@ -498,29 +796,60 @@ async def batch_delete_logs(
 async def batch_retry_logs(
     payload: dict,
     db: AsyncSession = Depends(get_db),
-) -> dict[str, str | int | bool]:
-    """批量重试分析记录：根据日志 ID 找到对应素材并重新分析（走队列，Ollama 离线不阻断）。"""
+) -> dict[str, str | int | bool | list]:
+    """批量重试分析记录：根据日志 ID 找到对应素材并重新分析（走队列，Ollama 离线不阻断）。
+
+    上下文保持（P1-3）：只接受标签分析日志（质量审核日志被 _analysis_log_filter
+    排除）、先做 inflight 过滤、过滤垃圾桶素材；按原日志的模型 / Prompt / apply_tags
+    分组重跑（组合日志 → multi_analyze 且 apply_tags 保持原值；默认单模型日志 →
+    batch_analyze force_retry，且不自动删图）。原 Prompt 无法恢复时明确回退并在
+    prompt_fallbacks 注明。
+    """
     ids = payload.get("ids", [])
     if not isinstance(ids, list) or not ids:
         raise HTTPException(status_code=400, detail="请提供要重试的记录 ID 列表")
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in ids):
+        raise HTTPException(status_code=400, detail="记录 ID 必须为整数")
 
     rows = await ai_svc.get_batch_retry_targets(db, ids)
 
     if not rows:
         return {"message": "没有可重试的素材", "count": 0}
 
-    inspiration_ids = [r[0] for r in rows]
-    task = await create_batch_analyze_task(db, inspiration_ids, force_retry=True)
+    # 先做 inflight 过滤：进行中的素材不重复调度
+    kept_ids, _inflight = await _exclude_inflight_ids(
+        db, [t.inspiration_id for t in rows]
+    )
+    kept_set = set(kept_ids)
+    targets = [t for t in rows if t.inspiration_id in kept_set]
+    if not targets:
+        return {"message": "可重试的素材均已在分析队列中", "count": 0}
+
+    plan = await _create_retry_tasks(db, targets)
+    task_id = plan["task_ids"][0]
+    multi_task_note = ""
+    if len(plan["tasks"]) > 1:
+        multi_task_note = f"，共创建 {len(plan['tasks'])} 个任务"
+    if plan["combo_count"]:
+        multi_task_note += (
+            f"，其中 {plan['combo_count']} 个组合任务按原失败记录的模型/Prompt 重跑"
+        )
 
     ollama_running, ollama_msg = await _check_ollama_before_analysis()
-    resp: dict[str, str | int | bool] = {
-        "task_id": task.id,
+    resp: dict[str, str | int | bool | list] = {
+        "task_id": task_id,
+        "task_ids": plan["task_ids"],
+        "tasks": plan["tasks"],
+        "task_type": plan["tasks"][0]["task_type"],
+        "combo_count": plan["combo_count"],
+        "prompt_fallbacks": plan["prompt_fallbacks"],
         "message": (
             (f"{ollama_msg}，" if not ollama_running else "")
-            + f"已将 {len(inspiration_ids)} 个素材加入分析队列（任务 #{task.id}）"
+            + f"已将 {plan['count']} 个素材加入分析队列（任务 #{task_id}）"
+            + multi_task_note
             + ("，worker 将自动重试直至 Ollama 恢复" if not ollama_running else "")
         ),
-        "count": len(inspiration_ids),
+        "count": plan["count"],
         "status": "pending",
     }
     if not ollama_running:
@@ -614,7 +943,12 @@ async def retag_analysis_by_tag(
             "status": "none",
         }
 
-    task = await create_batch_analyze_task(db, inspiration_ids, force_retry=True)
+    task = await create_batch_analyze_task(
+        db,
+        inspiration_ids,
+        force_retry=True,
+        auto_delete_no_content=False,
+    )
 
     ollama_running, ollama_msg = await _check_ollama_before_analysis()
     exclude_note = f"、不含「{exclude_tag.name}」" if exclude_tag else ""
@@ -744,8 +1078,11 @@ async def compare_analyses_batch(
     log_ids = payload.get("log_ids", [])
     if not isinstance(log_ids, list) or not log_ids:
         raise HTTPException(status_code=400, detail="请提供要对比的记录 ID 列表")
-    if not all(isinstance(x, int) for x in log_ids):
+    # bool 是 int 子类：True/False 会被误当成 1/0，必须显式拒绝
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in log_ids):
         raise HTTPException(status_code=400, detail="记录 ID 必须为整数")
+    if len(set(log_ids)) != len(log_ids):
+        raise HTTPException(status_code=400, detail="记录 ID 不能重复")
     try:
         return await ai_svc.compare_logs_batch(db, log_ids)
     except ai_svc.AIAnalysisNotFoundError as e:

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import update
 
 from app.database import async_session
+from app.models.scraper import ScraperTask
 from app.models.task import PendingVectorBackfill, TaskQueue
 from app.utils.time import utcnow
 
@@ -13,12 +14,38 @@ async def _add_task(
     status: str = "pending",
     type_: str = "batch_analyze",
     heartbeat_at: datetime | None = None,
+    claimed_by: str | None = None,
+    created_at: datetime | None = None,
 ) -> int:
     """直接插入一条任务记录，返回任务 ID。"""
     async with async_session() as db:
         task = TaskQueue(
             type=type_, status=status, progress=0, total=1, done=0,
             result={}, max_retries=2, heartbeat_at=heartbeat_at,
+            claimed_by=claimed_by,
+            created_at=created_at or utcnow(),
+        )
+        db.add(task)
+        await db.commit()
+        await db.refresh(task)
+        return task.id
+
+
+async def _add_scraper_task(
+    status: str = "pending",
+    platform: str = "douyin",
+    created_at: datetime | None = None,
+    items_found: int = 0,
+    items_added: int = 0,
+) -> int:
+    """直接插入一条采集任务记录，返回任务 ID（用于统一列表聚合测试）。"""
+    async with async_session() as db:
+        task = ScraperTask(
+            platform=platform,
+            status=status,
+            items_found=items_found,
+            items_added=items_added,
+            created_at=created_at or utcnow(),
         )
         db.add(task)
         await db.commit()
@@ -574,7 +601,10 @@ async def test_execute_batch_analyze_paused_early_return(client, monkeypatch):
         assert task.status == "paused"
         assert task.done == 1
         assert task.progress == 50
-        assert task.result == {"inspiration_ids": ["insp-1", "insp-2"]}
+        # 执行器在批次前已把可观测字段并入 result（保留原始载荷，供暂停后查看跳过口径）
+        assert task.result["inspiration_ids"] == ["insp-1", "insp-2"]
+        assert task.result["total_requested"] == 2
+        assert task.result["skipped_by_inflight"] == 0
 
     # 数据库侧同样保持 paused 与断点进度
     async with async_session() as db:
@@ -631,11 +661,13 @@ async def test_execute_batch_analyze_returns_when_status_changed_to_pending(clie
         await runner.execute_batch_analyze(db, task)
 
         # 提前返回：状态保持 pending（由 worker 重新认领续算）、进度停留在
-        # 第一批次边界（50）、未覆盖 success 完成态、result 未被改写
+        # 第一批次边界（50）、未覆盖 success 完成态、result 保留原始载荷与观测字段
         assert task.status == "pending"
         assert task.done == 1
         assert task.progress == 50
-        assert task.result == {"inspiration_ids": ["insp-1", "insp-2"]}
+        assert task.result["inspiration_ids"] == ["insp-1", "insp-2"]
+        assert task.result["total_requested"] == 2
+        assert task.result["skipped_by_inflight"] == 0
 
     # 数据库侧同样保持 pending 与断点进度
     async with async_session() as db:
@@ -766,3 +798,300 @@ async def test_execute_batch_analyze_counts_unavailable_video(client, monkeypatc
         assert task.result["unavailable"] == 1
         assert task.result["success_count"] == 0
         assert task.result["failed_count"] == 0
+
+
+# ============ 任务中心统一列表（服务端聚合 queue + scraper） ============
+
+
+async def test_unified_merges_paginates_and_sorts_paused_first(client):
+    """跨两张表合并排序 + 分页：paused 最前，其后 created_at 倒序；两表分页不重不漏。"""
+    base = utcnow()
+    paused_old = await _add_task(
+        status="paused", type_="batch_analyze", created_at=base - timedelta(minutes=10)
+    )
+    queue_new = await _add_task(
+        status="running", type_="quality_check", created_at=base
+    )
+    scraper_old = await _add_scraper_task(
+        status="failed",
+        created_at=base - timedelta(minutes=5),
+        items_found=7,
+        items_added=3,
+    )
+    scraper_new = await _add_scraper_task(
+        status="completed",
+        platform="xiaohongshu",
+        created_at=base + timedelta(minutes=1),
+    )
+
+    page1 = client.get("/api/tasks/unified", params={"page": 1, "size": 2}).json()
+    assert page1["total"] == 4
+    assert page1["page"] == 1 and page1["size"] == 2
+    assert page1["has_active"] is True
+    assert page1["has_failed_scraper"] is True
+    assert [(i["source"], i["id"]) for i in page1["items"]] == [
+        ("queue", paused_old),
+        ("scraper", scraper_new),
+    ]
+    assert page1["items"][0]["status"] == "paused"
+    assert page1["items"][0]["claimed_by"] is None
+    assert page1["items"][1]["status"] == "completed"  # 采集任务保留原始状态值
+    assert page1["items"][1]["platform"] == "xiaohongshu"
+
+    page2 = client.get("/api/tasks/unified", params={"page": 2, "size": 2}).json()
+    assert page2["total"] == 4
+    assert [(i["source"], i["id"]) for i in page2["items"]] == [
+        ("queue", queue_new),
+        ("scraper", scraper_old),
+    ]
+    assert page2["items"][1]["items_found"] == 7
+    assert page2["items"][1]["items_added"] == 3
+    all_items = page1["items"] + page2["items"]
+    assert len({(i["source"], i["id"]) for i in all_items}) == 4
+
+
+async def test_unified_status_filter_normalizes_scraper_completed(client):
+    """status=success 同时匹配 scraper completed；failed 等按归一化口径匹配。"""
+    q_success = await _add_task(status="success", type_="batch_analyze")
+    q_failed = await _add_task(status="failed", type_="batch_analyze")
+    s_completed = await _add_scraper_task(status="completed")
+    s_failed = await _add_scraper_task(status="failed")
+
+    success = client.get("/api/tasks/unified", params={"status": "success"}).json()
+    assert success["total"] == 2
+    assert {(i["source"], i["id"]) for i in success["items"]} == {
+        ("queue", q_success),
+        ("scraper", s_completed),
+    }
+
+    failed = client.get("/api/tasks/unified", params={"status": "failed"}).json()
+    assert failed["total"] == 2
+    assert {(i["source"], i["id"]) for i in failed["items"]} == {
+        ("queue", q_failed),
+        ("scraper", s_failed),
+    }
+
+    pending = client.get("/api/tasks/unified", params={"status": "pending"}).json()
+    assert pending["total"] == 0
+    assert pending["items"] == []
+
+
+async def test_unified_type_filter_scraper_only_and_queue_type(client):
+    """type=scraper 只匹配采集任务；其它 type 只匹配队列任务类型。"""
+    q_batch = await _add_task(type_="batch_analyze", status="success")
+    await _add_task(type_="deduplicate", status="success")
+    s_completed = await _add_scraper_task(status="completed")
+
+    scraper_only = client.get("/api/tasks/unified", params={"type": "scraper"}).json()
+    assert scraper_only["total"] == 1
+    assert [(i["source"], i["id"]) for i in scraper_only["items"]] == [
+        ("scraper", s_completed)
+    ]
+
+    batch_only = client.get(
+        "/api/tasks/unified", params={"type": "batch_analyze"}
+    ).json()
+    assert batch_only["total"] == 1
+    assert [(i["source"], i["id"]) for i in batch_only["items"]] == [
+        ("queue", q_batch)
+    ]
+
+    # 类型 + 状态组合：scraper 只有 completed，不匹配 failed
+    combo = client.get(
+        "/api/tasks/unified", params={"type": "scraper", "status": "failed"}
+    ).json()
+    assert combo["total"] == 0
+    assert combo["items"] == []
+
+
+async def test_unified_has_active_and_failed_scraper_are_global_flags(client):
+    """has_active/has_failed_scraper 是全局标记：不随 status/type 筛选变化。"""
+    await _add_task(status="success")
+    failed_scraper = await _add_scraper_task(status="failed")
+
+    data = client.get("/api/tasks/unified").json()
+    assert data["total"] == 2
+    assert data["has_active"] is False
+    assert data["has_failed_scraper"] is True
+
+    await _add_task(status="pending")
+    filtered = client.get("/api/tasks/unified", params={"status": "failed"}).json()
+    assert filtered["total"] == 1
+    assert [(i["source"], i["id"]) for i in filtered["items"]] == [
+        ("scraper", failed_scraper)
+    ]
+    assert filtered["has_active"] is True  # 排队中的队列任务仍让全局 active 为真
+    assert filtered["has_failed_scraper"] is True
+
+
+async def test_unified_has_active_includes_running_scraper(client):
+    """采集任务 pending/running 同样让 has_active 为真（前端轮询依赖它）。"""
+    await _add_scraper_task(status="running")
+    data = client.get("/api/tasks/unified").json()
+    assert data["has_active"] is True
+    assert data["has_failed_scraper"] is False
+
+
+async def test_unified_has_active_uses_nonterminal_nonpaused_semantics(client):
+    """has_active 与前端 isActiveStatus 同口径：非终态且非 paused（含采集侧未来活动态）。"""
+    await _add_scraper_task(status="queued")
+    data = client.get("/api/tasks/unified").json()
+    assert data["has_active"] is True
+
+    # paused 不算活动；采集任务的 completed 归一化为 success（终态），同样不算活动
+    async with async_session() as db:
+        await db.execute(update(ScraperTask).values(status="paused"))
+        await db.commit()
+    assert client.get("/api/tasks/unified").json()["has_active"] is False
+
+    async with async_session() as db:
+        await db.execute(update(ScraperTask).values(status="completed"))
+        await db.commit()
+    assert client.get("/api/tasks/unified").json()["has_active"] is False
+
+
+async def test_unified_items_expose_claimed_by_and_result_summary(client):
+    """队列条目走轻量列 + result_summary，并暴露 claimed_by（paused 收尾禁用恢复/删除）。"""
+    tid = await _add_task(
+        status="paused",
+        type_="batch_analyze",
+        claimed_by="worker-x",
+        heartbeat_at=utcnow(),
+    )
+    async with async_session() as db:
+        row = await db.get(TaskQueue, tid)
+        row.result = {"success_count": 3, "failed_count": 1}
+        await db.commit()
+
+    data = client.get("/api/tasks/unified").json()
+    assert len(data["items"]) == 1
+    item = data["items"][0]
+    assert item["source"] == "queue"
+    assert item["claimed_by"] == "worker-x"
+    assert item["result"] == {"success_count": 3, "failed_count": 1}
+    assert {
+        "id",
+        "type",
+        "status",
+        "progress",
+        "total",
+        "done",
+        "result",
+        "error",
+        "retry_count",
+        "max_retries",
+        "next_retry_at",
+        "created_at",
+        "updated_at",
+    } <= set(item)
+
+    # /api/tasks 列表与详情同样暴露 claimed_by
+    detail = client.get(f"/api/tasks/{tid}").json()
+    assert detail["claimed_by"] == "worker-x"
+    listed = client.get("/api/tasks").json()["items"]
+    assert next(t for t in listed if t["id"] == tid)["claimed_by"] == "worker-x"
+
+
+def test_unified_route_is_not_shadowed_by_task_id(client):
+    """静态路径 /tasks/unified 必须注册在 /tasks/{task_id} 之前，否则会被当成 id 解析。"""
+    r = client.get("/api/tasks/unified")
+    assert r.status_code == 200, r.text
+    assert "items" in r.json()
+
+
+def test_unified_rejects_unknown_status(client):
+    """status 走归一化枚举：completed 不是前端筛选值（应传 success），返回 422。"""
+    r = client.get("/api/tasks/unified", params={"status": "completed"})
+    assert r.status_code == 422, r.text
+
+
+async def test_unified_and_list_treat_empty_status_type_as_no_filter(client):
+    """/tasks/unified?status=&type= 的空串等价于不筛选（前端拼接空参数不会 422）。"""
+    await _add_task(status="success")
+    await _add_scraper_task(status="completed")
+
+    unified = client.get(
+        "/api/tasks/unified", params={"page": 1, "size": 20, "status": "", "type": ""}
+    )
+    assert unified.status_code == 200, unified.text
+    assert unified.json()["total"] == 2
+    assert len(unified.json()["items"]) == 2
+
+    listed = client.get("/api/tasks", params={"status": "", "type": ""})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["total"] == 1
+
+
+# ============ paused+claimed_by 僵尸：worker 回收后恢复/删除可用 ============
+
+
+async def test_paused_claimed_zombie_recovered_then_resume_allowed(client):
+    """worker 崩溃遗留 paused+claimed_by：清扫前 409，心跳超时回收后可恢复。"""
+    from app.worker import _reset_stale_tasks
+
+    stale = utcnow() - timedelta(seconds=600)
+    tid = await _add_task(
+        status="paused",
+        type_="batch_analyze",
+        claimed_by="worker-dead",
+        heartbeat_at=stale,
+    )
+
+    assert client.post(f"/api/tasks/{tid}/resume").status_code == 409
+    assert client.delete(f"/api/tasks/{tid}").status_code == 409
+
+    await _reset_stale_tasks()
+
+    async with async_session() as db:
+        row = await db.get(TaskQueue, tid)
+        assert row.status == "paused"  # 回收只清认领，不改状态
+        assert row.claimed_by is None
+        assert row.heartbeat_at is None
+
+    r = client.post(f"/api/tasks/{tid}/resume")
+    assert r.status_code == 200, r.text
+    detail = client.get(f"/api/tasks/{tid}").json()
+    assert detail["status"] == "pending"
+    assert detail["claimed_by"] is None
+
+
+async def test_paused_claimed_zombie_recovered_then_delete_allowed(client):
+    """worker 崩溃遗留 paused+claimed_by：清扫前 409，心跳超时回收后可删除。"""
+    from app.worker import _reset_stale_tasks
+
+    stale = utcnow() - timedelta(seconds=600)
+    tid = await _add_task(
+        status="paused",
+        type_="batch_analyze",
+        claimed_by="worker-dead",
+        heartbeat_at=stale,
+    )
+
+    assert client.delete(f"/api/tasks/{tid}").status_code == 409
+    await _reset_stale_tasks()
+
+    r = client.delete(f"/api/tasks/{tid}")
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"] is True
+    assert client.get(f"/api/tasks/{tid}").status_code == 404
+
+
+async def test_paused_claim_with_fresh_heartbeat_survives_sweep_and_stays_409(client):
+    """正常收尾窗口（心跳未过期）的 paused+claimed_by 不能被清扫误清，仍返回 409。"""
+    from app.worker import _reset_stale_tasks
+
+    tid = await _add_task(
+        status="paused",
+        type_="batch_analyze",
+        claimed_by="worker-live",
+        heartbeat_at=utcnow(),
+    )
+
+    await _reset_stale_tasks()
+
+    async with async_session() as db:
+        row = await db.get(TaskQueue, tid)
+        assert row.claimed_by == "worker-live"
+        assert row.heartbeat_at is not None
+    assert client.post(f"/api/tasks/{tid}/resume").status_code == 409
+    assert client.delete(f"/api/tasks/{tid}").status_code == 409

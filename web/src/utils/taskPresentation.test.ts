@@ -14,6 +14,7 @@ import {
   formatKeywords,
   isCancelableTaskType,
   isGpuExclusiveTaskType,
+  isPausedSettling,
   isPausableTaskType,
   normalizeQueueTask,
   normalizeScraperTask,
@@ -80,6 +81,47 @@ describe('summarizeResult', () => {
   it('batch_delete 拼接删除数与释放空间', () => {
     expect(summarizeResult('batch_delete', { deleted_count: 2, freed_bytes: 0 }, null)).toBe(
       '删除 2 个素材 · 释放 0 B',
+    )
+  })
+
+  it('batch_analyze 使用真实 result 的 success_count / failed_count（不再读 done）', () => {
+    expect(summarizeResult('batch_analyze', { success_count: 8, failed_count: 2 }, null)).toBe(
+      '成功 8 · 失败 2',
+    )
+  })
+
+  it('batch_analyze 展示 auto_deleted / unavailable（有值时）', () => {
+    expect(
+      summarizeResult(
+        'batch_analyze',
+        { success_count: 5, failed_count: 1, auto_deleted: 3, unavailable: 2 },
+        null,
+      ),
+    ).toBe('成功 5 · 失败 1 · 自动删除无穿搭内容 3 张 · 不可用 2')
+    // 0 不占版面
+    expect(
+      summarizeResult(
+        'batch_analyze',
+        { success_count: 5, failed_count: 0, auto_deleted: 0, unavailable: 0 },
+        null,
+      ),
+    ).toBe('成功 5 · 失败 0')
+  })
+
+  it('batch_analyze 旧数据（只有 done）仍兜底为「完成 N 张」', () => {
+    expect(summarizeResult('batch_analyze', { done: 8 }, null)).toBe('完成 8 张')
+  })
+
+  it('multi_analyze 展示成功/失败数，含 unavailable / skipped 可选', () => {
+    expect(
+      summarizeResult(
+        'multi_analyze',
+        { success_count: 6, failed_count: 1, unavailable: 2, skipped: 3 },
+        null,
+      ),
+    ).toBe('成功 6 · 失败 1 · 不可用 2 · 跳过 3')
+    expect(summarizeResult('multi_analyze', { success_count: 4, failed_count: 0 }, null)).toBe(
+      '成功 4 · 失败 0',
     )
   })
 
@@ -586,6 +628,22 @@ describe('normalizeQueueTask', () => {
     expect(t.detail).toBe('完成 8 张')
   })
 
+  it('success 任务使用真实 result 时展示成功/失败/自动删除', () => {
+    const t = normalizeQueueTask(
+      makeQueueTask({
+        status: 'success',
+        result: { success_count: 10, failed_count: 1, auto_deleted: 2, unavailable: 1 },
+      }),
+    )
+    expect(t.detail).toBe('成功 10 · 失败 1 · 自动删除无穿搭内容 2 张 · 不可用 1')
+  })
+
+  it('claimed_by 原样带出（paused 且非空用于显示「暂停收尾中…」）', () => {
+    const queue = normalizeQueueTask(makeQueueTask({ status: 'paused', claimed_by: 'worker-1' }))
+    expect(queue.claimed_by).toBe('worker-1')
+    expect(normalizeQueueTask(makeQueueTask({ status: 'pending' })).claimed_by).toBeNull()
+  })
+
   it('f2 成功但 result 未回传时，用 done 兜底显示入库数', () => {
     const t = normalizeQueueTask(
       makeQueueTask({
@@ -628,6 +686,17 @@ describe('normalizeScraperTask', () => {
   it('错误信息进入 detail', () => {
     const t = normalizeScraperTask(makeScraperTask({ error: '风控拦截' }))
     expect(t.detail).toContain('风控拦截')
+    expect(t.claimed_by).toBeNull()
+  })
+})
+
+describe('isPausedSettling（暂停收尾判定）', () => {
+  it('只有 paused 且 claimed_by 非空才算暂停收尾中', () => {
+    expect(isPausedSettling('paused', 'worker-1')).toBe(true)
+    expect(isPausedSettling('paused', null)).toBe(false)
+    expect(isPausedSettling('paused', '')).toBe(false)
+    expect(isPausedSettling('running', 'worker-1')).toBe(false)
+    expect(isPausedSettling('success', 'worker-1')).toBe(false)
   })
 })
 

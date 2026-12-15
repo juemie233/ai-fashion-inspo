@@ -26,14 +26,13 @@ const promptOptions = ref<PromptOption[]>([])
 
 const selectedModels = ref<string[]>([])
 const selectedPromptIds = ref<number[]>([0])
-/** 是否把标签合并到素材（默认关闭：组合分析结果只存历史，人工对比后手动应用） */
-const applyTags = ref(false)
 const loading = ref(false)
 
-/** 组合数 = 模型数 × 提示词数（未选择时后端回退默认模型 / 默认提示词） */
-const combinationCount = computed(
-  () => Math.max(selectedModels.value.length, 1) * Math.max(selectedPromptIds.value.length, 1),
-)
+/** 有效模型数 / 提示词数（未选择时后端回退默认，按 1 计；清空时值可能是 undefined） */
+const modelCount = computed(() => Math.max(selectedModels.value?.length ?? 0, 1))
+const promptCount = computed(() => Math.max(selectedPromptIds.value?.length ?? 0, 1))
+/** 组合数 = 模型数 × 提示词数（空选择也为 1，避免出现 undefined 个组合） */
+const combinationCount = computed(() => modelCount.value * promptCount.value)
 
 const tooManyCombinations = computed(() => combinationCount.value > MAX_COMBINATIONS)
 
@@ -69,9 +68,10 @@ function submit() {
     return
   }
   emit('submit', {
-    models: selectedModels.value,
-    promptIds: selectedPromptIds.value,
-    applyTags: applyTags.value,
+    models: selectedModels.value ?? [],
+    promptIds: selectedPromptIds.value ?? [],
+    // 组合分析只写分析历史/对比，不自动应用标签（后端对 apply_tags=true 直接 400）
+    applyTags: false,
   })
 }
 
@@ -113,16 +113,15 @@ onMounted(loadOptions)
           <span class="form-tip">全部未分析图片素材（与「分析全部未分析」口径一致）</span>
         </div>
         <div class="form-row">
-          <span class="form-label">应用标签</span>
-          <a-checkbox v-model="applyTags">分析完成后把标签合并到素材</a-checkbox>
+          <span class="form-label">结果去向</span>
           <span class="form-tip">
-            默认关闭：结果只写入分析历史，不改动素材标签，可在历史中对比后手动「应用到素材」
+            仅写入分析历史，不修改素材标签（也不会自动删除图片）；可在下方历史中对比后手动「应用到素材」。
+            不选模型 / 提示词时使用当前默认模型与默认提示词。
           </span>
         </div>
         <div class="form-row submit-row">
           <a-tag :color="tooManyCombinations ? 'red' : 'arcoblue'" size="small">
-            组合数：{{ combinationCount }}（模型 {{ Math.max(selectedModels.length, 1) }} × 提示词
-            {{ Math.max(selectedPromptIds.length, 1) }}）
+            组合数：{{ combinationCount }}（模型 {{ modelCount }} × 提示词 {{ promptCount }}）
           </a-tag>
           <span v-if="tooManyCombinations" class="form-tip warn">
             最多支持 {{ MAX_COMBINATIONS }} 个组合

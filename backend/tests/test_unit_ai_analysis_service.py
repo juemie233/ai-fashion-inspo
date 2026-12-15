@@ -9,6 +9,7 @@
    靠 `_analysis_log_filter()` 区分；漏一个统计就会虚高。
 """
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -49,6 +50,7 @@ async def _log(
     model: str = "qwen3-vl:8b-instruct",
     prompt_hash: str | None = "hash-a",
     log_type: str | None = None,
+    apply_tags: bool = True,
 ) -> int:
     async with async_session() as db:
         log = AIAnalysisLog(
@@ -58,6 +60,7 @@ async def _log(
             error=error,
             raw_response='{"features": ["针织开衫"]}' if error is None else None,
             log_type=log_type or "analysis",
+            apply_tags=apply_tags,
         )
         db.add(log)
         await db.commit()
@@ -330,9 +333,13 @@ async def test_batch_retry_targets_returns_path_only_for_images(client):
     async with async_session() as db:
         targets = await svc.get_batch_retry_targets(db, [l1, l2])
 
-    mapping = dict(targets)
-    assert mapping["r1"] == "images/x/r1.jpg"
-    assert mapping["r2"] is None
+    mapping = {t.inspiration_id: t for t in targets}
+    assert mapping["r1"].file_path == "images/x/r1.jpg"
+    assert mapping["r2"].file_path is None
+    # 扩展字段：保留原日志的模型/Prompt 版本/apply_tags 语义
+    assert mapping["r1"].model_name == "qwen3-vl:8b-instruct"
+    assert mapping["r1"].prompt_version == "hash-a"
+    assert mapping["r1"].apply_tags is True
 
 
 async def test_batch_retry_targets_skips_trash(client):
@@ -352,9 +359,13 @@ async def test_failed_analysis_targets(client):
     async with async_session() as db:
         targets = await svc.get_failed_analysis_targets(db)
 
-    ids = [t[0] for t in targets]
+    ids = [t.inspiration_id for t in targets]
     assert "t1" in ids
     assert "t2" not in ids
+    t1 = next(t for t in targets if t.inspiration_id == "t1")
+    assert t1.model_name == "qwen3-vl:8b-instruct"
+    assert t1.prompt_version == "hash-a"
+    assert t1.apply_tags is True
 
 
 async def test_detail_returns_none_for_unknown(client):
@@ -578,3 +589,354 @@ async def test_preview_map_batch(client):
     assert "不存在" not in mapping
     async with async_session() as db:
         assert await svc.get_inspiration_preview_map(db, []) == {}
+
+
+# ── P1/P2 回归：apply_tags 口径 / 取消/暂停 inflight / 重试上下文 / 对比 / 应用 ──
+
+
+async def test_apply_tags_false_log_not_counted_as_analyzed(client):
+    """组合分析 apply_tags=False 的日志不能算「素材已分析」（P1-2 回归）。"""
+    await _insp("at1")
+    await _log("at1", apply_tags=False)
+
+    async with async_session() as db:
+        stats = await svc.get_analysis_queue_stats(db)
+    assert stats["total"] == 1
+    assert stats["analyzed"] == 1  # 有过日志（attempted）
+    assert stats["unanalyzed"] == 1  # 但未正式应用标签 → 仍算未分析
+
+    async with async_session() as db:
+        assert "at1" in await svc.get_unanalyzed_ids(db)
+
+    # 再有一条 apply_tags=True（默认）的成功日志才算已分析
+    await _log("at1")
+    async with async_session() as db:
+        stats2 = await svc.get_analysis_queue_stats(db)
+        assert stats2["unanalyzed"] == 0
+        assert await svc.get_unanalyzed_ids(db) == []
+
+
+async def test_legacy_null_apply_tags_counts_as_applied(client):
+    """旧数据 apply_tags 为 NULL 时按已应用兼容（不能把历史素材全变未分析）。"""
+    from sqlalchemy import update
+
+    await _insp("at-null")
+    log_id = await _log("at-null")
+    async with async_session() as db:
+        await db.execute(
+            update(AIAnalysisLog)
+            .where(AIAnalysisLog.id == log_id)
+            .values(apply_tags=None)
+        )
+        await db.commit()
+    async with async_session() as db:
+        stats = await svc.get_analysis_queue_stats(db)
+    assert stats["unanalyzed"] == 0
+
+
+async def test_inflight_analysis_ids_includes_paused(client):
+    """暂停中的任务仍占用素材（重试/批量调度不得重复认领）。"""
+    from app.models.task import TaskQueue
+
+    await _insp("pi1")
+    async with async_session() as db:
+        db.add(
+            TaskQueue(
+                type="batch_analyze",
+                status="paused",
+                progress=0,
+                total=1,
+                done=0,
+                result={"inspiration_ids": ["pi1"]},
+            )
+        )
+        await db.commit()
+    async with async_session() as db:
+        assert "pi1" in await svc.get_inflight_analysis_ids(db)
+        assert "pi1" not in await svc.get_unanalyzed_ids(db)
+
+
+async def test_empty_error_is_not_failure(client):
+    """error="" 不算失败（统一 error 空串规范后的历史数据兼容）。"""
+    await _insp("ee1")
+    log_id = await _log("ee1", error="")
+
+    async with async_session() as db:
+        assert await svc.get_failed_analysis_targets(db) == []
+        stats = await svc.get_analysis_queue_stats(db)
+        assert stats["failed"] == 0
+        failed_page = await svc.get_analysis_history(
+            db, page=1, size=10, status="error", model_name=None, inspiration_id=None
+        )
+        success_page = await svc.get_analysis_history(
+            db, page=1, size=10, status="success", model_name=None, inspiration_id=None
+        )
+    assert failed_page["total"] == 0
+    assert success_page["total"] == 1
+    assert success_page["items"][0]["id"] == log_id
+
+
+async def test_failed_targets_carry_combination_context(client):
+    """失败重试目标保留原日志的模型 / Prompt 版本 / apply_tags 语义。"""
+    await _insp("ct1")
+    await _log(
+        "ct1",
+        error="组合失败",
+        model="model-a",
+        prompt_hash="deadbeef",
+        apply_tags=False,
+    )
+    async with async_session() as db:
+        targets = await svc.get_failed_analysis_targets(db)
+    assert len(targets) == 1
+    t = targets[0]
+    assert t.inspiration_id == "ct1"
+    assert t.model_name == "model-a"
+    assert t.prompt_version == "deadbeef"
+    assert t.apply_tags is False
+
+
+async def test_batch_retry_targets_exclude_quality_logs(client):
+    await _insp("rq1")
+    log_id = await _log("rq1", error="审核失败", log_type="quality_check")
+    async with async_session() as db:
+        assert await svc.get_batch_retry_targets(db, [log_id]) == []
+
+
+async def test_delete_logs_limited_to_analysis_logs(client):
+    """删除日志接口不得误删质量审核日志。"""
+    await _insp("dl1")
+    analysis_id = await _log("dl1")
+    quality_id = await _log("dl1", log_type="quality_check")
+
+    async with async_session() as db:
+        deleted = await svc.delete_analysis_logs_batch(db, [analysis_id, quality_id])
+        assert deleted == 1
+        assert await svc.delete_analysis_log(db, quality_id) is False
+        assert await svc.delete_analysis_log(db, analysis_id) is False
+    async with async_session() as db:
+        remaining = (
+            await db.execute(
+                select(AIAnalysisLog.id).where(AIAnalysisLog.id == quality_id)
+            )
+        ).scalar_one_or_none()
+    assert remaining == quality_id
+
+
+async def test_history_ordering_has_id_tie_breaker(client):
+    """同一时间/同一耗时的多条日志按 id 做稳定 tie-breaker，翻页不重复/不漏。"""
+    await _insp("ord1")
+    same_time = datetime(2026, 1, 1, 12, 0, 0)
+    ids: list[int] = []
+    async with async_session() as db:
+        for _ in range(3):
+            log = AIAnalysisLog(
+                inspiration_id="ord1",
+                model_name="m",
+                log_type="analysis",
+                processing_time_ms=100,
+                created_at=same_time,
+            )
+            db.add(log)
+            await db.flush()
+            ids.append(log.id)
+        await db.commit()
+
+    async with async_session() as db:
+        default_page = await svc.get_analysis_history(
+            db, page=1, size=10, status=None, model_name=None, inspiration_id="ord1"
+        )
+        asc_page = await svc.get_analysis_history(
+            db,
+            page=1,
+            size=10,
+            status=None,
+            model_name=None,
+            inspiration_id="ord1",
+            sort_by="time_asc",
+        )
+        desc_page = await svc.get_analysis_history(
+            db,
+            page=1,
+            size=10,
+            status=None,
+            model_name=None,
+            inspiration_id="ord1",
+            sort_by="time_desc",
+        )
+
+    assert [it["id"] for it in default_page["items"]] == sorted(ids, reverse=True)
+    assert [it["id"] for it in asc_page["items"]] == sorted(ids)
+    assert [it["id"] for it in desc_page["items"]] == sorted(ids, reverse=True)
+
+
+async def test_analysis_comparison_skips_failed_logs_and_sorts(client):
+    """tag_diff 只用成功日志（error 为空且至少 2 条）；失败日志夹在中间也不影响。"""
+    await _insp("cmpf")
+    l1 = await _log("cmpf", model="model-a")
+    l2 = await _log("cmpf", model="model-b", error="失败")
+    l3 = await _log("cmpf", model="model-c")
+    await _structured_tag(l1, "针织开衫")
+    await _structured_tag(l3, "针织开衫")
+    await _structured_tag(l3, "黑色")
+    # 失败日志即使带快照也不能进入差异计算
+    await _structured_tag(l2, "错误标签")
+    async with async_session() as db:
+        result = await svc.get_analysis_comparison(db, "cmpf")
+
+    assert result["analyses_count"] == 3
+    assert result["tag_diff"]["first_analysis_id"] == l1
+    assert result["tag_diff"]["last_analysis_id"] == l3
+    assert result["tag_diff"]["added"] == ["黑色"]
+    assert result["tag_diff"]["common"] == ["针织开衫"]
+    assert "错误标签" not in result["tag_diff"]["added"]
+
+
+async def test_analysis_comparison_needs_two_success_logs(client):
+    await _insp("cmp1s")
+    l1 = await _log("cmp1s")
+    await _log("cmp1s", error="失败")
+    await _structured_tag(l1, "针织开衫")
+    async with async_session() as db:
+        result = await svc.get_analysis_comparison(db, "cmp1s")
+    assert result["tag_diff"] is None
+
+
+async def test_compare_batch_dedupes_and_rejects_bool_deleted(client):
+    """compare-batch 去重 log_ids、拒绝 bool，并拒绝已删除素材。"""
+    await _insp("cmb1")
+    l1 = await _log("cmb1")
+    l2 = await _log("cmb1")
+    await _structured_tag(l1, "A")
+    await _structured_tag(l2, "A")
+
+    async with async_session() as db:
+        deduped = await svc.compare_logs_batch(db, [l1, l1, l2])
+        assert deduped["analyses_count"] == 2
+        with pytest.raises(ValueError) as exc:
+            await svc.compare_logs_batch(db, [True, l2])
+        assert "整数" in str(exc.value)
+        with pytest.raises(ValueError) as exc2:
+            await svc.compare_logs_batch(db, [l1, l1])
+        assert "不同" in str(exc2.value)
+
+    await _insp("cmb-trash", deleted=True)
+    t1 = await _log("cmb-trash")
+    t2 = await _log("cmb-trash")
+    async with async_session() as db:
+        with pytest.raises(ValueError) as exc3:
+            await svc.compare_logs_batch(db, [t1, t2])
+    assert "垃圾桶" in str(exc3.value)
+
+
+async def test_apply_restores_dominant_colors_and_enqueues_vector(client, monkeypatch):
+    """P2：apply 写标签后按 raw_response 恢复主色调，并登记文本向量重建。"""
+    await _insp("apv1")
+    raw = json.dumps(
+        {
+            "items": [{"type": "针织开衫"}],
+            "dominant_colors": ["#123456 // 主色", "（忽略）"],
+        },
+        ensure_ascii=False,
+    )
+    async with async_session() as db:
+        log = AIAnalysisLog(
+            inspiration_id="apv1",
+            model_name="m",
+            log_type="analysis",
+            raw_response=raw,
+            processing_time_ms=10,
+        )
+        db.add(log)
+        await db.commit()
+        log_id = log.id
+
+    from app.services.task_runners import vector_backfill
+
+    enqueued: list[list[str]] = []
+
+    async def _fake_enqueue(db, ids):
+        enqueued.append(list(ids))
+        return None
+
+    monkeypatch.setattr(vector_backfill, "enqueue_vector_backfills", _fake_enqueue)
+
+    async with async_session() as db:
+        result = await svc.apply_analysis_to_material(db, log_id)
+    assert result["applied"] == 1
+    assert enqueued == [["apv1"]]
+    async with async_session() as db:
+        insp = await db.get(Inspiration, "apv1")
+    assert json.loads(insp.dominant_colors) == ["#123456"]
+
+
+async def test_apply_vector_enqueue_failure_is_ignored(client, monkeypatch):
+    """向量登记失败仅警告，不影响标签应用结果。"""
+    await _insp("apv2")
+    log_id = await _log("apv2")
+    await _structured_tag(log_id, "针织开衫")
+
+    from app.services.task_runners import vector_backfill
+
+    async def _boom(db, ids):
+        raise RuntimeError("vector queue down")
+
+    monkeypatch.setattr(vector_backfill, "enqueue_vector_backfills", _boom)
+    async with async_session() as db:
+        result = await svc.apply_analysis_to_material(db, log_id)
+    assert result["applied"] == 1
+    async with async_session() as db:
+        from app.models.tag import InspirationTag
+
+        links = (
+            await db.execute(
+                select(InspirationTag).where(
+                    InspirationTag.inspiration_id == "apv2"
+                )
+            )
+        ).scalars().all()
+    assert len(links) == 1
+
+
+async def test_apply_color_failure_does_not_rollback_tags(client, monkeypatch):
+    """主色调恢复失败（异常）只忽略，标签写入照常提交。"""
+    await _insp("apv3")
+    raw = json.dumps(
+        {
+            "items": [{"type": "针织开衫"}],
+            "dominant_colors": ["#123456"],
+        },
+        ensure_ascii=False,
+    )
+    async with async_session() as db:
+        log = AIAnalysisLog(
+            inspiration_id="apv3",
+            model_name="m",
+            log_type="analysis",
+            raw_response=raw,
+            processing_time_ms=10,
+        )
+        db.add(log)
+        await db.commit()
+        log_id = log.id
+
+    from app.services.ai_service import analyze as az
+
+    async def _color_boom(db, insp_id, tags_data):
+        raise RuntimeError("主色调写入爆炸")
+
+    monkeypatch.setattr(az, "_update_dominant_colors", _color_boom)
+    async with async_session() as db:
+        result = await svc.apply_analysis_to_material(db, log_id)
+    assert result["applied"] == 1
+    async with async_session() as db:
+        from app.models.tag import InspirationTag
+
+        links = (
+            await db.execute(
+                select(InspirationTag).where(
+                    InspirationTag.inspiration_id == "apv3"
+                )
+            )
+        ).scalars().all()
+    assert len(links) == 1

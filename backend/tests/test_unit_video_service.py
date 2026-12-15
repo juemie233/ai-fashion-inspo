@@ -91,6 +91,24 @@ class _FakeProc:
         self.killed = True
 
 
+class _BlockingProc:
+    """假 ffmpeg 进程：wait 一直挂起，直到被 kill 才返回（验证取消/超时回收）。"""
+
+    def __init__(self):
+        self.killed = False
+        self.wait_calls = 0
+        self.started = asyncio.Event()
+
+    async def wait(self):
+        self.wait_calls += 1
+        self.started.set()
+        if not self.killed:
+            await asyncio.Event().wait()
+
+    def kill(self):
+        self.killed = True
+
+
 class TestRunFfmpeg:
     async def test_success_runs_command(self, monkeypatch, tmp_path):
         recorded: dict = {}
@@ -112,9 +130,9 @@ class TestRunFfmpeg:
         post_timeout = {"n": 0}
 
         async def _slow():
-            if post_timeout["n"] == 0:
-                await asyncio.sleep(10)
             post_timeout["n"] += 1
+            if post_timeout["n"] == 1:
+                await asyncio.sleep(10)
 
         proc = _FakeProc(wait_impl=_slow)
         monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _spawn_proc(proc))
@@ -123,7 +141,52 @@ class TestRunFfmpeg:
         await vs._run_ffmpeg(tmp_path / "v.mp4", tmp_path, [], "videos/v.mp4")  # 不抛
 
         assert proc.killed is True
-        assert post_timeout["n"] >= 1  # 超时后回收了一次
+        assert post_timeout["n"] >= 2  # 超时后被取消的一轮 + 回收 wait
+
+    async def test_cancel_kills_and_reaps_subprocess(self, monkeypatch, tmp_path):
+        """协程取消（暂停/取消/进程关闭）必须 kill 并回收 ffmpeg 子进程后再抛出。"""
+        proc = _BlockingProc()
+        monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _spawn_proc(proc))
+
+        task = asyncio.create_task(
+            vs._run_ffmpeg(tmp_path / "v.mp4", tmp_path, [], "videos/v.mp4")
+        )
+        await proc.started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert proc.killed is True
+        assert proc.wait_calls >= 2  # 被取消的那次 wait + kill 后回收 wait
+
+    async def test_base_exception_kills_and_reaps_subprocess(self, monkeypatch, tmp_path):
+        """BaseException（如 KeyboardInterrupt/SystemExit）同样先终止子进程再向上抛。"""
+        class _FatalSignal(BaseException):
+            pass
+
+        state = {"wait_calls": 0}
+
+        class _FatalProc:
+            def __init__(self):
+                self.killed = False
+
+            async def wait(self):
+                state["wait_calls"] += 1
+                if state["wait_calls"] == 1:
+                    raise _FatalSignal("fatal")
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        proc = _FatalProc()
+        monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _spawn_proc(proc))
+
+        with pytest.raises(_FatalSignal):
+            await vs._run_ffmpeg(tmp_path / "v.mp4", tmp_path, [], "videos/v.mp4")
+
+        assert proc.killed is True
+        assert state["wait_calls"] >= 2
 
     async def test_spawn_exception_is_logged(self, monkeypatch, tmp_path):
         async def _boom(*_a, **_k):
@@ -203,6 +266,163 @@ class TestExtractKeyframes:
 
         assert frames == []
         assert not _frames_dir(tmp_path).exists()  # 空目录删掉，下次可重试
+
+    async def test_partial_frames_not_visible_until_published(self, tmp_path, monkeypatch):
+        """抽帧输出到临时目录：抽到一半的帧不能被 _list_frames/get_keyframes 当完整缓存。"""
+        rel = _video(tmp_path)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        out_dirs: list = []
+
+        async def _run(_video_path, out_dir, _extra, _rel):
+            out_dirs.append(out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "frame_001.jpg").write_bytes(b"partial")
+            started.set()
+            await release.wait()
+            (out_dir / "frame_002.jpg").write_bytes(b"done")
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        task = asyncio.create_task(vs.extract_keyframes_for_video("insp-1", rel))
+        await started.wait()
+
+        formal = _frames_dir(tmp_path)
+        assert out_dirs and out_dirs[0] != formal
+        assert out_dirs[0].parent == formal.parent  # 与正式目录同级
+        assert out_dirs[0].name.startswith(".insp-1.tmp-")
+        assert not formal.exists()
+        assert vs._list_frames(formal) == []
+        assert await vs.get_keyframes("insp-1") == []  # 半成品不可见
+
+        release.set()
+        frames = await task
+        assert [p.name for p in frames] == ["frame_001.jpg", "frame_002.jpg"]
+        assert [p.name for p in vs._list_frames(formal)] == [
+            "frame_001.jpg",
+            "frame_002.jpg",
+        ]
+        assert not out_dirs[0].exists()  # rename 后临时路径消失
+
+    async def test_concurrent_extractions_publish_one_complete_set(self, tmp_path, monkeypatch):
+        """两个并发提取各自写临时目录，只有一个原子落盘；另一个回退现有帧并清临时目录。"""
+        rel = _video(tmp_path)
+        release = asyncio.Event()
+        out_dirs: list = []
+        counter = {"n": 0}
+
+        async def _run(_video_path, out_dir, _extra, _rel):
+            idx = counter["n"]
+            counter["n"] += 1
+            out_dirs.append(out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for i in range(1, 3 + idx):  # 两批帧数不同，便于确认最终只落一份完整结果
+                (out_dir / f"frame_{i:03d}.jpg").write_bytes(b"x")
+            if counter["n"] == 2:
+                release.set()
+            await release.wait()
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        first, second = await asyncio.gather(
+            vs.extract_keyframes_for_video("insp-1", rel),
+            vs.extract_keyframes_for_video("insp-1", rel),
+        )
+
+        formal = _frames_dir(tmp_path)
+        published = vs._list_frames(formal)
+        assert len(published) in (2, 3)
+        assert [p.name for p in first] == [p.name for p in published]
+        assert [p.name for p in second] == [p.name for p in published]
+        assert len(out_dirs) == 2 and out_dirs[0] != out_dirs[1]
+        leftovers = [
+            p for p in formal.parent.iterdir() if p.name.startswith(".insp-1.tmp-")
+        ]
+        assert leftovers == []
+
+    async def test_existing_target_race_falls_back_to_existing_frames(self, tmp_path, monkeypatch):
+        """Windows rename 已存在目录失败（FileExistsError）：丢弃临时目录并返回现有帧。"""
+        rel = _video(tmp_path)
+        formal = _frames_dir(tmp_path)
+        monkeypatch.setattr(
+            vs.os,
+            "replace",
+            lambda *_a, **_k: (_ for _ in ()).throw(FileExistsError("exists")),
+        )
+
+        async def _run(_video_path, out_dir, _extra, _rel):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "frame_001.jpg").write_bytes(b"temp")
+            # 模拟另一个并发提取已经先把正式目录落盘
+            formal.mkdir(parents=True, exist_ok=True)
+            (formal / "frame_001.jpg").write_bytes(b"winner")
+            (formal / "frame_002.jpg").write_bytes(b"winner")
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        frames = await vs.extract_keyframes_for_video("insp-1", rel)
+
+        assert [p.name for p in frames] == ["frame_001.jpg", "frame_002.jpg"]
+        assert frames[0].read_bytes() == b"winner"
+        leftovers = [
+            p for p in formal.parent.iterdir() if p.name.startswith(".insp-1.tmp-")
+        ]
+        assert leftovers == []
+
+    async def test_empty_target_dir_retries_publish(self, tmp_path, monkeypatch):
+        """目标目录存在但无帧（历史空目录残留）：清掉空目录后重试原子落盘。"""
+        rel = _video(tmp_path)
+        formal = _frames_dir(tmp_path)
+        real_replace = vs.os.replace
+        calls = {"n": 0}
+
+        def _flaky_replace(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise FileExistsError("exists")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(vs.os, "replace", _flaky_replace)
+
+        async def _run(_video_path, out_dir, _extra, _rel):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "frame_001.jpg").write_bytes(b"ok")
+            formal.mkdir(parents=True, exist_ok=True)  # 空目录残留
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        frames = await vs.extract_keyframes_for_video("insp-1", rel)
+
+        assert [p.name for p in frames] == ["frame_001.jpg"]
+        assert calls["n"] == 2
+        leftovers = [
+            p for p in formal.parent.iterdir() if p.name.startswith(".insp-1.tmp-")
+        ]
+        assert leftovers == []
+
+    async def test_cancel_cleans_temp_dir_and_leaves_no_formal(self, tmp_path, monkeypatch):
+        """抽帧协程被取消：临时目录必须清理，正式目录不能出现半成品。"""
+        rel = _video(tmp_path)
+        started = asyncio.Event()
+        out_dirs: list = []
+
+        async def _run(_video_path, out_dir, _extra, _rel):
+            out_dirs.append(out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "frame_001.jpg").write_bytes(b"partial")
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        task = asyncio.create_task(vs.extract_keyframes_for_video("insp-1", rel))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        formal = _frames_dir(tmp_path)
+        assert not formal.exists()
+        assert out_dirs and not out_dirs[0].exists()
+        leftovers = [
+            p for p in formal.parent.iterdir() if p.name.startswith(".insp-1.tmp-")
+        ]
+        assert leftovers == []
 
     async def test_extract_keyframes_only_for_video(self):
         image = SimpleNamespace(id="i1", file_path="images/a.jpg", media_type="image")

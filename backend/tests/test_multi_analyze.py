@@ -7,11 +7,10 @@ apply_tags=False 时不修改素材标签、批量对比与应用到素材接口
 
 import json
 
-import pytest
 from sqlalchemy import select
 
 from app.database import async_session
-from app.models.inspiration import AIAnalysisLog, AIAnalysisTag, Inspiration
+from app.models.inspiration import AIAnalysisLog, AIAnalysisTag
 from app.models.tag import InspirationTag, Tag
 from app.services.ai_tag_saver import iter_extracted_tags
 from app.services.task_runners.batch_analyze import execute_multi_analyze
@@ -43,6 +42,7 @@ def _fake_analyze_image_factory():
             100,
             extracted,
             model_name=used_model,
+            apply_tags=apply_tags,
         )
         return True
 
@@ -77,6 +77,23 @@ async def test_multi_task_created_via_api(client, upload):
         combos = task.result["combinations"]
         assert {c["model"] for c in combos} == {"model-a", "model-b"}
         assert task.result["apply_tags"] is False
+        assert task.result["auto_delete_no_content"] is False
+
+
+def test_multi_request_with_apply_tags_true_rejected(client, upload):
+    """P2：组合分析不支持自动合并标签（apply_tags=true → 400）。"""
+    a = upload().json()["id"]
+    r = client.post(
+        "/api/ai/batch-analyze",
+        json={
+            "inspiration_ids": [a],
+            "models": ["model-a"],
+            "prompt_ids": [0],
+            "apply_tags": True,
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert "不支持自动合并标签" in r.json()["detail"]
 
 
 async def test_execute_multi_analyze_writes_log_per_combination(client, upload, monkeypatch):
@@ -120,6 +137,8 @@ async def test_execute_multi_analyze_writes_log_per_combination(client, upload, 
         ).scalars().all()
         assert {log.model_name for log in logs} == {"model-a", "model-b"}
         assert all(log.error is None for log in logs)
+        # 组合日志记录 apply_tags=False，不能算作素材「已分析」
+        assert all(log.apply_tags is False for log in logs)
         # 快照随日志落库（每个组合 1 个标签）
         snap_counts = []
         for log in logs:
@@ -219,7 +238,6 @@ async def test_compare_batch_and_apply_to_material(client, upload):
     assert r2.json()["applied"] == 2
 
     async with async_session() as db:
-        insp = await db.get(Inspiration, insp_id)
         links = (
             await db.execute(
                 select(InspirationTag.tag_id).where(
@@ -234,3 +252,98 @@ async def test_compare_batch_and_apply_to_material(client, upload):
             )
         }
         assert names == {"标签A", "标签B", "手动标签"}
+
+
+async def test_retry_all_failed_combo_keeps_context(client, upload, monkeypatch):
+    """P1-3 集成：组合失败的一键重试建 multi 任务并保留原模型/Prompt/apply_tags。"""
+    from app.models.task import TaskQueue
+    from app.routers import ai_analysis as router_mod
+
+    insp_id = upload().json()["id"]
+    saved_prompt = "组合专用提示词"
+    monkeypatch.setattr(
+        router_mod,
+        "get_prompt_versions",
+        lambda model: (
+            [{"saved_at": "", "prompt": saved_prompt}]
+            if model == "combo-x"
+            else []
+        ),
+    )
+
+    async def _ollama_ok():
+        return True, None
+
+    monkeypatch.setattr(router_mod, "_check_ollama_before_analysis", _ollama_ok)
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id=insp_id,
+                model_name="combo-x",
+                log_type="analysis",
+                prompt_version=router_mod._prompt_version(saved_prompt),
+                error="超时",
+                apply_tags=False,
+            )
+        )
+        await db.commit()
+
+    r = client.post("/api/ai/retry-all-failed")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["count"] == 1
+    assert data["combo_count"] == 1
+    async with async_session() as db:
+        task = await db.get(TaskQueue, data["task_id"])
+    assert task is not None
+    assert task.type == "multi_analyze"  # 未落回默认单模型 batch
+    assert task.result["apply_tags"] is False  # 原 apply_tags 保持 False
+    assert task.result["auto_delete_no_content"] is False
+    combo = task.result["combinations"][0]
+    assert combo["model"] == "combo-x"
+    assert combo["prompt"] == saved_prompt
+    assert combo["prompt_restored"] is True
+
+
+async def test_retry_all_failed_combo_missing_prompt_noted_in_task(
+    client, upload, monkeypatch
+):
+    """原 Prompt 版本恢复不了：任务 result 明确记录回退，不静默改口径。"""
+    from app.models.task import TaskQueue
+    from app.routers import ai_analysis as router_mod
+
+    insp_id = upload().json()["id"]
+    monkeypatch.setattr(router_mod, "get_prompt_versions", lambda model: [])
+    monkeypatch.setattr(
+        router_mod, "get_model_prompt", lambda model: "该模型当前提示词"
+    )
+
+    async def _ollama_ok():
+        return True, None
+
+    monkeypatch.setattr(router_mod, "_check_ollama_before_analysis", _ollama_ok)
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id=insp_id,
+                model_name="combo-x",
+                log_type="analysis",
+                prompt_version="deadbeef",
+                error="超时",
+                apply_tags=False,
+            )
+        )
+        await db.commit()
+
+    r = client.post("/api/ai/retry-all-failed")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["prompt_fallbacks"]
+    async with async_session() as db:
+        task = await db.get(TaskQueue, data["task_id"])
+    assert task.type == "multi_analyze"
+    assert task.result["prompt_fallbacks"]
+    assert "未找到提示词版本" in task.result["prompt_fallbacks"][0]["message"]
+    combo = task.result["combinations"][0]
+    assert combo["prompt"] == "该模型当前提示词"
+    assert combo["prompt_restored"] is False

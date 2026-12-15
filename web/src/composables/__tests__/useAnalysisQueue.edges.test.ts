@@ -261,11 +261,47 @@ describe('triggerBatchAnalyze 边界', () => {
       inspiration_ids: ['a'],
       models: ['m1'],
       prompt_ids: ['p1'],
-      apply_tags: true,
+      // 组合分析始终不合并标签（后端对 apply_tags=true 直接 400）
+      apply_tags: false,
     })
     expect(api.batchTask.value?.type).toBe('multi_analyze')
     expect(api.batchTask.value?.total).toBe(3)
     expect(mocks.message.success).toHaveBeenCalledWith(expect.stringContaining('组合分析任务 #12'))
+  })
+
+  it('空模型/空提示词选择：仍发对象体 {inspiration_ids, models:[], prompt_ids:[], apply_tags:false}', async () => {
+    const api = useAnalysisQueue()
+    mocks.get.mockImplementation((url: string) => {
+      if (url === '/ai/unanalyzed-ids') {
+        return Promise.resolve({ data: { ids: ['a'], count: 1 } })
+      }
+      if (url === '/ai/queue') {
+        return Promise.resolve({ data: { total: 1, analyzed: 0, unanalyzed: 1, failed: 0 } })
+      }
+      if (url === '/tasks/12') {
+        return Promise.resolve({
+          data: task(12, { type: 'multi_analyze', status: 'running', total: 1 }),
+        })
+      }
+      return Promise.resolve({ data: { items: [] } })
+    })
+    mocks.post.mockResolvedValueOnce({
+      data: { task_id: 12, message: 'ok', count: 1 },
+    })
+
+    await api.triggerBatchAnalyze({ models: [], promptIds: [], applyTags: false })
+    await flush()
+
+    expect(mocks.post).toHaveBeenCalledWith('/ai/batch-analyze', {
+      inspiration_ids: ['a'],
+      models: [],
+      prompt_ids: [],
+      apply_tags: false,
+    })
+    expect(api.batchTask.value?.type).toBe('multi_analyze')
+    // combinations 缺失兜底 1：提示里不能出现 undefined 个组合
+    expect(api.batchTask.value?.total).toBe(1)
+    expect(mocks.message.success).toHaveBeenCalledWith(expect.stringContaining('1 个组合'))
   })
 
   it('提交失败：提示「批量分析失败」', async () => {
@@ -350,6 +386,36 @@ describe('批量任务轮询边界', () => {
     expect(mocks.message.info).toHaveBeenCalledWith('批量分析任务已取消')
     void api2
   })
+
+  it('轮询到成功终态：先补拉 /tasks/{id}/result 完整结果，再按 success_count/failed_count 提示', async () => {
+    const api = await startTrackedTask()
+    mocks.get.mockImplementation((url: string) => {
+      if (url === '/tasks/9') {
+        return Promise.resolve({
+          data: task(9, { status: 'success', result: { success_count: 1, failed_count: 0 } }),
+        })
+      }
+      if (url === '/tasks/9/result') {
+        return Promise.resolve({
+          data: { id: 9, result: { success_count: 4, failed_count: 1, auto_deleted: 0 } },
+        })
+      }
+      if (url === '/ai/queue') {
+        return Promise.resolve({
+          data: { total: 1, analyzed: 0, unanalyzed: 1, failed: 0 },
+        })
+      }
+      return Promise.resolve({ data: { items: [] } })
+    })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+
+    expect(mocks.get).toHaveBeenCalledWith('/tasks/9/result')
+    expect(api.batchTask.value?.result).toMatchObject({ success_count: 4, failed_count: 1 })
+    // 以完整结果的计数提示，而不是详情接口的摘要计数
+    expect(mocks.message.success).toHaveBeenCalledWith('批量分析完成：成功 4，失败 1')
+  })
 })
 
 describe('WS task_event 合流的边界', () => {
@@ -396,15 +462,10 @@ describe('WS task_event 合流的边界', () => {
   it('终态事件先到：补拉完整快照（取到 result 后按成功提示）', async () => {
     const api = await setupWithBatchTask()
     const handler = mocks.wsHandlers['task_event']!
-    const loadHistory = vi.fn()
-    void loadHistory
     mocks.get.mockImplementation((url: string) => {
-      if (url === '/tasks/9') {
+      if (url === '/tasks/9/result') {
         return Promise.resolve({
-          data: task(9, {
-            status: 'success',
-            result: { success_count: 3, failed_count: 1 },
-          }),
+          data: { id: 9, result: { success_count: 3, failed_count: 1 } },
         })
       }
       return Promise.resolve({ data: { items: [] } })
@@ -413,22 +474,21 @@ describe('WS task_event 合流的边界', () => {
     handler({ task_id: 9, status: 'success' })
     await flush()
 
+    expect(mocks.get).toHaveBeenCalledWith('/tasks/9/result')
     expect(mocks.message.success).toHaveBeenCalledWith('批量分析完成：成功 3，失败 1')
     expect(api.batchTask.value?.status).toBe('success')
   })
 
-  it('终态事件补拉失败：用事件里的 status/error 兜底结算', async () => {
+  it('失败终态事件不补拉 result：用事件里的 error 兜底结算', async () => {
     await setupWithBatchTask()
     const handler = mocks.wsHandlers['task_event']!
-    mocks.get.mockImplementation((url: string) => {
-      if (url === '/tasks/9') return Promise.reject(new Error('network'))
-      return Promise.resolve({ data: { items: [] } })
-    })
+    mocks.get.mockClear()
 
     handler({ task_id: 9, status: 'failed', error: 'GPU 崩溃' })
     await flush()
 
     expect(mocks.message.error).toHaveBeenCalledWith('批量分析失败：GPU 崩溃')
+    expect(mocks.get).not.toHaveBeenCalledWith('/tasks/9/result')
   })
 
   it('迟到/重复的终态事件在已结算后丢弃', async () => {

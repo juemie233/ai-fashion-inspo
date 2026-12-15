@@ -147,6 +147,27 @@ describe('useAnalysisQueue（行级操作与轮询）', () => {
       expect(mocks.message.error).toHaveBeenCalledWith('暂停失败')
     })
 
+    it('行级操作防双击：同一任务在途时重复点击只发一次请求，结束后复位', async () => {
+      let resolvePost!: (value: unknown) => void
+      mocks.post.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePost = resolve
+          }),
+      )
+      const { api } = setup()
+      api.analysisTasks.value = [task(7)]
+
+      const first = api.pauseTaskById(7)
+      expect(api.isTaskActionPending(7)).toBe(true)
+      await api.pauseTaskById(7) // 在途重复点击：直接忽略
+      expect(mocks.post).toHaveBeenCalledTimes(1)
+
+      resolvePost({ data: { message: '已暂停' } })
+      await first
+      expect(api.isTaskActionPending(7)).toBe(false)
+    })
+
     it('恢复：重新拉列表；若恢复的是较新任务则接管轮询', async () => {
       mocks.post.mockResolvedValueOnce({ data: { message: '已恢复' } })
       mocks.get.mockImplementation((url: string) => {
@@ -163,6 +184,35 @@ describe('useAnalysisQueue（行级操作与轮询）', () => {
       expect((api.batchTask.value as TaskInfo | null)?.id).toBe(9) // 接管轮询
       api.stopBatchPolling()
       api.stopPolling()
+    })
+
+    it('恢复同一 paused 任务：立即重启 1s 轮询（不因原本空闲间隔等 15s）', async () => {
+      vi.useFakeTimers()
+      try {
+        mocks.post.mockResolvedValueOnce({ data: { message: '已恢复' } })
+        mocks.get.mockImplementation((url: string) => {
+          if (url === '/tasks') {
+            return Promise.resolve({ data: { items: [task(9, { status: 'pending' })] } })
+          }
+          if (url === '/tasks/9') {
+            return Promise.resolve({ data: task(9, { status: 'pending' }) })
+          }
+          return Promise.resolve({ data: { items: [] } })
+        })
+        const { api } = setup()
+        api.batchTask.value = task(9, { status: 'paused' })
+        api.analysisTasks.value = [task(9, { status: 'paused' })]
+
+        await api.resumeTaskById(9)
+        await vi.advanceTimersByTimeAsync(0)
+        mocks.get.mockClear()
+
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(mocks.get).toHaveBeenCalledWith('/tasks/9')
+        api.stopBatchPolling()
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('恢复失败提示「恢复失败」', async () => {
@@ -193,6 +243,18 @@ describe('useAnalysisQueue（行级操作与轮询）', () => {
       expect(api.analysisTasks.value).toHaveLength(0)
     })
 
+    it('取消正在跟踪的 paused/running 任务：立即按 cancelled 结算，不等下一个轮询周期', async () => {
+      mocks.post.mockResolvedValueOnce({ data: { message: '已取消' } })
+      const { api } = setup()
+      api.batchTask.value = task(3, { status: 'paused' })
+      api.analysisTasks.value = [task(3, { status: 'paused' })]
+
+      await api.cancelTaskById(3)
+
+      expect(api.batchTask.value?.status).toBe('cancelled')
+      expect(mocks.message.info).toHaveBeenCalledWith('批量分析任务已取消')
+      expect(api.analysisTasks.value).toHaveLength(0)
+    })
     it('取消失败提示「取消失败」', async () => {
       mocks.post.mockRejectedValueOnce(null)
       const { api } = setup()
@@ -319,9 +381,10 @@ describe('useAnalysisQueue（行级操作与轮询）', () => {
           return Promise.resolve({ data: {} })
         })
         const { api, loadHistory } = setup()
-        api.analysisTasks.value = [task(11, { status: 'running' })] // wasActive → 3s
+        // 不预先塞 analysisTasks：由首轮列表加载发现运行中任务后也应调度 3s 短轮询
 
         api.startPolling()
+        await flush()
         await vi.advanceTimersByTimeAsync(3000)
         await flush()
         expect(loadHistory).toHaveBeenCalled()
@@ -330,6 +393,79 @@ describe('useAnalysisQueue（行级操作与轮询）', () => {
         api.stopPolling()
         await vi.advanceTimersByTimeAsync(30000)
         expect(mocks.get.mock.calls.filter((c) => c[0] === '/ai/queue')).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('批量轮询保持约 1s（即使 WS 已连接也不降频）', async () => {
+      vi.useFakeTimers()
+      try {
+        mocks.isWsConnected.mockReturnValue(true)
+        mocks.get.mockImplementation((url: string) => {
+          if (url === '/ai/unanalyzed-ids') {
+            return Promise.resolve({ data: { ids: ['a'], count: 1 } })
+          }
+          if (url === '/ai/queue') {
+            return Promise.resolve({ data: { total: 1, analyzed: 0, unanalyzed: 1, failed: 0 } })
+          }
+          if (url === '/tasks/9') {
+            return Promise.resolve({ data: task(9, { status: 'running' }) })
+          }
+          return Promise.resolve({ data: { items: [] } })
+        })
+        mocks.post.mockResolvedValueOnce({ data: { task_id: 9, message: 'ok', count: 1 } })
+        const { api } = setup()
+
+        await api.triggerBatchAnalyze()
+        await vi.advanceTimersByTimeAsync(0)
+        mocks.get.mockClear()
+
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(mocks.get).toHaveBeenCalledWith('/tasks/9')
+        api.stopBatchPolling()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('paused 且 claimed_by 非空时保持短轮询；claimed_by 清空后降为空闲频率', async () => {
+      vi.useFakeTimers()
+      try {
+        let current = task(9, { status: 'paused', claimed_by: 'worker-1' })
+        mocks.get.mockImplementation((url: string) => {
+          if (url === '/ai/unanalyzed-ids') {
+            return Promise.resolve({ data: { ids: ['a'], count: 1 } })
+          }
+          if (url === '/ai/queue') {
+            return Promise.resolve({ data: { total: 1, analyzed: 0, unanalyzed: 1, failed: 0 } })
+          }
+          if (url === '/tasks/9') return Promise.resolve({ data: current })
+          return Promise.resolve({ data: { items: [] } })
+        })
+        mocks.post.mockResolvedValueOnce({ data: { task_id: 9, message: 'ok', count: 1 } })
+        const { api } = setup()
+
+        await api.triggerBatchAnalyze()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(api.batchTask.value?.claimed_by).toBe('worker-1')
+        mocks.get.mockClear()
+
+        // 暂停收尾中：1s 后继续轮询
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(mocks.get).toHaveBeenCalledWith('/tasks/9')
+
+        // 执行器已退出：claimed_by 清空，下一轮后降到 15s 空闲频率
+        current = task(9, { status: 'paused', claimed_by: null })
+        mocks.get.mockClear()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(mocks.get).toHaveBeenCalledWith('/tasks/9')
+        mocks.get.mockClear()
+        await vi.advanceTimersByTimeAsync(14000)
+        expect(mocks.get).not.toHaveBeenCalledWith('/tasks/9')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(mocks.get).toHaveBeenCalledWith('/tasks/9')
+        api.stopBatchPolling()
       } finally {
         vi.useRealTimers()
       }
@@ -385,12 +521,9 @@ describe('useAnalysisQueue（行级操作与轮询）', () => {
       const { api } = setup()
       api.batchTask.value = task(6, { status: 'running' })
       mocks.get.mockImplementation((url: string) => {
-        if (url === '/tasks/6') {
+        if (url === '/tasks/6/result') {
           return Promise.resolve({
-            data: task(6, {
-              status: 'success',
-              result: { success: 8, failed: 2 },
-            }),
+            data: { id: 6, result: { success_count: 8, failed_count: 2 } },
           })
         }
         return Promise.resolve({ data: { items: [] } })
@@ -400,8 +533,149 @@ describe('useAnalysisQueue（行级操作与轮询）', () => {
       await flush()
 
       expect(api.batchTask.value!.status).toBe('success')
-      expect(api.batchTask.value!.result).toEqual({ success: 8, failed: 2 })
+      expect(api.batchTask.value!.result).toEqual({ success_count: 8, failed_count: 2 })
+      expect(mocks.get).toHaveBeenCalledWith('/tasks/6/result')
       expect(mocks.message.success).toHaveBeenCalledTimes(1)
+      expect(mocks.message.success).toHaveBeenCalledWith('批量分析完成：成功 8，失败 2')
+    })
+
+    it('WS 终态不带 result：补拉 /tasks/{id}/result，并展示 auto_deleted/unavailable', async () => {
+      const loadHistory = vi.fn()
+      const onTaskSettled = vi.fn()
+      const api = useAnalysisQueue({ loadHistory, onTaskSettled })
+      api.batchTask.value = task(6, { status: 'running' })
+      mocks.get.mockImplementation((url: string) => {
+        if (url === '/tasks/6/result') {
+          return Promise.resolve({
+            data: {
+              id: 6,
+              result: {
+                success_count: 8,
+                failed_count: 1,
+                auto_deleted: 3,
+                unavailable: 2,
+              },
+            },
+          })
+        }
+        return Promise.resolve({ data: { items: [] } })
+      })
+
+      mocks.wsHandlers['task_event']({ task_id: 6, status: 'success' })
+      await flush()
+
+      expect(mocks.get).toHaveBeenCalledWith('/tasks/6/result')
+      expect(api.batchTask.value!.result).toMatchObject({
+        success_count: 8,
+        failed_count: 1,
+        auto_deleted: 3,
+        unavailable: 2,
+      })
+      expect(mocks.message.success).toHaveBeenCalledWith(
+        '批量分析完成：成功 8，失败 1；自动删除无穿搭内容 3 张；不可用 2',
+      )
+      expect(mocks.message.warning).toHaveBeenCalledWith(
+        '批量分析自动删除无穿搭内容图片 3 张（已永久删除，不进入垃圾桶，不可恢复）',
+      )
+      expect(onTaskSettled).toHaveBeenCalled()
+      expect(loadHistory).toHaveBeenCalled()
+    })
+
+    it('旧任务结果补拉返回时已启动新任务：不得覆盖新任务/停掉新轮询', async () => {
+      let resolveOldResult!: (value: unknown) => void
+      const { api } = setup()
+      api.batchTask.value = task(9, { status: 'running' })
+      mocks.get.mockImplementation((url: string) => {
+        if (url === '/tasks/9/result') {
+          return new Promise((resolve) => {
+            resolveOldResult = resolve
+          })
+        }
+        return Promise.resolve({ data: { items: [] } })
+      })
+
+      // 旧任务终态事件 → 触发 /tasks/9/result 补拉（挂起）
+      mocks.wsHandlers['task_event']({ task_id: 9, status: 'success', error: null })
+      await flush()
+
+      // 新任务接管跟踪
+      api.batchTask.value = task(10, { status: 'running' })
+      api.analysisTasks.value = [task(10, { status: 'running' })] as never
+      resolveOldResult({ data: { id: 9, result: { success_count: 99, failed_count: 0 } } })
+      await flush()
+
+      expect(api.batchTask.value?.id).toBe(10)
+      expect(api.batchTask.value?.status).toBe('running')
+      expect(api.batchTask.value?.result).toBeNull()
+      expect(mocks.message.success).not.toHaveBeenCalled()
+    })
+
+    it('结果补拉返回 id 与当前任务不一致：降级到摘要结果，不套用错任务结果', async () => {
+      const { api } = setup()
+      api.batchTask.value = task(6, {
+        status: 'running',
+        result: { success_count: 1, failed_count: 0 },
+      })
+      mocks.get.mockImplementation((url: string) => {
+        if (url === '/tasks/6/result') {
+          return Promise.resolve({
+            data: { id: 7, result: { success_count: 99, failed_count: 0 } },
+          })
+        }
+        return Promise.resolve({ data: { items: [] } })
+      })
+
+      mocks.wsHandlers['task_event']({ task_id: 6, status: 'success' })
+      await flush()
+
+      expect(api.batchTask.value!.result).toEqual({ success_count: 1, failed_count: 0 })
+      expect(mocks.message.success).toHaveBeenCalledWith('批量分析完成：成功 1，失败 0')
+    })
+
+    it('结果补拉失败：降级到快照里的 result_summary 结算，不把任务卡在未完成', async () => {
+      const { api } = setup()
+      api.batchTask.value = task(6, {
+        status: 'running',
+        result: { success_count: 2, failed_count: 1 },
+      })
+      mocks.get.mockImplementation((url: string) => {
+        if (url === '/tasks/6/result') return Promise.reject(new Error('502'))
+        if (url === '/ai/queue') {
+          return Promise.resolve({
+            data: { total: 3, analyzed: 2, unanalyzed: 1, failed: 1 },
+          })
+        }
+        return Promise.resolve({ data: { items: [] } })
+      })
+
+      mocks.wsHandlers['task_event']({ task_id: 6, status: 'success' })
+      await flush()
+
+      expect(api.batchTask.value!.status).toBe('success')
+      expect(api.batchTask.value!.result).toEqual({ success_count: 2, failed_count: 1 })
+      expect(mocks.message.success).toHaveBeenCalledWith('批量分析完成：成功 2，失败 1')
+    })
+
+    it('API 广播的 pause 事件即时合并为 paused，并保留 claimed_by（暂停收尾提示依据）', () => {
+      const { api } = setup()
+      api.batchTask.value = task(9, { status: 'running', claimed_by: 'worker-1' })
+
+      mocks.wsHandlers['task_event']({ task_id: 9, status: 'paused' })
+
+      expect(api.batchTask.value?.status).toBe('paused')
+      expect(api.batchTask.value?.claimed_by).toBe('worker-1')
+    })
+
+    it('API 广播的 cancel 事件即时结算（info 提示、不补拉 result）', async () => {
+      const { api } = setup()
+      api.batchTask.value = task(9, { status: 'running' })
+      mocks.get.mockClear()
+      mocks.wsHandlers['task_event']({ task_id: 9, status: 'cancelled', error: '用户手动取消' })
+      await flush()
+
+      expect(api.batchTask.value?.status).toBe('cancelled')
+      expect(mocks.message.info).toHaveBeenCalledWith('批量分析任务已取消')
+      expect(mocks.get).not.toHaveBeenCalledWith('/tasks/9/result')
     })
   })
 

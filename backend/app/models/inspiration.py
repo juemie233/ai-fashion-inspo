@@ -17,6 +17,7 @@ from sqlalchemy import (
     func,
     select,
     text,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -253,7 +254,18 @@ class AIAnalysisLog(Base):
     )  # 模型版本标识（当前为模型名，如 qwen3-vl:8b-instruct）
     processing_time_ms: Mapped[int | None] = mapped_column(nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    # 是否把本次分析结果合并到素材正式标签（inspiration_tags / 主色调）。
+    # 组合分析（apply_tags=False）只记录日志与快照、不修改素材，这类日志不能
+    # 算作「素材已分析」；旧数据由 server_default 回填为 True（视为已应用），
+    # 读取侧同时兼容 NULL 与 True（见 ai_analysis_service / batch_analyze）。
+    apply_tags: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=True, server_default=true()
+    )
+    # Python 侧显式给 utcnow()（微秒级），保证与任务 created_at 可直接比较；
+    # 保留 server_default 兼容旧库结构与直接 SQL 写入。
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, server_default=func.now()
+    )
 
     # 关联关系
     inspiration: Mapped["Inspiration"] = relationship(

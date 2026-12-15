@@ -116,6 +116,15 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     ("POST", "/api/ai/history/batch-delete"),
     ("DELETE", "/api/ai/history/failed/all"),
     ("DELETE", "/api/ai/history/{log_id}"),
+    # 批量/组合/单图/重试/重打标签分析入口：可能批量写标签、重建向量，且显式批量
+    # 任务在 auto_delete_no_content_images 开启时会物理删除无穿搭内容图片；
+    # 与历史删除同口径要求 X-API-Key，避免局域网未授权客户端借分析任务删图。
+    ("POST", "/api/ai/batch-analyze"),
+    ("POST", "/api/ai/analyze/{inspiration_id}"),
+    ("POST", "/api/ai/retry/{inspiration_id}"),
+    ("POST", "/api/ai/retry-all-failed"),
+    ("POST", "/api/ai/history/batch-retry"),
+    ("POST", "/api/ai/retag/{tag_id}"),
     # 采集任务删除
     ("DELETE", "/api/scraper/tasks/{task_id}"),
     ("DELETE", "/api/scraper/tasks"),

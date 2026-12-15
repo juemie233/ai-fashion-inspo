@@ -28,6 +28,8 @@ export interface QueueTask {
   error: string | null
   created_at: string
   updated_at: string
+  /** 认领执行器标识：paused 且非空表示执行器仍在暂停收尾（恢复/删除会 409） */
+  claimed_by?: string | null
 }
 
 /**
@@ -178,6 +180,14 @@ export function taskRowActions(
   }
 }
 
+/**
+ * 任务是否处于「暂停收尾中」：状态已 paused，但执行器尚未在批次边界退出
+ * （claimed_by 非空）。此时后端恢复/删除会返回 409，界面要给出提示并禁用这两个操作。
+ */
+export function isPausedSettling(status: string, claimedBy?: string | null): boolean {
+  return status === 'paused' && Boolean(claimedBy)
+}
+
 /** 采集任务原始条目（/api/scraper/tasks 返回项） */
 export interface ScraperTaskRaw {
   id: number
@@ -237,8 +247,35 @@ export function summarizeResult(
       ]
         .filter(Boolean)
         .join(' · ')
-    case 'batch_analyze':
+    case 'batch_analyze': {
+      // 真实 result 以 success_count/failed_count 为准；done 仅用于旧数据兜底。
+      // auto_deleted/unavailable 是批量分析特有的数据语义：前者表示被模型判定
+      // 「无穿搭内容」并物理删除的图片数（不进垃圾桶、不可恢复），必须让用户看见。
+      const success = r.success_count
+      const failed = r.failed_count
+      if (success != null || failed != null) {
+        return [
+          success != null ? `成功 ${success}` : '',
+          failed != null ? `失败 ${failed}` : '',
+          Number(r.auto_deleted) > 0 ? `自动删除无穿搭内容 ${r.auto_deleted} 张` : '',
+          Number(r.unavailable) > 0 ? `不可用 ${r.unavailable}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      }
       return r.done != null ? `完成 ${r.done} 张` : ''
+    }
+    case 'multi_analyze':
+      // 组合分析：每个组合项独立计数（success_count/failed_count），
+      // 可选展示 unavailable（分析源不可用）/ skipped（不存在或类型不支持）。
+      return [
+        r.success_count != null ? `成功 ${r.success_count}` : '',
+        r.failed_count != null ? `失败 ${r.failed_count}` : '',
+        Number(r.unavailable) > 0 ? `不可用 ${r.unavailable}` : '',
+        Number(r.skipped) > 0 ? `跳过 ${r.skipped}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
     case 'quality_check':
       return [
         r.approved != null ? `通过 ${r.approved}` : '',
@@ -545,6 +582,7 @@ export function normalizeQueueTask(t: QueueTask): UnifiedTask {
     error: t.error,
     created_at: t.created_at,
     finished_at: finished ? t.updated_at : null,
+    claimed_by: t.claimed_by ?? null,
   }
 }
 
@@ -586,5 +624,6 @@ export function normalizeScraperTask(t: ScraperTaskRaw): UnifiedTask {
     error: t.error,
     created_at: t.created_at,
     finished_at: t.finished_at,
+    claimed_by: null,
   }
 }

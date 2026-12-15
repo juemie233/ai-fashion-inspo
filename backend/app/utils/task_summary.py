@@ -67,6 +67,14 @@ PRIORITY_KEYS = frozenset(
         "results",
         "generated",
         "errors",
+        # 批量/组合分析结果摘要：成功/失败/跳过各口径必须保留，否则超预算裁剪后
+        # 任务中心只看到「完成 N 张」却看不到失败数、自动移入垃圾桶数等关键信息。
+        "success_count",
+        "failed_count",
+        "auto_deleted",
+        "already_analyzed",
+        "unavailable",
+        "skipped_by_inflight",
     }
 )
 

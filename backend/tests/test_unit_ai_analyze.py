@@ -11,6 +11,7 @@
 Ollama 在测试里用假 HTTP 客户端替身（按调用次数返回预设响应）。
 """
 
+import asyncio
 import json
 
 import httpx
@@ -345,6 +346,8 @@ async def test_analyze_image_apply_tags_false_keeps_material_tags(_fake_http):
         ok = await az.analyze_image(db, "ai2", "images/x/ai2.jpg", apply_tags=False)
 
     assert ok is True
+    logs = await _logs("ai2")
+    assert logs[-1].apply_tags is False  # 日志记录 apply_tags=False，才不会被算「已分析」
     async with async_session() as db:
         from app.models.tag import InspirationTag
 
@@ -570,3 +573,207 @@ async def test_analyze_video_zero_tags_is_success_no_content(_fake_http):
     logs = await _logs("v4")
     assert logs[0].error is None  # 成功日志：素材从此离开「未分析」
 
+
+# ── P1-2 / P2 回归：取消、日志失败、apply_tags、视频二次验证 ──
+
+
+async def test_analyze_image_cancel_does_not_write_success_log(_fake_http, monkeypatch):
+    """取消不能落 error=None 的假成功日志（否则素材被误判已分析、任务重试空跑）。"""
+    await _insp("ai-cancel")
+
+    async def _cancelled(*args, **kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(az, "_call_ollama_vision", _cancelled)
+
+    async with async_session() as db:
+        with pytest.raises(asyncio.CancelledError):
+            await az.analyze_image_detail(db, "ai-cancel", "images/x/ai-cancel.jpg")
+
+    assert await _logs("ai-cancel") == []
+
+
+async def test_analyze_video_cancel_does_not_write_success_log(_fake_http, monkeypatch):
+    """视频多帧路径取消同样不写日志（不落假成功库）。"""
+    await _insp("v-cancel", media_type="video")
+
+    async def _cancelled(*args, **kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(az, "_call_ollama_vision", _cancelled)
+
+    async with async_session() as db:
+        with pytest.raises(asyncio.CancelledError):
+            await az.analyze_video_detail(db, "v-cancel", ["kf/1.jpg", "kf/2.jpg"])
+
+    assert await _logs("v-cancel") == []
+
+
+async def test_log_write_failure_marks_outcome_failed(_fake_http, monkeypatch):
+    """日志写入失败时即使标签已提交也必须返回失败（任务可重试，不产生假成功）。"""
+    await _insp("ai-logfail")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({"message": {"content": json.dumps({"items": [{"type": "针织开衫"}]}, ensure_ascii=False)}})
+    ])
+
+    async def _log_fail(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(az, "_write_analysis_log", _log_fail)
+
+    async with async_session() as db:
+        outcome = await az.analyze_image_detail(db, "ai-logfail", "images/x/ai-logfail.jpg")
+
+    assert outcome.success is False
+    assert outcome.empty_payload is False
+    assert "日志写入失败" in (outcome.error or "")
+
+
+async def test_analyze_image_cancel_after_tags_commit_skips_log(_fake_http, monkeypatch):
+    """取消发生在标签提交之后（如向量重建阶段）也不得再写成功日志。"""
+    await _insp("ai-cancel2")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({"message": {"content": json.dumps({"items": [{"type": "针织开衫"}]}, ensure_ascii=False)}})
+    ])
+
+    import app.services.vector_service as vector_service
+
+    async def _cancelled_rebuild(db, insp_id):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(vector_service, "rebuild_inspiration_vectors", _cancelled_rebuild)
+
+    async with async_session() as db:
+        with pytest.raises(asyncio.CancelledError):
+            await az.analyze_image_detail(db, "ai-cancel2", "images/x/ai-cancel2.jpg")
+
+    assert await _logs("ai-cancel2") == []
+
+
+async def test_write_analysis_log_normalizes_empty_error(_fake_http):
+    """_write_analysis_log 不得写入 error=""，也不得在无 raw_response 时写成功日志。"""
+    await _insp("ai-norm")
+    async with async_session() as db:
+        ok = await az._write_analysis_log(
+            db, "ai-norm", "p", '{"items": []}', "   ", 10, [], model_name="m"
+        )
+        assert ok is True
+        ok2 = await az._write_analysis_log(
+            db, "ai-norm", "p", None, None, 10, [], model_name="m"
+        )
+        assert ok2 is True
+
+    logs = await _logs("ai-norm")
+    assert len(logs) == 2
+    assert all(log.error and log.error.strip() for log in logs)
+    assert all(log.error != "" for log in logs)
+
+
+async def test_video_apply_tags_false_does_not_change_dominant_colors(_fake_http):
+    """视频组合分析 apply_tags=False：不得改素材主色调（只写日志与快照）。"""
+    await _insp("v-nocolor", media_type="video")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({
+            "message": {
+                "content": json.dumps(
+                    {"items": [{"type": "阔腿裤"}], "dominant_colors": ["#000000"]},
+                    ensure_ascii=False,
+                )
+            }
+        })
+    ])
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(
+            db, "v-nocolor", ["kf/1.jpg"], apply_tags=False
+        )
+    assert outcome.success is True
+    async with async_session() as db:
+        insp = await db.get(Inspiration, "v-nocolor")
+    assert insp.dominant_colors is None  # 主色调未被改写
+    logs = await _logs("v-nocolor")
+    assert logs[-1].apply_tags is False
+
+
+async def test_video_frames_run_same_second_verification(_fake_http, monkeypatch):
+    """视频多帧路径逐帧接入袜类/腿部姿态二次验证；日志保留模型原始输出。"""
+    await _insp("v-verify", media_type="video")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({"message": {"content": json.dumps({"style": ["原始风格"]}, ensure_ascii=False)}}),
+        _Resp({"message": {"content": json.dumps({"style": ["原始风格"]}, ensure_ascii=False)}}),
+    ])
+
+    from app.services.ai_service import leg_posture_verify, sock_verify
+
+    calls: list[tuple[str, str]] = []
+
+    async def _fake_sock(file_path, tags_data, model_cfg, model_name, inspiration_id):
+        calls.append(("sock", file_path))
+        data = dict(tags_data)
+        data["style"] = ["验证后风格"]
+        return data
+
+    async def _fake_leg(file_path, tags_data, model_cfg, model_name, inspiration_id):
+        calls.append(("leg", file_path))
+        return tags_data
+
+    monkeypatch.setattr(sock_verify, "maybe_verify_socks", _fake_sock)
+    monkeypatch.setattr(leg_posture_verify, "maybe_verify_leg_posture", _fake_leg)
+
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(
+            db, "v-verify", ["kf/1.jpg", "kf/2.jpg"]
+        )
+
+    assert outcome.success is True
+    assert calls == [
+        ("sock", "kf/1.jpg"),
+        ("leg", "kf/1.jpg"),
+        ("sock", "kf/2.jpg"),
+        ("leg", "kf/2.jpg"),
+    ]
+    from app.models.inspiration import AIAnalysisTag
+    from app.models.tag import Tag
+
+    log_id = (await _logs("v-verify"))[0].id
+    async with async_session() as db:
+        tags_rows = (
+            await db.execute(
+                select(Tag.name)
+                .join(AIAnalysisTag, AIAnalysisTag.tag_id == Tag.id)
+                .where(AIAnalysisTag.log_id == log_id)
+            )
+        ).scalars().all()
+    assert "验证后风格" in tags_rows
+    async with async_session() as db:
+        raw = (
+            await db.execute(
+                select(AIAnalysisLog.raw_response).where(
+                    AIAnalysisLog.inspiration_id == "v-verify"
+                )
+            )
+        ).scalar_one() or ""
+    assert "原始风格" in raw  # 日志保留原始输出，不被二次验证改写
+
+
+async def test_video_verification_exception_keeps_first_round_result(_fake_http, monkeypatch):
+    """二次验证异常只记录并沿用第一轮结果，不打断整段视频分析。"""
+    await _insp("v-verify-err", media_type="video")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({"message": {"content": json.dumps({"items": [{"type": "阔腿裤"}]}, ensure_ascii=False)}})
+    ])
+
+    from app.services.ai_service import leg_posture_verify, sock_verify
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("验证器故障")
+
+    monkeypatch.setattr(sock_verify, "maybe_verify_socks", _boom)
+    monkeypatch.setattr(leg_posture_verify, "maybe_verify_leg_posture", _boom)
+
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(
+            db, "v-verify-err", ["kf/1.jpg"]
+        )
+    assert outcome.success is True
+    logs = await _logs("v-verify-err")
+    assert logs and logs[0].error is None

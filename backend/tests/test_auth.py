@@ -158,6 +158,16 @@ def test_other_destructive_endpoints(client, monkeypatch):
         ).status_code
         == 401
     )
+    # 批量/单图/重试/重打标签分析入口：可能触发自动物理删图或批量改标签
+    assert client.post("/api/ai/batch-analyze", json=["ref-1"]).status_code == 401
+    assert client.post("/api/ai/analyze/ref-1").status_code == 401
+    assert client.post("/api/ai/retry/ref-1").status_code == 401
+    assert client.post("/api/ai/retry-all-failed").status_code == 401
+    assert (
+        client.post("/api/ai/history/batch-retry", json={"ids": [1]}).status_code
+        == 401
+    )
+    assert client.post("/api/ai/retag/1").status_code == 401
     assert (
         client.delete("/api/inspirations/ref-1/face-detections/1").status_code == 401
     )

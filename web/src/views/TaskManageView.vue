@@ -2,7 +2,7 @@
 /** 任务管理页：聚合任务队列与采集任务，统一查看与操作。 */
 
 import { onMounted, onUnmounted } from 'vue'
-import { useTaskCenter } from '@/composables/useTaskCenter'
+import { TASK_CENTER_PAGE_SIZE, useTaskCenter } from '@/composables/useTaskCenter'
 import { TASK_TYPE_LABELS } from '@/utils/taskLabel'
 import BackupStatusCard from '@/components/task/BackupStatusCard.vue'
 import TaskList from '@/components/task/TaskList.vue'
@@ -93,7 +93,7 @@ onUnmounted(stopPoll)
     <a-pagination
       v-model:current="page"
       :total="total"
-      :page-size="20"
+      :page-size="TASK_CENTER_PAGE_SIZE"
       style="margin-top: 16px; justify-content: flex-end"
     />
   </div>

@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({ get: vi.fn() }))
 
 vi.mock('@/api/client', () => ({ default: { get: mocks.get } }))
 
-import { fetchTaskRuns, fetchTaskTypes } from '../tasks'
+import { fetchTaskResult, fetchTaskRuns, fetchTaskTypes, fetchUnifiedTasks } from '../tasks'
 
 describe('tasks API 补充', () => {
   beforeEach(() => {
@@ -43,5 +43,65 @@ describe('tasks API 补充', () => {
 
     mocks.get.mockResolvedValueOnce({ data: { items: [] } })
     await expect(fetchTaskRuns(7)).resolves.toEqual([])
+  })
+
+  it('fetchTaskResult：GET /tasks/{id}/result 并返回 {id, result}', async () => {
+    mocks.get.mockResolvedValueOnce({
+      data: { id: 7, result: { success_count: 3, failed_count: 1 } },
+    })
+
+    await expect(fetchTaskResult(7)).resolves.toEqual({
+      id: 7,
+      result: { success_count: 3, failed_count: 1 },
+    })
+    expect(mocks.get).toHaveBeenCalledWith('/tasks/7/result')
+  })
+
+  it('fetchTaskResult：响应缺 id / 非对象时抛错（调用方据此降级摘要结果）', async () => {
+    mocks.get.mockResolvedValueOnce({ data: null })
+    await expect(fetchTaskResult(7)).rejects.toThrow('任务结果响应格式异常')
+
+    mocks.get.mockResolvedValueOnce({ data: { result: { ok: true } } })
+    await expect(fetchTaskResult(7)).rejects.toThrow('任务结果响应格式异常')
+  })
+
+  it('fetchUnifiedTasks：GET /tasks/unified 透传分页/筛选参数并归一化响应', async () => {
+    mocks.get.mockResolvedValueOnce({
+      data: {
+        items: [{ source: 'queue', id: 1 }],
+        total: 31,
+        page: 2,
+        size: 20,
+        has_active: true,
+        has_failed_scraper: true,
+      },
+    })
+
+    await expect(
+      fetchUnifiedTasks({ page: 2, size: 20, status: 'paused', type: 'scraper' }),
+    ).resolves.toEqual({
+      items: [{ source: 'queue', id: 1 }],
+      total: 31,
+      page: 2,
+      size: 20,
+      has_active: true,
+      has_failed_scraper: true,
+    })
+    expect(mocks.get).toHaveBeenCalledWith('/tasks/unified', {
+      params: { page: 2, size: 20, status: 'paused', type: 'scraper' },
+    })
+  })
+
+  it('fetchUnifiedTasks：缺 items / 标志位时按空与 false 兜底', async () => {
+    mocks.get.mockResolvedValueOnce({ data: {} })
+
+    await expect(fetchUnifiedTasks({ page: 1, size: 20 })).resolves.toEqual({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 20,
+      has_active: false,
+      has_failed_scraper: false,
+    })
   })
 })

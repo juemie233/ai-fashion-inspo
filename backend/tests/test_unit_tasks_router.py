@@ -284,3 +284,53 @@ async def test_delete_missing_task_returns_404():
         with pytest.raises(HTTPException) as exc:
             await tasks_router.delete_task(999999, db=db)
     assert exc.value.status_code == 404
+
+
+# ── 统一列表（直接调 handler，覆盖无 HTTP 层的聚合/筛选路径） ──
+
+
+def test_light_columns_expose_claimed_by_without_large_json():
+    """轻量列集合：claimed_by 必须暴露（paused 收尾判定），result/stage_state 不随列表读。"""
+    from app.routers.tasks import _LIGHT_COLUMNS
+
+    keys = {column.key for column in _LIGHT_COLUMNS}
+    assert "claimed_by" in keys
+    assert "heartbeat_at" in keys
+    assert "result" not in keys
+    assert "stage_state" not in keys
+
+
+async def test_unified_handler_direct_call_paginates_and_filters():
+    """统一列表直接调用：items 带 source、paused 优先、空 type 等价全部、全局标记正确。"""
+    from app.models.scraper import ScraperTask
+
+    paused_id = await _task("batch_analyze", "paused")
+    await _task("batch_analyze", "pending")
+    async with async_session() as db:
+        db.add(ScraperTask(platform="douyin", status="failed"))
+        await db.commit()
+
+    async with async_session() as db:
+        page = await tasks_router.list_unified_tasks(
+            page=1, size=2, status=None, type=None, db=db
+        )
+        failed_scraper = await tasks_router.list_unified_tasks(
+            page=1, size=20, status="failed", type="scraper", db=db
+        )
+        all_types = await tasks_router.list_unified_tasks(
+            page=1, size=20, status=None, type="", db=db
+        )
+
+    assert page["total"] == 3
+    assert page["page"] == 1 and page["size"] == 2
+    assert len(page["items"]) == 2
+    assert page["items"][0].source == "queue"
+    assert page["items"][0].id == paused_id
+    assert page["items"][0].status == "paused"
+    assert page["has_active"] is True  # pending 队列任务
+    assert page["has_failed_scraper"] is True
+
+    assert failed_scraper["total"] == 1
+    assert failed_scraper["items"][0].source == "scraper"
+    assert failed_scraper["items"][0].status == "failed"
+    assert all_types["total"] == 3  # 空 type 等价不筛选

@@ -27,6 +27,8 @@ import { SOURCE_TYPE_LABELS } from '@/utils/sourceLabel'
  * 让两类删除任务在列表中一眼可辨。 */
 const TASK_TYPE_META: Record<string, { label: string; icon: Component; color: string }> = {
   batch_analyze: { label: '批量 AI 分析', icon: IconFileImage, color: 'arcoblue' },
+  multi_analyze: { label: '组合分析', icon: IconMindMapping, color: 'arcoblue' },
+  phash_backfill: { label: '近似重复回填', icon: IconSync, color: 'cyan' },
   quality_check: { label: '质量审核', icon: IconSafe, color: 'orange' },
   batch_delete: { label: '批量删除', icon: IconDelete, color: 'red' },
   deduplicate: { label: '近似重复检测删除', icon: IconSync, color: 'green' },
@@ -129,12 +131,13 @@ export function formatDuration(seconds: number): string {
  */
 export function predictEta(task: UnifiedTask, avgMsPerItem?: number | null): string | null {
   if (task.status !== 'running') return null
-  if (task.type !== 'batch_analyze' && task.type !== 'scraper') return null
+  const isAnalyze = task.type === 'batch_analyze' || task.type === 'multi_analyze'
+  if (!isAnalyze && task.type !== 'scraper') return null
   const { done, target } = task
   if (target <= 0 || target <= done) return null
   const remaining = target - done
 
-  if (task.type === 'batch_analyze' && avgMsPerItem && avgMsPerItem > 0) {
+  if (isAnalyze && avgMsPerItem && avgMsPerItem > 0) {
     return formatDuration((remaining * avgMsPerItem) / 1000)
   }
 

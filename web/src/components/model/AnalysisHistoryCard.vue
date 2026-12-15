@@ -11,7 +11,13 @@ import {
   Message,
   type TableColumnData,
 } from '@arco-design/web-vue'
-import { IconRefresh, IconDelete, IconSync, IconEye } from '@arco-design/web-vue/es/icon'
+import {
+  IconRefresh,
+  IconDelete,
+  IconSync,
+  IconEye,
+  IconSearch,
+} from '@arco-design/web-vue/es/icon'
 import { getFileUrl, type TrashReason } from '@/api/inspirations'
 import TrashReasonModal from '@/components/inspiration/TrashReasonModal.vue'
 import { formatMs, formatDate, renderTimeCell } from '@/utils/format'
@@ -229,8 +235,13 @@ const columns = computed<TableColumnData[]>(() => [
     title: () =>
       h('input', {
         type: 'checkbox',
-        checked: props.selectedHistoryIds.size === props.history.length && props.history.length > 0,
-        onClick: () => emit('selectAll'),
+        // 表头全选按「当前页 ids 是否全部选中」判断，不能只看选中数（跨页/失效 id 会误判）
+        checked:
+          props.history.length > 0 &&
+          props.history.every((row) => props.selectedHistoryIds.has(row.id)),
+        'aria-label': '全选当前页记录',
+        title: '全选当前页记录',
+        onChange: () => emit('selectAll'),
       }),
     dataIndex: '_check',
     width: 36,
@@ -239,7 +250,9 @@ const columns = computed<TableColumnData[]>(() => [
       return h('input', {
         type: 'checkbox',
         checked: props.selectedHistoryIds.has(row.id),
-        onClick: () => emit('toggleSelect', row.id),
+        'aria-label': `选择记录 ${row.id}`,
+        title: `选择记录 ${row.id}`,
+        onChange: () => emit('toggleSelect', row.id),
       })
     },
   },
@@ -270,16 +283,27 @@ const columns = computed<TableColumnData[]>(() => [
         'div',
         {
           class: 'thumb-cell',
+          role: 'button',
+          tabindex: 0,
+          'aria-label': `查看素材 ${row.inspiration_id} 详情`,
+          title: '点击查看素材详情（回车/空格也可打开）',
           style:
             'position:relative;width:48px;height:72px;cursor:pointer;border-radius: var(--radius-sm);overflow:hidden',
           onMouseenter: () => startHoverPreview(full),
           onMouseleave: clearHoverPreview,
           // 打开方式遵循全局「素材打开模式」偏好
           onClick: () => openInspiration(router, row.inspiration_id),
+          onKeydown: (e: KeyboardEvent) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              openInspiration(router, row.inspiration_id)
+            }
+          },
         },
         [
           h('img', {
             src: getFileUrl(thumb),
+            alt: `素材 ${row.inspiration_id} 缩略图`,
             title: '点击查看素材详情',
             style:
               'width:48px;height:72px;object-fit:cover;border-radius: var(--radius-sm);display:block',
@@ -288,11 +312,21 @@ const columns = computed<TableColumnData[]>(() => [
             'span',
             {
               title: '全屏预览',
+              role: 'button',
+              tabindex: 0,
+              'aria-label': '全屏预览',
               class: 'thumb-preview-btn',
               // 点击眼睛按钮：阻止冒泡，不触发详情跳转，改为全屏预览
               onClick: (e: MouseEvent) => {
                 e.stopPropagation()
                 if (full) emit('previewImage', full)
+              },
+              onKeydown: (e: KeyboardEvent) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (full) emit('previewImage', full)
+                }
               },
             },
             h(IconEye, { style: 'font-size:12px' }),
@@ -574,7 +608,16 @@ const columns = computed<TableColumnData[]>(() => [
         @clear="emit('searchById')"
       >
         <template #suffix>
-          <a-button size="mini" @click="emit('searchById')"></a-button>
+          <a-button
+            size="mini"
+            aria-label="按素材 ID 搜索"
+            title="按素材 ID 搜索"
+            @click="emit('searchById')"
+          >
+            <template #icon>
+              <IconSearch />
+            </template>
+          </a-button>
         </template>
       </a-input>
       <a-date-picker
@@ -629,15 +672,17 @@ const columns = computed<TableColumnData[]>(() => [
       <a-button size="mini" @click="emit('clearSelection')">取消选择</a-button>
     </div>
 
-    <a-table
-      v-if="history.length"
-      :columns="columns"
-      :data="history"
-      :bordered="false"
-      size="small"
-      :loading="historyLoading"
-      :pagination="false"
-    />
+    <!-- Arco Table 的根节点是 div（不向内部 table 透传 aria-label），用带标签的 region 包住表格 -->
+    <div v-if="history.length" role="region" aria-label="分析历史列表">
+      <a-table
+        :columns="columns"
+        :data="history"
+        :bordered="false"
+        size="small"
+        :loading="historyLoading"
+        :pagination="false"
+      />
+    </div>
     <a-empty v-else description="暂无分析记录" />
 
     <!-- 分页 -->

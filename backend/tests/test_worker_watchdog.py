@@ -20,11 +20,17 @@ from app.models.task_run_log import TaskRunLog
 from app.utils.time import utcnow
 
 
-async def _add_task(*, status: str, claimed_by: str | None, updated_ago_seconds: int) -> int:
+async def _add_task(
+    *,
+    status: str,
+    claimed_by: str | None,
+    updated_ago_seconds: int,
+    type_: str = "batch_analyze",
+) -> int:
     """插入一条任务并把 updated_at 调到「N 秒前」。"""
     async with async_session() as db:
         task = TaskQueue(
-            type="batch_analyze",
+            type=type_,
             status=status,
             progress=0,
             total=1,
@@ -248,3 +254,112 @@ async def test_finalize_orphan_run_logs_只收尾非running任务的台账():
         assert done_row is not None and done_row.status == "failed"
         assert done_row.finished_at is not None
         assert "台账未收尾" in (done_row.error or "")
+
+
+async def test_finalize_orphan_run_logs_保留暂停收尾中的台账():
+    """paused+claimed_by（旧协程仍在收尾）的 running 台账不能提前标 failed；无认领的才收尾。"""
+    async with async_session() as db:
+        settling = TaskQueue(
+            type="batch_analyze",
+            status="paused",
+            progress=0,
+            total=1,
+            done=0,
+            result={},
+            claimed_by="w-live",
+        )
+        acked = TaskQueue(
+            type="batch_analyze",
+            status="paused",
+            progress=0,
+            total=1,
+            done=0,
+            result={},
+            claimed_by=None,
+        )
+        db.add_all([settling, acked])
+        await db.commit()
+        await db.refresh(settling)
+        await db.refresh(acked)
+        settling_log = TaskRunLog(
+            task_id=settling.id,
+            task_type="batch_analyze",
+            attempt=0,
+            started_at=utcnow(),
+            status="running",
+        )
+        acked_log = TaskRunLog(
+            task_id=acked.id,
+            task_type="batch_analyze",
+            attempt=0,
+            started_at=utcnow(),
+            status="running",
+        )
+        db.add_all([settling_log, acked_log])
+        await db.commit()
+        await db.refresh(settling_log)
+        await db.refresh(acked_log)
+        settling_log_id, acked_log_id = settling_log.id, acked_log.id
+
+    await worker._finalize_orphan_run_logs()
+
+    async with async_session() as db:
+        settling_row = await db.get(TaskRunLog, settling_log_id)
+        acked_row = await db.get(TaskRunLog, acked_log_id)
+    assert settling_row is not None and settling_row.status == "running"  # 收尾中：保留
+    assert acked_row is not None and acked_row.status == "failed"  # 已确认暂停无认领：孤儿收尾
+    assert acked_row.finished_at is not None
+
+
+# ── P3：批量/组合分析看门狗放宽阈值 ──
+
+
+async def test_stalled_task_ids_batch_analysis_uses_relaxed_video_threshold(monkeypatch):
+    """batch_analyze/multi_analyze 用「单帧超时 × 帧数 × 2 + 600s」放宽阈值，其它类型不放宽。
+
+    场景：单个视频有 3 帧、单帧超时 10s → 放宽下限 = 10×3×2+600 = 660s；
+    配置看门狗阈值 60s。一个 batch_analyze 任务 300 秒没更新（>60 但 <660）不应
+    被看门狗误杀；同时间的 quality_check 任务应被判卡死。
+    """
+    monkeypatch.setattr(worker.settings, "ai_analysis_timeout", 10)
+    monkeypatch.setattr(worker.settings, "video_analysis_max_frames", 3)
+    assert worker._stall_threshold_for("batch_analyze", 60) == 660
+    assert worker._stall_threshold_for("multi_analyze", 60) == 660
+    assert worker._stall_threshold_for("quality_check", 60) == 60
+    # 配置阈值更大时取配置阈值（放宽只抬高下限，不会降低原有保护）
+    assert worker._stall_threshold_for("batch_analyze", 5000) == 5000
+
+    batch_fresh = await _add_task(
+        status="running", claimed_by="w-test", updated_ago_seconds=300, type_="batch_analyze"
+    )
+    batch_stalled = await _add_task(
+        status="running", claimed_by="w-test", updated_ago_seconds=700, type_="multi_analyze"
+    )
+    other_stalled = await _add_task(
+        status="running", claimed_by="w-test", updated_ago_seconds=300, type_="quality_check"
+    )
+
+    ids = await worker._stalled_task_ids("w-test", stall_seconds=60)
+
+    assert batch_stalled in ids
+    assert other_stalled in ids
+    assert batch_fresh not in ids  # 300s < 660s：长视频正常推理，不误杀
+
+
+async def test_fail_stalled_task_reports_relaxed_threshold_for_batch_analysis(monkeypatch):
+    """看门狗收尾文案按任务类型报告实际阈值（批量分析 40 分钟而非配置的 30 分钟）。"""
+    monkeypatch.setattr(worker.settings, "task_stall_timeout_seconds", 1800)
+    monkeypatch.setattr(worker.settings, "ai_analysis_timeout", 300)
+    monkeypatch.setattr(worker.settings, "video_analysis_max_frames", 3)
+    task_id = await _add_task(
+        status="running", claimed_by="w-test", updated_ago_seconds=3600, type_="batch_analyze"
+    )
+
+    await worker._fail_stalled_task(task_id)
+
+    async with async_session() as db:
+        task = await db.get(TaskQueue, task_id)
+    assert task is not None
+    assert task.status == "failed"
+    assert "40 分钟" in (task.error or "")  # 2400s = 40min，而不是配置的 30min
+    assert "看门狗" in (task.error or "")

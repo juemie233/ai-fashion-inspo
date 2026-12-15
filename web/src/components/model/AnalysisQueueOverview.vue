@@ -2,8 +2,11 @@
 /** AI 分析队列总览：进度条、分析任务列表（含暂停/进行中/排队）、活动分析与排队素材。 */
 
 import { computed, ref } from 'vue'
+import { Modal } from '@arco-design/web-vue'
 import { getFileUrl } from '@/api/inspirations'
 import StatusTag from '@/components/common/StatusTag.vue'
+import { MAX_ANALYZE_LIMIT } from '@/constants/analysis'
+import { isPausedSettling } from '@/utils/taskPresentation'
 import type { QueueStats, TaskInfo, QueueItem } from '@/types/analysis'
 
 const props = defineProps<{
@@ -14,6 +17,8 @@ const props = defineProps<{
   activeAnalyses: Record<string, string>
   pendingQueue: QueueItem[]
   queuePaused: boolean
+  /** 行级操作在途的任务 id（防双击 loading/禁用），由 AnalysisPanel 从 useAnalysisQueue 传入 */
+  pendingTaskIds?: number[]
 }>()
 
 const emit = defineEmits<{
@@ -31,15 +36,70 @@ const emit = defineEmits<{
 const DEFAULT_ANALYZE_COUNT = 50
 const analyzeCount = ref(DEFAULT_ANALYZE_COUNT)
 
-/** 实际提交数量：夹在 1 ~ 当前未分析数之间，避免按钮文案与实际提交数量不一致 */
+/** 已成功数 = 总素材 - 未分析（queueStats.analyzed 是「有过日志」的尝试数，含失败，不能当成功） */
+const successCount = computed(() =>
+  Math.max(0, props.queueStats.total - props.queueStats.unanalyzed),
+)
+
+/** 输入框请求数量（清空/非法值按 1 兜底，避免 NaN 提交） */
+const requestedCount = computed(() => {
+  const value = Number(analyzeCount.value)
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 1
+})
+
+/** 实际提交数量：夹在 1 ~ min(当前未分析数, 单次上限 5000) 之间，避免文案与实际提交不一致 */
 const analyzeLimit = computed(() =>
-  Math.max(1, Math.min(analyzeCount.value, props.queueStats.unanalyzed)),
+  Math.max(1, Math.min(requestedCount.value, props.queueStats.unanalyzed, MAX_ANALYZE_LIMIT)),
 )
 
 /** 「分析 N 个」按钮文案（无可分析素材时不谎报数量） */
 const analyzeButtonLabel = computed(() =>
   props.queueStats.unanalyzed === 0 ? '无可分析素材' : `分析 ${analyzeLimit.value} 个`,
 )
+
+/** 单次上限提示：未分析数超上限，或用户输入超上限被夹取时明确告知 */
+const analyzeHint = computed(() => {
+  if (props.queueStats.unanalyzed > MAX_ANALYZE_LIMIT) {
+    return `单次最多分析 ${MAX_ANALYZE_LIMIT} 个（当前未分析 ${props.queueStats.unanalyzed} 个，可分批进行）`
+  }
+  if (requestedCount.value > MAX_ANALYZE_LIMIT) {
+    return `单次最多分析 ${MAX_ANALYZE_LIMIT} 个，已按 ${analyzeLimit.value} 个提交`
+  }
+  return ''
+})
+
+/** 行级操作在途判据（防双击） */
+function isRowBusy(taskId: number): boolean {
+  return props.pendingTaskIds?.includes(taskId) ?? false
+}
+
+/** 暂停且执行器仍在收尾：恢复会 409，按钮禁用并显示收尾文案 */
+function isSettling(task: TaskInfo): boolean {
+  return isPausedSettling(task.status, task.claimed_by)
+}
+
+/**
+ * 显式批量分析（分析全部 / 分析 N 个）确认：后端默认会物理删除模型判定「无穿搭内容」的图片
+ * （不进垃圾桶、不可恢复）。组合分析不删图，因此只对这两个普通批量入口加确认。
+ */
+function confirmBatchAnalyze(run: () => void) {
+  Modal.confirm({
+    title: '确认开始批量分析',
+    content:
+      '模型判定「无穿搭内容」的图片会被永久删除：不进入垃圾桶，且不可恢复。组合分析不会删除图片。确认继续批量分析吗？',
+    okText: '确认分析',
+    cancelText: '取消',
+    onOk: () => run(),
+  })
+}
+
+function onAnalyzeAll() {
+  confirmBatchAnalyze(() => emit('analyzeAll'))
+}
+
+function onAnalyzeCount() {
+  confirmBatchAnalyze(() => emit('analyzeCount', analyzeLimit.value))
+}
 
 /** 判断文件路径是否为视频（缩略图缺失时禁止把 mp4 当 <img> 加载） */
 function isVideoFile(path: string | null): boolean {
@@ -58,17 +118,21 @@ function taskTypeLabel(type: string): string {
     <div
       style="display: flex; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap"
     >
-      <a-progress
-        v-if="queueStats.total > 0"
-        type="line"
-        :percent="Math.round((queueStats.analyzed / queueStats.total) * 100) / 100"
-        :stroke-width="24"
-        style="flex: 1"
-      />
+      <div v-if="queueStats.total > 0" class="queue-progress">
+        <a-progress
+          type="line"
+          :percent="Math.round((successCount / queueStats.total) * 100) / 100"
+          :stroke-width="24"
+        />
+        <div class="queue-progress-text">
+          已成功 {{ successCount }} / {{ queueStats.total }} · 未分析 {{ queueStats.unanalyzed }} ·
+          失败 {{ queueStats.failed }}
+        </div>
+      </div>
 
       <a-button
         type="primary"
-        @click="emit('analyzeAll')"
+        @click="onAnalyzeAll"
         :loading="batchAnalyzing"
         :disabled="queueStats.unanalyzed === 0"
       >
@@ -81,7 +145,7 @@ function taskTypeLabel(type: string): string {
         <a-input-number
           v-model="analyzeCount"
           :min="1"
-          :max="Math.max(queueStats.unanalyzed, 1)"
+          :max="Math.min(Math.max(queueStats.unanalyzed, 1), MAX_ANALYZE_LIMIT)"
           :step="10"
           :disabled="queueStats.unanalyzed === 0"
           size="small"
@@ -91,11 +155,12 @@ function taskTypeLabel(type: string): string {
           type="outline"
           :loading="batchAnalyzing"
           :disabled="queueStats.unanalyzed === 0"
-          @click="emit('analyzeCount', analyzeLimit)"
+          @click="onAnalyzeCount"
         >
           {{ analyzeButtonLabel }}
         </a-button>
       </div>
+      <span v-if="analyzeHint" class="analyze-hint">{{ analyzeHint }}</span>
     </div>
 
     <!-- 分析任务列表（仅暂停/进行中/排队中；已完成任务自动移除，不再展示） -->
@@ -135,26 +200,26 @@ function taskTypeLabel(type: string): string {
           等待自动重试中...
         </div>
         <div v-else-if="task.status === 'paused'" style="font-size: 12px; color: var(--ink-2)">
-          ⏸ 已暂停于 {{ task.progress }}%（{{ task.done }}/{{ task.total }}），恢复后从断点续算
+          <template v-if="isSettling(task)">
+            ⏸ 暂停收尾中…（执行器正在当前批次边界收尾，完成后自动变为已暂停）
+          </template>
+          <template v-else>
+            ⏸ 已暂停于 {{ task.progress }}%（{{ task.done }}/{{ task.total }}），恢复后从断点续算
+          </template>
         </div>
 
         <div v-if="task.error" class="task-error">{{ task.error }}</div>
 
         <div class="task-actions">
           <a-button
-            v-if="task.status === 'pending'"
+            v-if="
+              task.status === 'pending' || task.status === 'running' || task.status === 'paused'
+            "
             size="mini"
             type="outline"
             status="danger"
-            @click="emit('cancelTask', task)"
-          >
-            取消
-          </a-button>
-          <a-button
-            v-if="task.status === 'running'"
-            size="mini"
-            type="outline"
-            status="danger"
+            :loading="isRowBusy(task.id)"
+            :disabled="isRowBusy(task.id)"
             @click="emit('cancelTask', task)"
           >
             取消
@@ -164,6 +229,8 @@ function taskTypeLabel(type: string): string {
             size="mini"
             type="outline"
             status="warning"
+            :loading="isRowBusy(task.id)"
+            :disabled="isRowBusy(task.id)"
             @click="emit('pauseTask', task)"
           >
             ⏸ 暂停
@@ -173,6 +240,8 @@ function taskTypeLabel(type: string): string {
             size="mini"
             type="outline"
             status="success"
+            :loading="isRowBusy(task.id)"
+            :disabled="isSettling(task) || isRowBusy(task.id)"
             @click="emit('resumeTask', task)"
           >
             ▶ 恢复
@@ -268,6 +337,22 @@ function taskTypeLabel(type: string): string {
   font-size: 13px;
   color: var(--ink-2);
   white-space: nowrap;
+}
+.analyze-hint {
+  font-size: 12px;
+  color: var(--amber);
+  white-space: normal;
+}
+
+/* 进度条 + 成功/未分析/失败统计 */
+.queue-progress {
+  flex: 1;
+  min-width: 240px;
+}
+.queue-progress-text {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-2);
 }
 
 .task-row {

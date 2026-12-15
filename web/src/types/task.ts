@@ -48,6 +48,27 @@ export interface TaskTypeContract {
   gpu_exclusive: string[]
 }
 
+/** 任务完整结果（GET /api/tasks/{id}/result）：列表/详情只给摘要，大结果按需拉取 */
+export interface TaskResultResponse {
+  id: number
+  result: Record<string, unknown> | null
+}
+
+/** 统一任务列表原始条目：保留后端任务队列 / 采集任务的原始字段，并带 source 区分来源 */
+export interface UnifiedTaskItem extends Record<string, unknown> {
+  source?: TaskSource
+}
+
+/** 统一任务列表响应（GET /api/tasks/unified，服务端分页/筛选） */
+export interface UnifiedTasksResponse {
+  items: UnifiedTaskItem[]
+  total: number
+  page: number
+  size: number
+  has_active: boolean
+  has_failed_scraper: boolean
+}
+
 /** 统一任务视图模型（前端聚合两类后端任务后归一化得到） */
 export interface UnifiedTask {
   id: number
@@ -76,4 +97,6 @@ export interface UnifiedTask {
   error: string | null
   created_at: string
   finished_at: string | null
+  /** 认领执行器标识：paused 且非空表示执行器仍在暂停收尾，此时恢复/删除会被后端 409 拒绝 */
+  claimed_by?: string | null
 }

@@ -72,6 +72,33 @@ class TestPromptCombinations:
         assert exc_info.value.status_code == 400
         assert "0~2" in exc_info.value.detail
 
+    def test_prompt_versions_resolved_per_model(self, monkeypatch):
+        """不同模型的提示词版本彼此独立：按各自版本解析，不能套默认模型版本。"""
+
+        def _versions(model):
+            if model == "m1":
+                return [{"saved_at": "", "prompt": "m1-v1"}]
+            if model == "m2":
+                return [
+                    {"saved_at": "", "prompt": "m2-v1"},
+                    {"saved_at": "", "prompt": "m2-v2"},
+                ]
+            return []
+
+        monkeypatch.setattr(aa, "get_prompt_versions", _versions)
+        combos = aa._resolve_prompt_combinations(["m1", "m2"], [1])
+        assert [(c["model"], c["prompt"]) for c in combos] == [
+            ("m1", "m1-v1"),
+            ("m2", "m2-v1"),
+        ]
+
+        # m1 没有版本 #2 → 明确 400（不能静默套用 m2 的版本）
+        with pytest.raises(HTTPException) as exc_info:
+            aa._resolve_prompt_combinations(["m1", "m2"], [2])
+        assert exc_info.value.status_code == 400
+        assert "m1" in exc_info.value.detail
+        assert "0~1" in exc_info.value.detail
+
 
 class TestHistoryEndpoints:
     async def test_delete_all_failed(self, client, monkeypatch):
@@ -152,7 +179,15 @@ class TestCompareAndApply:
 
     async def test_compare_batch_validation_and_errors(self, client, monkeypatch):
         async with async_session() as db:
-            for payload in ({}, {"log_ids": "x"}, {"log_ids": []}, {"log_ids": [1, "2"]}):
+            bad_payloads = (
+                {},
+                {"log_ids": "x"},
+                {"log_ids": []},
+                {"log_ids": [1, "2"]},
+                {"log_ids": [True, 2]},  # bool 是 int 子类，必须拒绝
+                {"log_ids": [1, 1]},  # 重复 ID
+            )
+            for payload in bad_payloads:
                 with pytest.raises(HTTPException) as exc_info:
                     await aa.compare_analyses_batch(payload, db)
                 assert exc_info.value.status_code == 400

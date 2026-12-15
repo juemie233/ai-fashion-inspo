@@ -370,36 +370,45 @@ def build_inspiration_filters(
             )
         )
 
-    if analysis_status in ("done", "error"):
+    if analysis_status in ("done", "error", "pending"):
+        # 与「未分析」队列/批量跳过口径对齐：只有真正把标签应用到素材的成功日志
+        # （apply_tags=True 或旧数据 NULL）才算 done；组合分析（apply_tags=False）
+        # 只写日志不改素材，不能把素材标成已分析。
+        applied_success_ids = (
+            select(AIAnalysisLog.inspiration_id)
+            .where(
+                analysis_log_filter(),
+                or_(AIAnalysisLog.error.is_(None), AIAnalysisLog.error == ""),
+                or_(
+                    AIAnalysisLog.apply_tags.is_(None),
+                    AIAnalysisLog.apply_tags.is_(True),
+                ),
+            )
+            .distinct()
+        )
         latest = latest_analysis_log_subquery()
-        if analysis_status == "error":
-            error_cond = (AIAnalysisLog.error.isnot(None)) & (
-                AIAnalysisLog.error != ""
+        failed_ids = (
+            select(AIAnalysisLog.inspiration_id)
+            .join(
+                latest,
+                (AIAnalysisLog.inspiration_id == latest.c.inspiration_id)
+                & (AIAnalysisLog.id == latest.c.max_id),
             )
+            .where(
+                analysis_log_filter(),
+                AIAnalysisLog.error.isnot(None),
+                AIAnalysisLog.error != "",
+            )
+            .distinct()
+        )
+        if analysis_status == "done":
+            conditions.append(Inspiration.id.in_(applied_success_ids))
+        elif analysis_status == "error":
+            conditions.append(Inspiration.id.notin_(applied_success_ids))
+            conditions.append(Inspiration.id.in_(failed_ids))
         else:
-            error_cond = or_(
-                AIAnalysisLog.error.is_(None), AIAnalysisLog.error == ""
-            )
-        conditions.append(
-            Inspiration.id.in_(
-                select(AIAnalysisLog.inspiration_id)
-                .join(
-                    latest,
-                    (AIAnalysisLog.inspiration_id == latest.c.inspiration_id)
-                    & (AIAnalysisLog.id == latest.c.max_id),
-                )
-                .where(error_cond)
-                .distinct()
-            )
-        )
-    elif analysis_status == "pending":
-        conditions.append(
-            Inspiration.id.notin_(
-                select(AIAnalysisLog.inspiration_id)
-                .where(analysis_log_filter())
-                .distinct()
-            )
-        )
+            conditions.append(Inspiration.id.notin_(applied_success_ids))
+            conditions.append(Inspiration.id.notin_(failed_ids))
 
     if tag_status == "tagged":
         conditions.append(

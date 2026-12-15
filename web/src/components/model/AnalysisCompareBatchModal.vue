@@ -18,8 +18,13 @@ const emit = defineEmits<{
 /** 全部成功记录共有的标签集合 */
 const commonTagSet = computed(() => new Set(props.data?.tag_diff?.common ?? []))
 
+/** 是否有可用的标签差异结果：成功记录不足 2 条时后端返回 tag_diff=null */
+const tagDiffAvailable = computed(() => props.data?.tag_diff != null)
+
 /** 判断某条记录的某个标签是否为差异标签（非全体共有） */
 function isDifferingTag(record: CompareBatchRecord, tagName: string): boolean {
+  // tag_diff=null 时不知道哪些标签共有/差异：不能把所有标签都标成差异
+  if (!tagDiffAvailable.value) return false
   if (record.status !== 'success') return false
   return !commonTagSet.value.has(tagName)
 }
@@ -47,7 +52,7 @@ function recordSubtitle(record: CompareBatchRecord): string {
     :visible="visible"
     @update:visible="(v: boolean) => emit('update:visible', v)"
     title="分析记录对比（按勾选记录）"
-    :width="1080"
+    :width="'min(1080px, calc(100vw - 24px))'"
     :footer="false"
     :modal-style="{ maxWidth: '1080px' }"
     :mask-closable="true"
@@ -62,18 +67,11 @@ function recordSubtitle(record: CompareBatchRecord): string {
         </div>
 
         <a-card title="基本信息" size="small" style="margin-bottom: 12px">
-          <div style="display: flex; gap: 12px; flex-wrap: wrap">
+          <div class="compare-columns">
             <div
               v-for="(a, idx) in data.analyses"
               :key="'info-' + a.id"
-              style="
-                flex: 1;
-                min-width: 200px;
-                padding: 8px 10px;
-                background: var(--sheet-2);
-                border-radius: var(--radius-sm);
-                font-size: 12px;
-              "
+              class="compare-column compare-info-card"
             >
               <div style="font-weight: 600; margin-bottom: 2px">记录 {{ idx + 1 }}</div>
               <div>{{ recordSubtitle(a) }}</div>
@@ -99,17 +97,16 @@ function recordSubtitle(record: CompareBatchRecord): string {
 
         <a-card title="标签差异（并排对比）" size="small" style="margin-bottom: 12px">
           <template #extra>
-            <span style="font-size: 12px; color: var(--ink-3)">
+            <span v-if="tagDiffAvailable" style="font-size: 12px; color: var(--ink-3)">
               <a-tag color="arcoblue" size="small">共有标签</a-tag>
               <a-tag color="orangered" size="small">差异标签</a-tag>
             </span>
           </template>
-          <div style="display: flex; gap: 12px">
-            <div
-              v-for="(a, idx) in data.analyses"
-              :key="'tags-' + a.id"
-              style="flex: 1; min-width: 220px"
-            >
+          <div v-if="!tagDiffAvailable" class="tag-diff-unavailable">
+            成功记录不足 2 条，无法计算差异
+          </div>
+          <div class="compare-columns">
+            <div v-for="(a, idx) in data.analyses" :key="'tags-' + a.id" class="compare-column">
               <div class="record-col-title">记录 {{ idx + 1 }}（{{ a.tags.length }} 个标签）</div>
               <a-empty v-if="!a.tags.length" description="无标签" />
               <div v-else style="display: flex; flex-wrap: wrap; gap: 2px">
@@ -172,6 +169,30 @@ function recordSubtitle(record: CompareBatchRecord): string {
 </template>
 
 <style scoped>
+.compare-columns {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.compare-column {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compare-info-card {
+  padding: 8px 10px;
+  background: var(--sheet-2);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.tag-diff-unavailable {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--sheet-2);
+  border-radius: var(--radius-sm);
+}
 .record-col-title {
   font-size: 12px;
   font-weight: 600;

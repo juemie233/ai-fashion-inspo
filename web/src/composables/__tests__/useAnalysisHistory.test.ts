@@ -1,16 +1,17 @@
 /**
  * AI 分析历史面板逻辑（`useAnalysisHistory`）的测试。
  *
- * 这套逻辑决定「分析历史列表」能不能正确筛选、翻页、批量清理失败记录，以及最危险的
- * 一类操作——**从历史里把素材移入垃圾桶**（软删除，但用户以为只是删记录）。
- * 以前它 0% 覆盖，出错时表现为：筛选不生效、翻页回第一页、批量操作按钮没反应。
- *
  * 重点钉住的语义：
- * 1. **筛选/翻页/排序都要把页码重置为 1 并清空选中**（否则会出现「第 3 页筛选后空列表」）；
- * 2. **过期响应丢弃**：连续切筛选时，先发的请求晚回来不能覆盖新结果；
- * 3. **主动取消不报错**：切换筛选触发的 abort 是正常流程，不能弹「加载历史失败」；
- * 4. 批量操作在**没有选中项**时直接返回（不发请求）；
- * 5. 移入垃圾桶 / 批量删除 / 清空失败会触发队列与活动分析的刷新回调（统计要跟着变）。
+ * 1. **筛选/翻页/排序都要把页码重置为 1 并清空选中**；
+ * 2. **日期筛选发送带时区的 ISO 瞬时**（本地起始日 00:00:00 与结束日次日 00:00:00 前 1ms），
+ *    避免无时区字符串被后端当 UTC/本地解析产生 8 小时偏差；
+ * 3. **翻页清空选择、批量操作只作用于当前页选中**；
+ * 4. **页码夹取**：列表加载/删除/清空后若当前页越界，回退最后一页并重拉；
+ * 5. **过期响应丢弃**：连续切筛选时，先发的请求晚回来不能覆盖新结果；
+ * 6. **主动取消不报错**：切换筛选触发的 abort 是正常流程；
+ * 7. **批量重试/一键重试分支**：count=0 只提示、不弹「已启动」桌面通知；有任务时刷新队列、
+ *    任务列表并接管轮询（loadAnalysisTasks + syncActiveTask）；
+ * 8. 移入垃圾桶 / 批量删除 / 清空失败会触发队列与活动分析的刷新回调。
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   requestAndNotify: vi.fn(),
   loadQueue: vi.fn(),
   loadActiveAnalyses: vi.fn(),
+  loadAnalysisTasks: vi.fn().mockResolvedValue(undefined),
+  syncActiveTask: vi.fn(),
 }))
 
 vi.mock('@/api/client', () => ({
@@ -57,8 +60,7 @@ function page(items: unknown[] = [historyItem()], total = items.length) {
 }
 
 async function flush() {
-  await Promise.resolve()
-  await Promise.resolve()
+  for (let i = 0; i < 6; i += 1) await Promise.resolve()
 }
 
 describe('useAnalysisHistory', () => {
@@ -68,12 +70,15 @@ describe('useAnalysisHistory', () => {
     mocks.post.mockResolvedValue({ data: { message: 'ok' } })
     mocks.del.mockResolvedValue({ data: { message: 'ok' } })
     mocks.moveToTrash.mockResolvedValue(undefined)
+    mocks.loadAnalysisTasks.mockResolvedValue(undefined)
   })
 
   function setup() {
     return useAnalysisHistory({
       loadQueue: mocks.loadQueue,
       loadActiveAnalyses: mocks.loadActiveAnalyses,
+      loadAnalysisTasks: mocks.loadAnalysisTasks,
+      syncActiveTask: mocks.syncActiveTask,
     })
   }
 
@@ -93,7 +98,7 @@ describe('useAnalysisHistory', () => {
       expect(h.historyLoading.value).toBe(false)
     })
 
-    it('所有筛选条件都转成查询参数（日期截成 YYYY-MM-DD）', async () => {
+    it('所有筛选条件都转成查询参数（日期改带时区 ISO 瞬时）', async () => {
       const h = setup()
       h.historyFilter.value = 'failed'
       h.historyModelFilter.value = 'qwen3-vl:8b-instruct'
@@ -115,12 +120,17 @@ describe('useAnalysisHistory', () => {
             model_name: 'qwen3-vl:8b-instruct',
             prompt_version: 'abc123',
             inspiration_id: 'insp-42', // 去首尾空白
-            start_date: '2026-01-05',
-            end_date: '2026-01-31',
+            // 本地起始日 00:00:00 与结束日次日 00:00:00 前 1ms 的 UTC ISO
+            start_date: new Date(2026, 0, 5, 0, 0, 0, 0).toISOString(),
+            end_date: new Date(2026, 0, 31, 23, 59, 59, 999).toISOString(),
             sort_by: 'time_desc',
           },
         }),
       )
+      // toISOString 输出带 Z 后缀的 UTC 瞬时，不是无时区的 YYYY-MM-DD
+      const params = mocks.get.mock.calls.at(-1)?.[1]?.params as Record<string, string>
+      expect(params.start_date).toMatch(/Z$/)
+      expect(params.end_date).toMatch(/Z$/)
     })
 
     it.each([
@@ -140,30 +150,67 @@ describe('useAnalysisHistory', () => {
       await flush()
     })
 
-    it('时间范围与耗时排序同样重置页码', async () => {
+    it('时间范围与耗时排序同样重置页码并清空选中', async () => {
       const h = setup()
       h.historyPage.value = 2
+      h.selectedHistoryIds.value = new Set([1])
 
       h.filterByDate(new Date(2026, 0, 1).getTime(), null)
       expect(h.historyStartDate.value).not.toBeNull()
       expect(h.historyPage.value).toBe(1)
+      expect(h.selectedHistoryIds.value.size).toBe(0)
 
       h.historyPage.value = 2
+      h.selectedHistoryIds.value = new Set([2])
       h.sortByTime('time_asc')
       expect(h.historySortBy.value).toBe('time_asc')
       expect(h.historyPage.value).toBe(1)
+      expect(h.selectedHistoryIds.value.size).toBe(0)
       await flush()
     })
 
-    it('翻页只改页码并重新加载', async () => {
+    it('翻页清空选择并加载目标页', async () => {
       const h = setup()
+      mocks.get.mockResolvedValue(page([historyItem()], 100))
+      h.selectedHistoryIds.value = new Set([1])
+
       h.onHistoryPageChange(4)
-      expect(h.historyPage.value).toBe(4)
       await flush()
+
+      expect(h.historyPage.value).toBe(4)
+      expect(h.selectedHistoryIds.value.size).toBe(0)
       expect(mocks.get).toHaveBeenCalledWith(
         '/ai/history',
         expect.objectContaining({ params: expect.objectContaining({ page: 4 }) }),
       )
+    })
+
+    it('当前页越界时回退最后一页并重拉（删除/清空后不留在空页）', async () => {
+      const h = setup()
+      h.historyPage.value = 5
+      mocks.get.mockImplementation((_url: string, opts: { params: { page: number } }) => {
+        if (opts.params.page === 5) return Promise.resolve(page([], 42)) // 42 条 → 最多 3 页
+        return Promise.resolve(page([historyItem({ id: 31 })], 42))
+      })
+
+      await h.loadHistory()
+
+      expect(h.historyPage.value).toBe(3)
+      expect(h.history.value.map((item) => item.id)).toEqual([31])
+      expect(mocks.get).toHaveBeenLastCalledWith(
+        '/ai/history',
+        expect.objectContaining({ params: expect.objectContaining({ page: 3 }) }),
+      )
+    })
+
+    it('加载后选中项收敛到当前页（不残留已不在当前页的 id）', async () => {
+      const h = setup()
+      h.selectedHistoryIds.value = new Set([1, 99])
+      mocks.get.mockResolvedValue(page([historyItem({ id: 1 })], 1))
+
+      await h.loadHistory()
+
+      expect([...h.selectedHistoryIds.value]).toEqual([1])
     })
 
     it('加载失败提示错误，loading 回落', async () => {
@@ -224,6 +271,33 @@ describe('useAnalysisHistory', () => {
       expect(h.historyPromptVersions.value).toEqual([{ prompt_version: 'p1', count: 3 }])
     })
 
+    it('refreshFilterOptions 同时刷新模型与提示词版本（任务完成/历史刷新时用）', async () => {
+      const h = setup()
+      mocks.get
+        .mockResolvedValueOnce({ data: { models: ['m-new'] } })
+        .mockResolvedValueOnce({ data: { versions: [{ prompt_version: 'p-new', count: 1 }] } })
+
+      await h.refreshFilterOptions()
+
+      expect(mocks.get).toHaveBeenCalledWith('/ai/history/model-names')
+      expect(mocks.get).toHaveBeenCalledWith('/ai/history/prompt-versions')
+      expect(h.historyModelNames.value).toEqual(['m-new'])
+      expect(h.historyPromptVersions.value).toEqual([{ prompt_version: 'p-new', count: 1 }])
+    })
+
+    it('refreshFilterOptions 默认节流 5s（轮询期间不重复打下拉接口），force=true 强制刷新', async () => {
+      const h = setup()
+      mocks.get.mockResolvedValue({ data: { models: ['m'], versions: [] } })
+
+      await h.refreshFilterOptions()
+      const callsAfterFirst = mocks.get.mock.calls.length
+      await h.refreshFilterOptions() // 5s 内再次轮询：跳过
+      expect(mocks.get.mock.calls.length).toBe(callsAfterFirst)
+
+      await h.refreshFilterOptions(true) // 任务完成/手动刷新：强制
+      expect(mocks.get.mock.calls.length).toBe(callsAfterFirst + 2)
+    })
+
     it('下拉加载失败静默（不影响主列表）', async () => {
       const h = setup()
       mocks.get.mockRejectedValue(new Error('500'))
@@ -252,6 +326,16 @@ describe('useAnalysisHistory', () => {
       expect(h.selectedHistoryIds.value.size).toBe(0)
     })
 
+    it('全选按当前页 ids 判断：选中集合含页外 id 时仍应视为「未全选」', () => {
+      const h = setup()
+      h.history.value = [historyItem({ id: 1 }), historyItem({ id: 2 })] as never
+      h.selectedHistoryIds.value = new Set([1, 99])
+
+      h.selectAllHistory()
+
+      expect([...h.selectedHistoryIds.value].sort()).toEqual([1, 2])
+    })
+
     it('空列表时全选不会选中任何项', () => {
       const h = setup()
       h.history.value = []
@@ -266,9 +350,12 @@ describe('useAnalysisHistory', () => {
       expect(mocks.post).not.toHaveBeenCalled()
     })
 
-    it('批量删除成功：清空选中并刷新队列统计', async () => {
+    it('批量删除成功：只删当前页选中、清空选中、刷新队列并夹取页码', async () => {
       const h = setup()
-      h.selectedHistoryIds.value = new Set([1, 2])
+      h.history.value = [historyItem({ id: 1 }), historyItem({ id: 2 })] as never
+      // 99 不在当前页：不得发给后端
+      h.selectedHistoryIds.value = new Set([1, 2, 99])
+      mocks.get.mockResolvedValue(page([historyItem({ id: 2 })], 1))
 
       await h.batchDeleteHistory()
 
@@ -278,22 +365,65 @@ describe('useAnalysisHistory', () => {
       expect(mocks.loadQueue).toHaveBeenCalled()
     })
 
-    it('批量重试成功：提示 + 桌面通知 + 刷新活动分析', async () => {
+    it('批量删除后当前页为空：页码夹取到最后一页并重拉', async () => {
       const h = setup()
+      h.historyPage.value = 2
+      h.history.value = [historyItem({ id: 21 })] as never
+      h.selectedHistoryIds.value = new Set([21])
+      mocks.get.mockImplementation((_url: string, opts: { params: { page: number } }) => {
+        if (opts.params.page === 2) return Promise.resolve(page([], 20)) // 20 条 → 只有 1 页
+        return Promise.resolve(page([historyItem({ id: 1 })], 20))
+      })
+
+      await h.batchDeleteHistory()
+
+      expect(h.historyPage.value).toBe(1)
+      expect(h.history.value.map((item) => item.id)).toEqual([1])
+      expect(mocks.get).toHaveBeenLastCalledWith(
+        '/ai/history',
+        expect.objectContaining({ params: expect.objectContaining({ page: 1 }) }),
+      )
+    })
+
+    it('批量重试成功：提示 + 桌面通知 + 刷新队列/历史/任务列表并接管轮询', async () => {
+      const h = setup()
+      h.history.value = [historyItem({ id: 3 })] as never
       h.selectedHistoryIds.value = new Set([3])
+      mocks.post.mockResolvedValue({
+        data: { message: '已将 1 个素材加入分析队列（任务 #10）', count: 1, task_id: 10 },
+      })
 
       await h.batchRetryHistory()
 
       expect(mocks.post).toHaveBeenCalledWith('/ai/history/batch-retry', { ids: [3] })
+      expect(mocks.message.success).toHaveBeenCalledWith('已将 1 个素材加入分析队列（任务 #10）')
       expect(mocks.requestAndNotify).toHaveBeenCalledWith(
         '批量重试已启动',
         expect.objectContaining({ tag: 'batch-retry' }),
       )
-      expect(mocks.loadActiveAnalyses).toHaveBeenCalled()
+      expect(mocks.loadQueue).toHaveBeenCalled()
+      expect(mocks.loadAnalysisTasks).toHaveBeenCalled()
+      expect(mocks.syncActiveTask).toHaveBeenCalled()
+      expect(h.selectedHistoryIds.value.size).toBe(0)
+    })
+
+    it('批量重试 count=0：只提示，不弹「已启动」通知、不刷新任务轮询', async () => {
+      const h = setup()
+      h.history.value = [historyItem({ id: 3 })] as never
+      h.selectedHistoryIds.value = new Set([3])
+      mocks.post.mockResolvedValue({ data: { message: '没有可重试的素材', count: 0 } })
+
+      await h.batchRetryHistory()
+
+      expect(mocks.message.warning).toHaveBeenCalledWith('没有可重试的素材')
+      expect(mocks.requestAndNotify).not.toHaveBeenCalled()
+      expect(mocks.loadAnalysisTasks).not.toHaveBeenCalled()
+      expect(mocks.syncActiveTask).not.toHaveBeenCalled()
     })
 
     it('批量操作失败给出对应错误文案', async () => {
       const h = setup()
+      h.history.value = [historyItem({ id: 1 })] as never
       h.selectedHistoryIds.value = new Set([1])
       // 用「无 detail 无 message」的异常，验证回退到操作名文案
       mocks.post.mockRejectedValue(null)
@@ -340,8 +470,11 @@ describe('useAnalysisHistory', () => {
       expect(mocks.message.error).toHaveBeenCalledTimes(3)
     })
 
-    it('一键重试失败记录：期间 retryingAll 为 true，结束后复位', async () => {
+    it('一键重试失败记录：有任务时刷新队列/任务列表并接管轮询', async () => {
       const h = setup()
+      mocks.post.mockResolvedValue({
+        data: { message: '已将 2 个素材加入分析队列（任务 #11）', count: 2, task_id: 11 },
+      })
       const promise = h.retryAllFailed()
       expect(h.retryingAll.value).toBe(true)
       await promise
@@ -353,7 +486,21 @@ describe('useAnalysisHistory', () => {
         expect.objectContaining({ tag: 'retry-failed' }),
       )
       expect(mocks.loadQueue).toHaveBeenCalled()
-      expect(mocks.loadActiveAnalyses).toHaveBeenCalled()
+      expect(mocks.loadAnalysisTasks).toHaveBeenCalled()
+      expect(mocks.syncActiveTask).toHaveBeenCalled()
+    })
+
+    it('一键重试 count=0：info 提示，不弹「已启动」通知、不接管轮询', async () => {
+      const h = setup()
+      mocks.post.mockResolvedValue({ data: { message: '没有失败的记录', count: 0 } })
+
+      await h.retryAllFailed()
+
+      expect(mocks.message.info).toHaveBeenCalledWith('没有失败的记录')
+      expect(mocks.requestAndNotify).not.toHaveBeenCalled()
+      expect(mocks.loadAnalysisTasks).not.toHaveBeenCalled()
+      expect(mocks.syncActiveTask).not.toHaveBeenCalled()
+      expect(h.retryingAll.value).toBe(false)
     })
 
     it('清空失败记录：期间 clearingFailed 为 true，失败也复位', async () => {
@@ -402,6 +549,60 @@ describe('useAnalysisHistory', () => {
         expect(click).toHaveBeenCalled()
         expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock')
         expect(mocks.message.success).toHaveBeenCalledWith('已导出 CSV')
+        expect(mocks.message.warning).not.toHaveBeenCalled()
+      } finally {
+        createSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('导出时日期筛选同样发送带时区 ISO', async () => {
+      const h = setup()
+      h.historyStartDate.value = new Date(2026, 0, 5).getTime()
+      h.historyEndDate.value = new Date(2026, 0, 5).getTime()
+      const blob = new Blob(['a,b'], { type: 'text/csv' })
+      mocks.get.mockResolvedValue({ data: blob })
+      vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:mock'), revokeObjectURL: vi.fn() })
+      const realCreate = document.createElement.bind(document)
+      const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+        const el = realCreate(tag) as HTMLAnchorElement
+        if (tag === 'a') el.click = vi.fn()
+        return el
+      })
+
+      try {
+        await h.exportHistoryCsv()
+
+        const call = mocks.get.mock.calls.find((c) => c[0] === '/ai/history/export')
+        expect(call?.[1]?.params).toEqual({
+          start_date: new Date(2026, 0, 5, 0, 0, 0, 0).toISOString(),
+          end_date: new Date(2026, 0, 5, 23, 59, 59, 999).toISOString(),
+        })
+      } finally {
+        createSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('筛选结果超过 10000 条时提示只导出前 10000 条', async () => {
+      const h = setup()
+      h.historyTotal.value = 10001
+      const blob = new Blob(['a,b'], { type: 'text/csv' })
+      mocks.get.mockResolvedValue({ data: blob })
+      vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:mock'), revokeObjectURL: vi.fn() })
+      const realCreate = document.createElement.bind(document)
+      const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+        const el = realCreate(tag) as HTMLAnchorElement
+        if (tag === 'a') el.click = vi.fn()
+        return el
+      })
+
+      try {
+        await h.exportHistoryCsv()
+
+        expect(mocks.message.warning).toHaveBeenCalledWith(
+          '当前筛选结果超过 10000 条，CSV 仅导出前 10000 条',
+        )
       } finally {
         createSpy.mockRestore()
         vi.unstubAllGlobals()

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { overallAvgMs, type ModelStatItem } from '@/api/aiModelStats'
-import { predictEta } from '@/utils/taskLabel'
+import { TASK_TYPE_ICONS, TASK_TYPE_LABELS, predictEta, taskTypeTagColor } from '@/utils/taskLabel'
 import type { UnifiedTask } from '@/types/task'
 
 function task(partial: Partial<UnifiedTask>): UnifiedTask {
@@ -44,6 +44,22 @@ describe('predictEta', () => {
   it('采集任务仍按速率外推（不受平均耗时影响）', () => {
     const text = predictEta(task({ type: 'scraper', done: 30, target: 60 }), 10_000)
     expect(text).toBe('1 分钟')
+  })
+
+  it('组合分析（multi_analyze）同样按「平均耗时 × 未完成组合数」预测', () => {
+    const text = predictEta(task({ type: 'multi_analyze', done: 40, target: 100 }), 10_000)
+    expect(text).toBe('10 分钟')
+  })
+})
+
+describe('任务类型元数据（新增类型不能漏配）', () => {
+  it('multi_analyze 与 phash_backfill 有中文标签、图标与标签色', () => {
+    expect(TASK_TYPE_LABELS.multi_analyze).toBe('组合分析')
+    expect(TASK_TYPE_LABELS.phash_backfill).toBe('近似重复回填')
+    expect(TASK_TYPE_ICONS.multi_analyze).toBeTruthy()
+    expect(TASK_TYPE_ICONS.phash_backfill).toBeTruthy()
+    expect(taskTypeTagColor('multi_analyze')).not.toBe('gray')
+    expect(taskTypeTagColor('phash_backfill')).not.toBe('gray')
   })
 })
 

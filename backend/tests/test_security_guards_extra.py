@@ -37,6 +37,13 @@ class TestDestructiveRouteMatching:
         assert is_destructive_route(
             "POST", "/api/face-scan/cluster/groups/3/create-person"
         )
+        # 批量/单图/重试/重打标签分析入口（可能触发自动物理删除）
+        assert is_destructive_route("POST", "/api/ai/batch-analyze")
+        assert is_destructive_route("POST", "/api/ai/analyze/insp-1")
+        assert is_destructive_route("POST", "/api/ai/retry/insp-1")
+        assert is_destructive_route("POST", "/api/ai/retry-all-failed")
+        assert is_destructive_route("POST", "/api/ai/history/batch-retry")
+        assert is_destructive_route("POST", "/api/ai/retag/5")
 
     def test_non_destructive_routes_do_not_match(self):
         # 可恢复操作与读接口不进清单

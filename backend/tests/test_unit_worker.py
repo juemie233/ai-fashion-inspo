@@ -28,6 +28,7 @@ from sqlalchemy import select
 from app.database import async_session
 from app.models.service_heartbeat import ServiceHeartbeat
 from app.models.task import TaskQueue
+from app.models.task_run_log import TaskRunLog
 from app.services.task_runners.common import PermanentTaskError, RecoverableTaskError
 from app.worker import (
     _claim_next_task,
@@ -667,6 +668,55 @@ async def test_failure_does_not_override_cancel(handlers):
     assert row.error == "用户取消"
 
 
+async def test_failure_after_pause_clears_claim_and_releases_gpu_mutex(handlers):
+    """暂停后旧协程抛异常退出：也要清 claimed_by（否则暂停收尾信号丢失、GPU 互斥被占住）。"""
+    async def _pause_then_fail(db, task):
+        row = await db.get(TaskQueue, task.id)
+        row.status = "paused"
+        row.paused_at = utcnow()
+        await db.commit()
+        raise PermanentTaskError("暂停后的尾部异常")
+
+    handlers(_pause_then_fail)
+    tid = await _task(
+        status="running", claimed_by="w-pause", heartbeat_at=utcnow()
+    )
+    gpu_pending = await _task(type_="image_gen")
+
+    await _run_task(tid, "w-pause")
+
+    row = await _get(tid)
+    assert row.status == "paused"  # 保留外部暂停状态
+    assert row.claimed_by is None  # 旧协程退出即清认领，恢复/删除不再 409
+    assert row.heartbeat_at is None
+    assert await _claim_next_task("w-new") == gpu_pending  # 互斥已释放
+
+
+async def test_cancel_while_paused_clears_claim(handlers):
+    """旧协程在 paused 状态被取消（看门狗/关闭）：退出前清 claimed_by，避免心跳续租永久占互斥。"""
+    started = asyncio.Event()
+
+    async def _pause_then_hang(db, task):
+        row = await db.get(TaskQueue, task.id)
+        row.status = "paused"
+        await db.commit()
+        started.set()
+        await asyncio.Event().wait()
+
+    handlers(_pause_then_hang)
+    tid = await _task(status="running", claimed_by="w-pause", heartbeat_at=utcnow())
+    runner = asyncio.create_task(_run_task(tid, "w-pause"))
+    await started.wait()
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+
+    row = await _get(tid)
+    assert row.status == "paused"
+    assert row.claimed_by is None
+    assert row.heartbeat_at is None
+
+
 async def test_finish_log_failure_does_not_overwrite_success(handlers, monkeypatch):
     """台账收尾失败不能把已提交的 success 覆盖成 failed。"""
     import app.worker as w
@@ -741,3 +791,301 @@ async def test_shutdown_release_tasks_does_not_consume_retry():
         hb = await db.get(ServiceHeartbeat, "w-shutdown")
         assert hb is None
 
+
+async def test_shutdown_release_clears_paused_and_cancelled_claims():
+    """正常退出时本 worker 名下的 paused/cancelled 认领也要清（协程已被取消回收）。"""
+    paused = await _task(
+        status="paused", claimed_by="w-shutdown", heartbeat_at=utcnow()
+    )
+    cancelled = await _task(
+        status="cancelled", claimed_by="w-shutdown", heartbeat_at=utcnow()
+    )
+    other = await _task(
+        status="paused", claimed_by="w-other", heartbeat_at=utcnow()
+    )
+
+    await _shutdown_release_tasks("w-shutdown")
+
+    paused_row = await _get(paused)
+    assert paused_row.status == "paused"  # 保持状态，仅解锁
+    assert paused_row.claimed_by is None
+    assert paused_row.heartbeat_at is None
+    cancelled_row = await _get(cancelled)
+    assert cancelled_row.status == "cancelled"
+    assert cancelled_row.claimed_by is None
+    other_row = await _get(other)
+    assert other_row.claimed_by == "w-other"  # 不动别的 worker
+
+
+# ── GPU 互斥：paused/cancelled 旧协程仍在当前 chunk 里跑 ──
+
+
+async def test_claim_paused_gpu_task_with_fresh_claim_blocks_mutex():
+    """暂停只改状态；旧协程仍可能卡在 Ollama 推理里，paused+claimed_by+心跳新鲜必须占 GPU 互斥。"""
+    await _task(
+        type_="batch_analyze", status="paused", claimed_by="w-old", heartbeat_at=utcnow()
+    )
+    gpu_pending = await _task(type_="image_gen")
+    light = await _task(type_="deduplicate")
+
+    assert await _claim_next_task("w-new") == light
+    assert (await _get(gpu_pending)).status == "pending"
+
+
+async def test_claim_cancelled_gpu_task_with_fresh_claim_blocks_mutex():
+    """取消接口只改状态；旧协程尚未退出前 cancelled+claimed_by+心跳新鲜同样占互斥。"""
+    await _task(
+        type_="quality_check", status="cancelled", claimed_by="w-old", heartbeat_at=utcnow()
+    )
+    gpu_pending = await _task(type_="vector_backfill")
+
+    assert await _claim_next_task("w-new") is None
+    assert (await _get(gpu_pending)).status == "pending"
+
+
+async def test_claim_expired_paused_gpu_claim_does_not_block_mutex():
+    """心跳过期视为执行者已死：不再占互斥（随后由 _reset_stale_tasks 清认领信息）。"""
+    old = utcnow() - timedelta(seconds=600)
+    await _task(
+        type_="batch_analyze", status="paused", claimed_by="w-dead", heartbeat_at=old
+    )
+    gpu_pending = await _task(type_="image_gen")
+
+    assert await _claim_next_task("w-new") == gpu_pending
+
+
+async def test_claim_paused_light_task_does_not_block_gpu():
+    """非 GPU 任务的 paused+claimed_by 不应误占 GPU 互斥组。"""
+    await _task(
+        type_="f2_import", status="paused", claimed_by="w-old", heartbeat_at=utcnow()
+    )
+    gpu_pending = await _task(type_="face_scan")
+
+    assert await _claim_next_task("w-new") == gpu_pending
+
+
+async def test_claim_releases_mutex_after_paused_ack_clears_claim():
+    """旧协程退出并清掉 claimed_by（暂停确认）后，GPU 互斥立即释放。"""
+    paused_id = await _task(
+        type_="batch_analyze", status="paused", claimed_by="w-old", heartbeat_at=utcnow()
+    )
+    gpu_pending = await _task(type_="image_gen")
+    assert await _claim_next_task("w-new") is None
+
+    async with async_session() as db:
+        row = await db.get(TaskQueue, paused_id)
+        row.claimed_by = None
+        row.heartbeat_at = None
+        await db.commit()
+
+    assert await _claim_next_task("w-new") == gpu_pending
+
+
+async def test_write_heartbeat_sync_refreshes_paused_claimed_tasks():
+    """心跳覆盖 paused/cancelled+claimed_by：旧协程收尾期间保持「存活」证据。"""
+    import sqlite3
+
+    from app.config import settings
+
+    paused = await _task(
+        type_="batch_analyze", status="paused", claimed_by="w1", heartbeat_at=None
+    )
+    acked = await _task(
+        type_="batch_analyze", status="paused", claimed_by=None, heartbeat_at=None
+    )
+    other = await _task(
+        type_="batch_analyze", status="paused", claimed_by="w2", heartbeat_at=None
+    )
+    conn = sqlite3.connect(str(settings.db_file_path))
+    try:
+        _write_heartbeat_sync("w1", conn)
+    finally:
+        conn.close()
+
+    assert (await _get(paused)).heartbeat_at is not None
+    assert (await _get(acked)).heartbeat_at is None
+    assert (await _get(other)).heartbeat_at is None
+
+
+# ── 僵尸 paused/cancelled + claimed_by 回收 ──
+
+
+async def test_reset_stale_clears_zombie_paused_claim_and_finalizes_log():
+    """worker 崩溃遗留 paused+claimed_by：心跳超时后清认领（保持 paused）并收尾台账。"""
+    old = utcnow() - timedelta(seconds=600)
+    tid = await _task(
+        type_="batch_analyze", status="paused", claimed_by="w-dead", heartbeat_at=old
+    )
+    fresh = await _task(
+        type_="batch_analyze", status="paused", claimed_by="w-live", heartbeat_at=utcnow()
+    )
+    async with async_session() as db:
+        db.add(
+            TaskRunLog(
+                task_id=tid,
+                task_type="batch_analyze",
+                attempt=0,
+                started_at=old,
+                status="running",
+            )
+        )
+        await db.commit()
+
+    await _reset_stale_tasks()
+
+    row = await _get(tid)
+    assert row.status == "paused"  # 保持暂停态，等待用户恢复/删除
+    assert row.claimed_by is None
+    assert row.heartbeat_at is None
+    fresh_row = await _get(fresh)
+    assert fresh_row.claimed_by == "w-live"  # 正常收尾窗口（心跳新鲜）不动
+    assert fresh_row.heartbeat_at is not None
+
+    async with async_session() as db:
+        logs = (
+            await db.execute(select(TaskRunLog).where(TaskRunLog.task_id == tid))
+        ).scalars().all()
+    assert len(logs) == 1
+    assert logs[0].status == "failed"
+    assert logs[0].finished_at is not None
+    assert "心跳超时" in (logs[0].error or "")
+
+
+async def test_reset_stale_clears_zombie_cancelled_claim():
+    """worker 崩溃遗留 cancelled+claimed_by：清认领信息但保持 cancelled 终态。"""
+    old = utcnow() - timedelta(seconds=600)
+    tid = await _task(
+        type_="face_scan", status="cancelled", claimed_by="w-dead", heartbeat_at=old
+    )
+
+    await _reset_stale_tasks()
+
+    row = await _get(tid)
+    assert row.status == "cancelled"
+    assert row.claimed_by is None
+    assert row.heartbeat_at is None
+
+
+# ── 可恢复错误重试耗尽：台账 failed + failed 广播 ──
+
+
+async def test_run_task_recoverable_exhausted_marks_failed_and_broadcasts(handlers, monkeypatch):
+    """RecoverableTaskError 重试耗尽：任务 failed、台账 failed、广播 failed（不再固定 retry）。"""
+    import app.worker as w
+
+    events: list[tuple[str, str | None]] = []
+
+    async def _capture(task, event, **kwargs):
+        events.append((event, kwargs.get("error")))
+
+    monkeypatch.setattr(w, "_broadcast_task_event", _capture)
+
+    async def _recoverable(db, task):
+        raise RecoverableTaskError("读取 Ollama 响应失败: connection reset by peer")
+
+    handlers(_recoverable)
+    tid = await _task(status="running", claimed_by="w1", retry_count=2, max_retries=2)
+
+    await _run_task(tid)
+
+    row = await _get(tid)
+    assert row.status == "failed"
+    assert row.next_retry_at is None
+    assert "读取 Ollama 响应失败" in (row.error or "")
+    assert [event for event, _ in events] == ["running", "failed"]
+    assert events[-1][1] and "读取 Ollama 响应失败" in events[-1][1]
+
+    async with async_session() as db:
+        logs = (
+            await db.execute(select(TaskRunLog).where(TaskRunLog.task_id == tid))
+        ).scalars().all()
+    assert len(logs) == 1
+    assert logs[0].status == "failed"
+    assert logs[0].finished_at is not None
+    assert "读取 Ollama 响应失败" in (logs[0].error or "")
+
+
+async def test_run_task_recoverable_not_exhausted_logs_retry_without_failed_event(
+    handlers, monkeypatch
+):
+    """未耗尽：台账写 retry、任务回 pending，且不广播 failed（与成功/失败路径区分）。"""
+    import app.worker as w
+
+    events: list[str] = []
+
+    async def _capture(task, event, **kwargs):
+        events.append(event)
+
+    monkeypatch.setattr(w, "_broadcast_task_event", _capture)
+
+    async def _recoverable(db, task):
+        raise RecoverableTaskError("Ollama 暂时不可用")
+
+    handlers(_recoverable)
+    tid = await _task(status="running", claimed_by="w1", retry_count=0, max_retries=2)
+
+    await _run_task(tid)
+
+    row = await _get(tid)
+    assert row.status == "pending"
+    assert row.retry_count == 1
+    assert events == ["running"]  # 只广播 running；重试回 pending 不广播 failed
+    async with async_session() as db:
+        logs = (
+            await db.execute(select(TaskRunLog).where(TaskRunLog.task_id == tid))
+        ).scalars().all()
+    assert len(logs) == 1
+    assert logs[0].status == "retry"
+
+
+async def test_run_task_generic_recoverable_exhausted_matches_recoverable_path(
+    handlers, monkeypatch
+):
+    """通用异常按关键词判可恢复、重试耗尽：与 RecoverableTaskError 分支同样写 failed 并广播。"""
+    import app.worker as w
+
+    events: list[str] = []
+
+    async def _capture(task, event, **kwargs):
+        events.append(event)
+
+    monkeypatch.setattr(w, "_broadcast_task_event", _capture)
+
+    async def _read_error(db, task):
+        raise RuntimeError("读取 Ollama 响应失败: remote protocol error")
+
+    handlers(_read_error)
+    tid = await _task(status="running", claimed_by="w1", retry_count=2, max_retries=2)
+
+    await _run_task(tid)
+
+    row = await _get(tid)
+    assert row.status == "failed"
+    assert events == ["running", "failed"]
+    async with async_session() as db:
+        logs = (
+            await db.execute(select(TaskRunLog).where(TaskRunLog.task_id == tid))
+        ).scalars().all()
+    assert len(logs) == 1
+    assert logs[0].status == "failed"
+
+
+async def test_fail_stalled_task_clears_claim_when_task_already_paused():
+    """看门狗收尾遇到已被外部暂停的任务：清认领解锁恢复/互斥，但保留暂停状态与错误。"""
+    from app.worker import _fail_stalled_task
+
+    tid = await _task(
+        status="paused", type_="batch_analyze", claimed_by="w-test", heartbeat_at=utcnow()
+    )
+    async with async_session() as db:
+        row = await db.get(TaskQueue, tid)
+        row.error = "保留的外部错误信息"
+        await db.commit()
+
+    await _fail_stalled_task(tid)
+
+    row = await _get(tid)
+    assert row.status == "paused"  # 不改外部暂停状态
+    assert row.error == "保留的外部错误信息"  # 不覆盖外部错误
+    assert row.claimed_by is None
+    assert row.heartbeat_at is None

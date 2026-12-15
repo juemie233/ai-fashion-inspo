@@ -22,13 +22,22 @@ export interface TaskInfo {
   progress: number
   total: number
   done: number
-  result: { success_count?: number; failed_count?: number } | null
+  /** 完整结果（终态走 GET /tasks/{id}/result 补拉；列表/轮询只给 result_summary） */
+  result: {
+    success_count?: number
+    failed_count?: number
+    auto_deleted?: number
+    unavailable?: number
+    [key: string]: unknown
+  } | null
   error: string | null
   retry_count: number
   max_retries: number
   next_retry_at: string | null
   created_at: string
   updated_at: string
+  /** 认领执行器标识：paused 且非空表示执行器仍在暂停收尾（恢复/删除会 409） */
+  claimed_by?: string | null
 }
 
 /** 排队中素材 */
@@ -70,7 +79,7 @@ export interface MultiAnalyzeParams {
   models: string[]
   /** 提示词版本 ID 列表（0 = 当前默认提示词） */
   promptIds: number[]
-  /** 是否把标签合并到素材（组合分析默认 false） */
+  /** 是否把标签合并到素材；组合分析始终为 false（后端拒绝 apply_tags=true） */
   applyTags: boolean
 }
 

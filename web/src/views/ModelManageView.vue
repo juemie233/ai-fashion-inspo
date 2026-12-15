@@ -36,7 +36,8 @@ onMounted(() => {
   <div class="model-page">
     <h2 class="page-title">AI 模型管理</h2>
 
-    <a-tabs v-model:active-key="activeTab" type="line">
+    <!-- lazy-load：隐藏 tab 首次进入前不挂载；标签分析面板再加 v-if，切走后卸载并停止轮询 -->
+    <a-tabs v-model:active-key="activeTab" type="line" lazy-load>
       <a-tab-pane key="models" title="模型管理">
         <ModelListPanel />
       </a-tab-pane>
@@ -44,7 +45,7 @@ onMounted(() => {
         <ReviewPanel />
       </a-tab-pane>
       <a-tab-pane key="queue" title="标签分析">
-        <AnalysisPanel />
+        <AnalysisPanel v-if="activeTab === 'queue'" />
       </a-tab-pane>
       <a-tab-pane key="settings" title="参数调优">
         <SettingsPanel />

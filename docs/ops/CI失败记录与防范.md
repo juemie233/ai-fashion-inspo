@@ -51,6 +51,16 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-15｜本地门禁：批量 AI 分析修复批次新增导出类型成死代码
+
+- **运行**：本地 `bash scripts/ci/test.sh`（批量/组合分析审查修复批次，未产生远端 run 链接）。
+- **失败 job/step**：第 11 项前端死代码基线；`前端新增死代码 1 条：src/api/tasks.ts - UnifiedTasksParams (used in module)`。
+- **根因**：`fetchUnifiedTasks` 的查询参数类型 `UnifiedTasksParams` 只在 `tasks.ts` 内部使用，却被 `export`，被 ts-prune 记为无外部消费者的死导出。
+- **修复**：去掉 `export`，保留模块内类型；重跑门禁通过（14/16，按改动范围跳过 browser-extension/face-service；后端、前端、移动端与文档生成物/漂移均通过）。
+- **验证**：`bash scripts/ci/test.sh` 退出码 0；`npx vue-tsc --noEmit`、全量后端 pytest、全量前端 vitest 均通过。
+- **防复发**：只在本模块使用的类型/常量不要 `export`；新增导出前先确认跨文件消费者，或直接由门禁的 ts-prune 基线拦截。`scripts/ci/tsprune-baseline.txt` 基线只减不增，不为新代码加豁免。
+- **同类瞬时失败**：同批次另一次门禁运行中，另一会话正在写入 `web/src/composables/useModelFaceRegister.ts` 与其 race 测试，导致该测试瞬时 5 例失败；待写入落盘后定点与全量重跑均通过，非本批代码回归，按「并发会话文件写入中」记录。
+
 ### 2026-12-15｜本地门禁：人脸注册上传属性改动未过 Prettier
 
 - **运行**：本地 `bash scripts/ci/test.sh`（人脸审查修复批次，未产生远端 run 链接）。
