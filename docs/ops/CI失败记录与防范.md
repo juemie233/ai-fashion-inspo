@@ -51,6 +51,14 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-15｜本地门禁：人脸注册上传属性改动未过 Prettier
+
+- **运行**：本地 `bash scripts/ci/test.sh`（人脸审查修复批次，未产生远端 run 链接）。
+- **失败 job/step**：前端格式检查；`[warn] web/src/components/person/detail/PersonBloggerFaceRegister.vue` / `[fail] 上面列出的文件未按 prettier 格式化`。
+- **根因**：为修复「上传选图自动 POST」新增 `:auto-upload="false"` 后漏跑该文件 Prettier；类型检查与单测均通过，仅格式门禁拦截。
+- **修复**：对该文件执行 `npx prettier --write`；重跑门禁 15/16 通过（含后端 pytest/前端 vitest/face-service 存储测试/文档生成与漂移）。
+- **防复发**：前端改动提交前对本次改动文件逐个跑 Prettier（或依赖 lint-staged），不能只看 `vue-tsc`/vitest 结果。
+
 ### 2026-12-13｜run #49097918859｜backend：文档漂移把运行时数据库当成仓库文件
 
 - **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/49097918859 ；失败 job：`后端（lint / 迁移 / pytest 全量）`，失败 step：`文档漂移（手写文档引用的路径 / 端点）`（第 11 步）。
