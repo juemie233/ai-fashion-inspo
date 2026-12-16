@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import select
 
 from app.database import async_session
-from app.models.inspiration import Inspiration
+from app.models.inspiration import AIAnalysisLog, AIAnalysisTag, Inspiration
 from app.models.tag import InspirationTag, Tag, TagAlias
 from app.models.tag_history import TagHistory
 from app.services.tag_color_strip import (
@@ -80,6 +80,19 @@ async def test_build_prefixes_sorted_by_length(client):
         prefixes = await build_color_prefixes(db)
 
     assert prefixes[:2] == ["米白色", "白色"]
+
+
+async def test_build_prefixes_excludes_bad_prefixes(client):
+    """单字颜色与「无/透明/浅色」等不能作为剥离前缀，避免产生残名。"""
+    await _tag("黑", "color")
+    await _tag("无", "color")
+    await _tag("透明", "color")
+    await _tag("浅色", "color")
+    await _tag("黑色", "color")
+
+    async with async_session() as db:
+        prefixes = await build_color_prefixes(db)
+    assert prefixes == ["黑色"]
 
 
 # ── dry-run / apply ──
@@ -236,6 +249,46 @@ async def test_apply_writes_history(client):
         rows = (await db.execute(select(TagHistory).where(TagHistory.batch_id == batch_id))).scalars().all()
 
     assert rows, "颜色剥离必须留下可回滚的操作历史"
+
+
+async def test_apply_preserves_ai_extracted_snapshots_on_merge(client):
+    """合并源标签删除时，不能级联丢历史快照：重指向基础单品并补独立颜色快照。"""
+    ids = await _prepare_scene()
+    async with async_session() as db:
+        log = AIAnalysisLog(
+            inspiration_id="ci2",
+            model_name="m",
+            log_type="analysis",
+            raw_response='{"items": [{"type": "蓝色尖头高跟鞋", "color": "蓝色"}]}',
+        )
+        db.add(log)
+        await db.flush()
+        db.add(
+            AIAnalysisTag(
+                log_id=log.id, tag_id=ids["strip_b"], confidence=0.8
+            )
+        )
+        await db.commit()
+        log_id = log.id
+
+    async with async_session() as db:
+        await apply_color_strip(db, category="item_type")
+
+    async with async_session() as db:
+        rows = (
+            await db.execute(
+                select(Tag.name, Tag.category)
+                .join(AIAnalysisTag, AIAnalysisTag.tag_id == Tag.id)
+                .where(AIAnalysisTag.log_id == log_id)
+            )
+        ).all()
+        source_exists = (
+            await db.execute(select(Tag.id).where(Tag.id == ids["strip_b"]))
+        ).scalar_one_or_none()
+    names = {name for name, _category in rows}
+    assert "尖头高跟鞋" in names
+    assert "蓝色" in names
+    assert source_exists is None
 
 
 async def test_fetch_link_map_chunks_large_id_lists(client):

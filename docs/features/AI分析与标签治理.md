@@ -1,6 +1,6 @@
 # AI 分析与标签治理说明
 
-> **状态**：现行｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
+> **状态**：现行（2026-12-16 标签体系迁移：item_feature / 颜色拆分）｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
 > **一句话**：素材入库后由本地 Ollama 视觉模型提取标签并落库；标签通过别名 / 合并 / 批量编辑 / 健康扫描 / 聚类治理；质量审核与负样本初筛器形成「判定 → 纠错 → 学习」闭环。
 > **前提**：所有推理在本机完成，素材不出内网；模型与提示词均按模型隔离配置。
 
@@ -60,9 +60,10 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 
 - **容错解析**（`ai_parser.py`）：兼容模型常见的畸形输出——注释、Python set、裸词数组、单引号、截断 JSON；
 - **标签标准化**（`ai_tag_saver.py`）：名称归一化（全角→半角、去空白/标点、小写比较）、颜色词映射、裸单品词过滤、按名称查找或创建；
+- **类别映射（2026-12-16）**：`items.features` → `item_feature`（其中 `格纹/条纹/碎花` → `material`）；`body_part` 保留给真正的身体部位/穿着方式（人工维护）；`item_type` 颜色前缀拆成独立的 `color` 关联（有数据库颜色词表时用最长前缀优先匹配，无数据库时用内置常用色兜底）；历史 `wear_style` 兼容归入 `item_feature`；
 - **关联去重**：同一素材同一标签只保留一条，竞态用 SQLite `INSERT ... ON CONFLICT` 处理；
 - **主色**：模型返回的 `dominant_colors` 清洗后写回 `inspirations.dominant_colors`（JSON 数组字符串）；
-- **日志**：每次分析写 `ai_analysis_log`（`log_type=analysis`），含 `raw_response`、`prompt_version`、`model_version`、`processing_time_ms`、`error`；关联 `ai_analysis_tag` 快照。
+- **日志**：每次分析写 `ai_analysis_log`（`log_type=analysis`），含 `raw_response`、`prompt_version`、`model_version`、`processing_time_ms`、`error`；关联 `ai_extracted_tags` 快照（历史代码/文档中的 `ai_analysis_tag` 为旧称，表名以 ORM `AIAnalysisTag.__tablename__` 为准）。
 
 ### 2.4 分析队列与历史
 
@@ -134,13 +135,32 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 
 ### 4.1 数据模型
 
-- `tags`：名称、分类、颜色、排序、别名、使用计数；
-- `inspiration_tags`：素材-标签关联 + `confidence`（AI 判定置信度）;
+- `tags`：名称、分类、排序、别名、层级、描述与 `is_legacy` 标记（无独立使用计数字段，使用次数实时聚合）；
+- `inspiration_tags`：素材-标签关联 + `confidence`（字段级规则权重，不是模型校准概率）;
 - `tag_history`：写操作前后快照，支持单条回滚；
 - `tag_corrections`：AI 打标纠错（多标 / 类别错 / 名称不规范），用于聚合纠错率；
-- `tag_alias`：同义词归一化到主标签。
+- `tag_aliases`：同义词归一化到主标签（历史文档曾误写为 `tag_alias`）。
 
-**分类**是自由字符串，前端约定映射为：风格 / 单品 / 颜色 / 穿着方式 / 版型 / 季节 / 属性 / 氛围 / 设计细节 / 表情 / 自定义（真源在 `mobile/constants/labels.ts` 与 Web 对应表）。
+**分类**是自由字符串，当前约定 13 类（真源为 `shared/types/inspiration.ts` 的 `TAG_CATEGORIES` / `TAG_CATEGORY_LABELS`，Web/Mobile 均从该真源展开）：
+
+| 类别 | 中文名 | 说明 |
+| --- | --- | --- |
+| `style` | 风格 | 风格体系 |
+| `item_type` | 单品 | 基础单品名（不再带颜色前缀，颜色走 `color` 关联） |
+| `color` | 颜色 | 颜色/复合颜色词 |
+| `item_feature` | 单品特征 | `items.features` 的规范类别（2026-12-16 新增） |
+| `design_detail` | 款式细节 | 袖型/领型/腰位/口袋等整体设计细节 |
+| `material` | 面料 | 面料/材质/质感；`格纹/条纹/碎花` 归此类 |
+| `fit` | 版型 | 合身度与整体轮廓 |
+| `attribute` | 属性 | 图片属性 |
+| `body_part` | 身体部位/穿着方式 | 保留给真正的身体部位/穿着方式，人工维护，AI 不输出 |
+| `atmosphere` | 氛围 | 环境氛围 |
+| `expression` | 模特表情 | 表情 |
+| `leg_posture` | 腿部姿态 | 可验证的腿部关系词 |
+| `outfit` | 穿搭大标签 | 人工/合集精选层 |
+| `free` | 自定义 | 自由标签 |
+
+> 当前库没有 `season` 类别；旧文档中的「季节」已删除。`body_part` 历史上被 `items.features` 占满（2026-12-16 审计 9,903 个），迁移后其历史词分别进入 `item_feature` / `material` / `item_type`（见 [标签体系第一步审计](标签体系第一步审计-2026-12-16.md)）。
 
 ### 4.2 治理操作
 
@@ -154,14 +174,15 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | 自动聚类 | `tag_cluster.py`、`POST /clusters/scan`、`/clusters/apply` | 名称相似优先 + 共现辅助；只产建议，人工确认后应用 |
 | 网络分析 | `tag_graph.py`、`POST /network/analyze` | 标签传播社区发现、度/介数中心度、桥接节点；支持暂停续算 |
 | 效果分析 | `tag_effect.py`、`/effect/*` | 热度升降、组合排行、覆盖度、来源分布 |
-| 颜色剥离 | `tag_color_strip.py`、`/color-strip/*` | `item_type` 中的颜色前缀剥离 + 撞名合并 |
+| 颜色剥离 | `tag_color_strip.py`、`/color-strip/*` | `item_type` 中的颜色前缀剥离 + 撞名合并 + 补建独立 `color` 关联 |
 | 纠错反馈 | `tag_correction_service.py` | 详情页「标错了 / 漏标了」落库，供质量看板统计 |
+| 标签体系迁移 | `tag_taxonomy_migration.py`、`backend/scripts/migrate_tag_taxonomy.py` | `body_part` 清理（features→item_feature、图案→material、基础单品→item_type）+ 颜色剥离；支持 dry-run |
 
 > 上表是**能力总览**；每个能力的页面交互、API 契约、表结构与验收标准见 [高级标签管理页面](高级标签管理页面.md)。
 
 ### 4.3 标签规模与性能约束
 
-- 标签库 **2 万+**（2.2 万~2.3 万量级），`GET /api/tags` 一次约 **4.3 MB / 8 秒**；
+- 标签库 **约 1.8 万**（2026-12-16 迁移后 17,876 个；迁移前只读审计为 25,181 个；其中 `item_feature` / `item_type` 长尾占大头），`GET /api/tags` 一次约 **4.3 MB / 8 秒**（2026-11 实测量级，迁移后会随标签数下降）；
 - 移动端与 Web 都走**会话级缓存**，避免重复下载；
 - 移动端标签墙必须虚拟列表 + 默认 60 条 + 搜索最多 200 条，否则 JS 线程阻塞导致 ANR；
 - 批量合并走 `merge-batch`（一次请求代替 N 次），SQLite `IN(...)` 分片（默认 500）避免变量上限。
@@ -224,3 +245,19 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **组合/视频不可用可观测**：任务 result 增加 `success_count/failed_count/already_analyzed/unavailable/skipped_by_inflight/total_requested/prompt_fallbacks/auto_delete_no_content` 等字段；`auto_deleted/unavailable` 会在完成提示与任务中心摘要中展示。
 - **提交入口串行化**：API 单进程内 `/ai/analyze`、`/ai/batch-analyze`、`/ai/retry*`、`/ai/history/batch-retry`、`/ai/retag` 的「查 inflight → 建任务」经进程内 `asyncio.Lock` 串行，避免并发提交同时通过检查；跨进程/多实例部署仍需后续用素材级领取表或唯一约束兜底。
 - **解析与配置/恢复口径补充**：解析器保留 Prompt/校验白名单认可的纯英文时尚词（`Lolita`/`CleanFit`/`Oversized` 等）；图片模型判定「无穿搭内容」的合法全空 payload 会清掉旧 AI 标签（解析失败/全被合规规则过滤仍保留旧标签）；组合分析的已完成项按 `AIAnalysisLog.task_id` 隔离（旧 NULL 日志才回退时间窗口），并发任务只有分析上下文重叠时才互相让位；零标签成功组合不参与推荐；Prompt/版本历史 JSON 使用原子替换写入并串行版本追加。
+
+---
+
+## 9. 2026-12-16 标签体系迁移实施
+
+依据 [标签体系第一步审计](标签体系第一步审计-2026-12-16.md)，已执行一次数据迁移（脚本 `backend/scripts/migrate_tag_taxonomy.py`，支持 `--apply` / 默认 dry-run；无表结构变更）：
+
+- **body_part 清理**：共调整 9,936 个标签类别：`item_feature` 9,760、`item_type` 173（含 33 个原本落在 design_detail/material/fit 的单品基础名）、`material` 3（格纹/条纹/碎花）。`body_part` 类别保留在契约中，但当前无标签（留给真正的身体部位/穿着方式，人工维护）。
+- **颜色拆分**：`item_type` 颜色前缀剥离 3 轮（处理「粉色豹纹连衣裙」这类叠加前缀）：重命名 3,078、合并 7,305、重指向 99,126 条关联、补建独立 `color` 关联 9,129 条；`item_type` 标签数 13,080 → 5,948。
+- **历史快照保护**：合并删除颜色前缀源标签前，先把 `ai_extracted_tags` 快照迁移到基础单品并补颜色标签快照；快照数 1,109,377 → 1,114,236，没有因标签合并丢失历史。
+- **保留待人工确认的 11 个 item_type**（基础词在 design_detail/style，属于保护词，不做二次改类）：`白色短袖`、`深蓝色水手领`、`白色荷叶边裙摆`、`深蓝色泡泡袖`、`黑色短袖`、`白色水手领`、`黑色长袖`、`迷彩短袖`、`浅蓝色汉服`、`紫色水手领`、`米白色毛绒领`。
+- **最终类别分布**：item_feature 9,760、item_type 5,948、design_detail 1,150、material 384、color 339、outfit 67、fit 66、leg_posture 44、style 40、attribute 34、atmosphere 26、expression 18；标签总数 25,181 → 17,876（颜色合并删除 7,305 个源标签）。
+- **低使用标签不自动删除**：保持原标签不变；已用现有聚类算法（`threshold=0.75`、关闭共现加成）生成合并建议：共 1,652 组，其中 1,405 组含使用 ≤1 次标签，结果在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/low_usage_cluster_suggestions.json`，由人工确认后再应用。
+- **健康度扫描口径**：颜色拆分后，存量 `noncompliant` 只检查缺长度丝袜/无长度袜类泛称；`item_type` 的裸鞋/裸裙基础名不再因“没有颜色”被误报（颜色由独立 `color` 关联表达），验证仍按模型原始 type 执行。
+- **备份与恢复**：迁移前备份 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/pre_live_migration.db`；回滚时用该文件恢复数据库并重启后端/worker。
+- **后续动作**：本次迁移后必须重启后端与 worker，避免旧进程继续按旧类别写入；剩余 11 个保护词与低使用聚类建议由人工复核。迁移脚本/执行记录/审计导出都在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/`（本地数据，不入库）。

@@ -5,7 +5,7 @@
 
 import colorsys
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -19,6 +19,34 @@ from app.utils.tag_compliance import is_bare_garment_word
 from app.utils.tag_normalizer import is_similar_category_tag, normalize_tag_name
 
 logger = logging.getLogger(__name__)
+
+# 解析器无数据库时的颜色前缀兜底词表；带 db 的保存/分析路径会再合并当前
+# color 类别标签名（最长前缀优先）。这里刻意不包含格纹/条纹/碎花等图案词：
+# 它们按 2026-12-16 决定归 material，而不是颜色。
+_DEFAULT_COLOR_PREFIXES = {
+    "黑色", "白色", "灰色", "米色", "米白色", "银色", "金色", "透明", "透明色",
+    "红色", "粉色", "紫色", "蓝色", "绿色", "黄色", "橙色", "棕色", "卡其色",
+    "牛仔蓝", "海军蓝", "酒红", "酒红色", "肤色", "肉色", "裸色", "裸粉色",
+    "玫红色", "军绿色", "藏青色", "天蓝色", "香槟色", "香槟金色", "咖啡色",
+    "杏色", "青绿色", "蓝绿色", "蓝灰色", "灰蓝色", "紫红色", "粉紫色", "薄荷绿",
+    "橄榄绿", "墨绿色", "玫瑰金", "奶咖色", "本白色", "暖白色", "象牙白",
+    "雾蓝色", "烟灰色", "炭灰色", "雾灰色", "驼色", "焦糖色", "大红", "正红",
+    "宝蓝", "湖蓝", "荧光黄", "纯黑", "纯白", "黑白", "红白", "蓝白", "粉白",
+    "灰白", "米白", "藏青", "卡其", "军绿", "墨绿", "玫红", "暗红", "天蓝",
+    "水蓝", "嫩绿", "草绿", "牛油果绿", "雾霾蓝", "香芋紫",
+}
+for _modifier in ("浅", "深", "淡", "亮", "暗", "纯"):
+    for _color_char in ("黑", "白", "灰", "蓝", "粉", "紫", "绿", "黄", "棕", "红", "米", "金", "银"):
+        _DEFAULT_COLOR_PREFIXES.add(_modifier + _color_char)
+        _DEFAULT_COLOR_PREFIXES.add(_modifier + _color_char + "色")
+DEFAULT_COLOR_PREFIXES: tuple[str, ...] = tuple(
+    sorted(_DEFAULT_COLOR_PREFIXES, key=len, reverse=True)
+)
+
+# items.features 的规范类别：2026-12-16 起与 body_part 分离，改名为 item_feature；
+# 其中三个图案词按业务决定统一归 material（避免作为特征继续散落）。
+FEATURE_CATEGORY = "item_feature"
+_FEATURE_CATEGORY_OVERRIDES = {"格纹": "material", "条纹": "material", "碎花": "material"}
 
 
 def _as_list(value) -> list:
@@ -64,7 +92,7 @@ async def save_tags(db: AsyncSession, inspiration_id: str, data: dict) -> int:
     """
     # 先完整解析再清旧标签：解析失败/空结果时保留上一次 AI 标签，避免一次
     # 失败的分析把素材清空（历史快照仍在，但用户当前标签不应丢）。
-    extracted = list(iter_extracted_tags(data))
+    extracted = await iter_extracted_tags_for_db(db, data)
     if not extracted:
         if is_empty_tag_payload(data):
             await clear_ai_tags(db, inspiration_id)
@@ -89,18 +117,26 @@ async def save_tags(db: AsyncSession, inspiration_id: str, data: dict) -> int:
 # material / design_detail / features。此类裸词与独立 color 字段语义重复、
 # 无法体现颜色款式，落库前兜底丢弃（color 字段照常保留）。覆盖全部类别
 # 来源：item_type（type）、material（material 键）、design_detail、
-# body_part（items.features）。
+# item_feature（items.features，原 body_part）。
 
 
-def iter_extracted_tags(data: dict) -> Iterator[tuple[str, str, float]]:
+def iter_extracted_tags(
+    data: dict, *, color_prefixes: Sequence[str] | None = None
+) -> Iterator[tuple[str, str, float]]:
     """迭代 AI 分析结果中的 (标签名, 类别, 置信度)，按 (名称, 类别) 去重。
 
     快照和关联都依赖这个迭代器；同一标签被多个单品/多个键重复输出时只能落一次，
     否则标签统计翻倍、快照表还会撞 (log_id, tag_id) 唯一约束。
+
+    color_prefixes 提供「颜色词 → 独立 color 关联」的拆分词表；不传时使用内置
+    常用颜色词兜底。item_type 中匹配到颜色前缀时拆成基础单品名 + color 标签。
     """
+    prefixes = tuple(color_prefixes) if color_prefixes else DEFAULT_COLOR_PREFIXES
     seen: dict[tuple[str, str], tuple[str, str, float]] = {}
     order: list[tuple[str, str]] = []
-    for name, category, confidence in _iter_extracted_tags_raw(data):
+    for name, category, confidence in _iter_extracted_tags_raw(
+        data, color_prefixes=prefixes
+    ):
         key = (name, category)
         if key not in seen:
             seen[key] = (name, category, confidence)
@@ -111,7 +147,63 @@ def iter_extracted_tags(data: dict) -> Iterator[tuple[str, str, float]]:
         yield seen[key]
 
 
-def _iter_extracted_tags_raw(data: dict) -> Iterator[tuple[str, str, float]]:
+async def color_prefixes_for_db(db: AsyncSession) -> tuple[str, ...]:
+    """当前库 color 标签名 + 内置常用色的最长前缀词表。"""
+    from app.services.tag_color_strip import build_color_prefixes
+
+    db_prefixes = await build_color_prefixes(db)
+    return tuple(
+        sorted(set(db_prefixes) | set(DEFAULT_COLOR_PREFIXES), key=len, reverse=True)
+    )
+
+
+async def iter_extracted_tags_for_db(
+    db: AsyncSession, data: dict
+) -> list[tuple[str, str, float]]:
+    """带数据库颜色词表的解析入口（保存与写日志前必须用它保持快照一致）。"""
+    prefixes = await color_prefixes_for_db(db)
+    return list(iter_extracted_tags(data, color_prefixes=prefixes))
+
+
+def _detect_color_prefix(
+    value: str, color: str, color_prefixes: Sequence[str]
+) -> str | None:
+    """返回 item_type 开头的颜色前缀（最长优先）；无匹配返回 None。"""
+    if not value:
+        return None
+    candidates: list[str] = []
+    if color and len(value) > len(color) and value.startswith(color):
+        candidates.append(color)
+    for prefix in color_prefixes:
+        if len(value) > len(prefix) and value.startswith(prefix):
+            candidates.append(prefix)
+    return max(candidates, key=len) if candidates else None
+
+
+def _strip_color_prefixes(
+    value: str, color: str, color_prefixes: Sequence[str]
+) -> tuple[str, list[str]]:
+    """剥离 item_type 开头叠加的多个颜色前缀，返回 (基础单品名, 命中前缀列表)。
+
+    例：粉色 + 豹纹 + 连衣裙（颜色类别里同时有「粉色」「豹纹」）→
+    ('连衣裙', ['粉色', '豹纹'])；仅当剩余部分仍能形成非空名称时继续剥离。
+    """
+    base = value
+    hits: list[str] = []
+    for _ in range(4):
+        prefix = _detect_color_prefix(base, color, color_prefixes)
+        if not prefix:
+            break
+        base = normalize_tag_name(base[len(prefix) :].strip())
+        if not base:
+            break
+        hits.append(prefix)
+    return base, hits
+
+
+def _iter_extracted_tags_raw(
+    data: dict, *, color_prefixes: Sequence[str]
+) -> Iterator[tuple[str, str, float]]:
     """原始提取逻辑；去重与类型防护由外层 ``iter_extracted_tags`` 负责。"""
     if not isinstance(data, dict):
         return
@@ -123,9 +215,10 @@ def _iter_extracted_tags_raw(data: dict) -> Iterator[tuple[str, str, float]]:
         "fit": "fit",
         "design_detail": "design_detail",
         "material": "material",
-        # 历史键兼容：wear_style（旧「穿着方式」）保留映射到遗留类别 body_part，
-        # 保证重新解析历史 AI 日志（旧格式输出）仍能正常落库
-        "wear_style": "body_part",
+        # 历史键兼容：旧 wear_style 是穿着/款式特征（不是真正的身体部位），
+        # 与 items.features 一样归入 item_feature；body_part 只保留给真正
+        # 身体部位/穿着方式（人工维护）。
+        "wear_style": FEATURE_CATEGORY,
         "attributes": "attribute",
         # 新键为 snake_case；旧 PascalCase 键（Atmosphere/Expression/Leg_Posture）
         # 同样兼容历史日志，统一归入新 snake_case 类别
@@ -197,8 +290,15 @@ def _iter_extracted_tags_raw(data: dict) -> Iterator[tuple[str, str, float]]:
         # 兼容模型把 items 写成字符串列表：["衬衫", "半身裙"]
         if isinstance(item, str):
             item_type = normalize_tag_name(item.strip())
-            if item_type and not is_bare_garment_word(item_type):
-                yield item_type, "item_type", 0.8
+            base_type, prefix_hits = _strip_color_prefixes(
+                item_type, "", color_prefixes
+            )
+            if base_type and not is_bare_garment_word(item_type):
+                yield base_type, "item_type", 0.8
+            for prefix in prefix_hits:
+                prefix_color = normalize_color(prefix)
+                if prefix_color:
+                    yield prefix_color, "color", 0.85
             continue
         if not isinstance(item, dict):
             continue
@@ -209,20 +309,39 @@ def _iter_extracted_tags_raw(data: dict) -> Iterator[tuple[str, str, float]]:
             raw_type = raw_type[0] if raw_type else ""
         if not isinstance(raw_type, str):
             raw_type = ""
-        item_type = normalize_tag_name(raw_type.strip())
-
         raw_color = item.get("color") or ""
         if isinstance(raw_color, list):
             raw_color = raw_color[0] if raw_color else ""
         if not isinstance(raw_color, str):
             raw_color = ""
         color = normalize_color(raw_color.strip())
+        item_type = normalize_tag_name(raw_type.strip())
+        base_type, prefix_hits = _strip_color_prefixes(
+            item_type, color, color_prefixes
+        )
+        prefix_colors = [
+            normalize_color(prefix)
+            for prefix in prefix_hits
+            if normalize_color(prefix)
+        ]
+        color_out = color or (prefix_colors[0] if prefix_colors else "")
 
-        if item_type and not is_bare_garment_word(item_type):
-            yield item_type, "item_type", 0.8
+        # 命名合规仍按模型原始 type 校验（Prompt 仍要求颜色写在 type 开头）；
+        # 颜色拆分发生在校验之后，避免把合法「黑色乐福鞋」拆出的基础名
+        # 「乐福鞋」再当成裸词丢掉，同时保持原裸词过滤规则不回归。
+        validation_name = item_type
+        if (
+            base_type
+            and base_type != color_out
+            and not is_bare_garment_word(validation_name)
+        ):
+            yield base_type, "item_type", 0.8
 
-        if color:
-            yield color, "color", 0.85
+        if color_out:
+            yield color_out, "color", 0.85
+        for prefix_color in prefix_colors:
+            if prefix_color != color_out:
+                yield prefix_color, "color", 0.85
 
         features = item.get("features")
         if isinstance(features, str):
@@ -243,7 +362,10 @@ def _iter_extracted_tags_raw(data: dict) -> Iterator[tuple[str, str, float]]:
             for raw_name in names:
                 feature_name = normalize_tag_name(raw_name)
                 if feature_name and not is_bare_garment_word(feature_name):
-                    yield feature_name, "body_part", 0.7
+                    feature_category = _FEATURE_CATEGORY_OVERRIDES.get(
+                        feature_name, FEATURE_CATEGORY
+                    )
+                    yield feature_name, feature_category, 0.7
 
 
 async def resolve_tag_ids(

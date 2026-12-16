@@ -29,6 +29,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   item_type: '#A6402F',
   color: '#3F6B57',
   design_detail: '#3F6B57',
+  item_feature: '#5D7A66',
   material: '#8A6A2F',
   body_part: '#8A6A2F',
   fit: '#8A5F6A',

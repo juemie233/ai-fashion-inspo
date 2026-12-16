@@ -20,26 +20,27 @@ const CATEGORY_RANK: Record<string, number> = {
   style: 0, // 风格
   atmosphere: 1, // 氛围
   Atmosphere: 1, // 氛围（旧类别名，历史数据兜底）
-  // 袜子/丝袜、鞋子按名称识别（见 NAME_RANK），可能跨 item_type/body_part
+  // 袜子/丝袜、鞋子按名称识别（见 NAME_RANK），可能跨 item_type/item_feature
   expression: 4, // 模特表情
   Expression: 4, // 模特表情（旧类别名，历史数据兜底）
   color: 5, // 颜色
   fit: 6, // 版型
   item_type: 7, // 单品
   design_detail: 8, // 款式细节（袖型/领型/口袋等结构性设计）
+  item_feature: 9, // 单品特征（items.features）
   material: 9, // 面料（针织/牛仔/蕾丝等材质质感）
-  body_part: 10, // 穿着方式（遗留类别：袖长/领型/露肤等存量）
-  leg_posture: 11, // 腿部姿态
-  Leg_Posture: 11, // 腿部姿态（旧类别名，历史数据兜底）
-  attribute: 12, // 属性（露脸/全身/站姿等杂项）
-  outfit: 13, // 穿搭大标签
-  free: 14, // 自定义
+  body_part: 11, // 身体部位/穿着方式（人工维护）
+  leg_posture: 12, // 腿部姿态
+  Leg_Posture: 12, // 腿部姿态（旧类别名，历史数据兜底）
+  attribute: 13, // 属性（露脸/全身/站姿等杂项）
+  outfit: 14, // 穿搭大标签
+  free: 15, // 自定义
 }
 
 /**
  * 按名称识别的标签优先级（跨类别，覆盖类别默认值）。
  *
- * 袜子/丝袜、鞋子可能落在 item_type（单品）或 body_part（穿着方式）等不同
+ * 袜子/丝袜、鞋子可能落在 item_type（单品）或 item_feature（单品特征）等不同
  * 类别下，无法仅凭 category 判断，故按名称关键字识别并提到前面。
  */
 const NAME_RANK: Array<{ rank: number; match: (name: string) => boolean }> = [

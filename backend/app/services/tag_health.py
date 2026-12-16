@@ -11,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.inspiration import Inspiration
 from app.models.tag import InspirationTag, Tag
-from app.utils.tag_compliance import NONCOMPLIANT_REASONS, classify_noncompliant
+from app.utils.tag_compliance import (
+    NONCOMPLIANT_REASONS,
+    classify_noncompliant_stored,
+)
 from app.utils.tag_normalizer import validate_tag_name
 
 # 健康评分扣分规则：问题键 → (每百分点扣分, 扣分上限)
@@ -163,9 +166,11 @@ async def scan_tag_health(
     low_frequency_ids = [t.id for t in tags if usage.get(t.id, 0) == 1]
     # 低质命名：复用创建时的校验规则（纯英文/过长/标点/描述句/hex 色等）
     low_quality_ids = [t.id for t in tags if not validate_tag_name(t.name)[0]]
-    # 不合规命名：复用打标合规规则（袜/鞋/裙裸词、缺长度丝袜），
-    # 与打标落库过滤同一份口径（app/utils/tag_compliance.py）
-    noncompliant_ids = [t.id for t in tags if classify_noncompliant(t.name)]
+    # 不合规命名：颜色已独立成 color 关联，存量扫描只检查仍需写进单品名
+    # 的长度信息（缺长度丝袜/无长度袜类泛称）；裸鞋/裸裙不再按无颜色误报。
+    noncompliant_ids = [
+        t.id for t in tags if classify_noncompliant_stored(t.name)
+    ]
 
     # 疑似重复：复用现有相似度扫描（类别分组 + 首字预过滤 + 线程池）
     from app.services.tag_query import find_duplicate_tag_pairs
@@ -309,7 +314,7 @@ async def get_health_issue_detail(
                     continue
                 item["reason"] = reason
             else:
-                code = classify_noncompliant(item["name"])
+                code = classify_noncompliant_stored(item["name"])
                 if code is None:
                     continue
                 item["reason"] = code

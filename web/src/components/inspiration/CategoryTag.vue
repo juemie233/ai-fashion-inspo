@@ -10,6 +10,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   item_type: '#3f5d6b',
   color: '#a0763a',
   design_detail: '#4f6b60',
+  item_feature: '#5d7a66',
   material: '#7a5c43',
   fit: '#8a5a5f',
   attribute: '#6e726d',

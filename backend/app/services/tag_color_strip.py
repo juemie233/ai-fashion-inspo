@@ -16,10 +16,11 @@
 
 import logging
 
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from app.models.inspiration import AIAnalysisTag
 from app.models.tag import InspirationTag, Tag, TagAlias
 from app.services.tag_history_service import (
     new_batch_id,
@@ -49,6 +50,13 @@ def _chunks(values: list, size: int = _IN_CHUNK):
 
 _COLOR_LINK_CONFIDENCE = 0.85
 
+# 不能作为颜色前缀剥离的词：单字颜色（「黑」会把「黑白竖条纹衬衫」剥成
+# 「白竖条纹衬衫」）、无颜色语义词（「无」「透明」「浅色」等）都会制造残名。
+_EXCLUDED_COLOR_PREFIXES = {
+    "无", "无色", "透明", "透明色", "浅色", "浅色系", "深色",
+    "多色", "彩色", "金属色",
+}
+
 
 async def build_color_prefixes(db: AsyncSession) -> list[str]:
     """从 color 类别标签名构建颜色前缀词表。
@@ -56,7 +64,11 @@ async def build_color_prefixes(db: AsyncSession) -> list[str]:
     按长度降序排列，保证「米白色」优先于「白色」被匹配（最长前缀优先）。
     """
     result = await db.execute(select(Tag.name).where(Tag.category == "color"))
-    names = {name for (name,) in result.all() if name}
+    names = {
+        name
+        for (name,) in result.all()
+        if name and len(name) >= 2 and name not in _EXCLUDED_COLOR_PREFIXES
+    }
     return sorted(names, key=len, reverse=True)
 
 
@@ -199,6 +211,66 @@ def _summarize(plans: list[dict], alias_skipped: int, cross_category_skipped: in
     }
 
 
+async def _preserve_snapshots(db: AsyncSession, plans: list[dict]) -> None:
+    """颜色剥离前迁移 ai_extracted_tags 快照，避免合并删除源标签时级联丢历史。
+
+    - 所有 rename/merge 源标签：若关联日志还没有对应颜色标签快照，补一条；
+    - merge 源标签：把源快照改指向目标基础单品（同日志已有则去重），再删源快照；
+    - 合并后删除源 Tag 时就不会再级联删掉历史标签快照。
+    """
+    active_plans = [p for p in plans if p["action"] in ("rename", "merge")]
+    if not active_plans:
+        return
+    color_names = {p["color"] for p in active_plans if p.get("color")}
+    color_ids: dict[str, int] = {}
+    if color_names:
+        result = await db.execute(
+            select(Tag.name, Tag.id).where(
+                Tag.category == "color", Tag.name.in_(color_names)
+            )
+        )
+        color_ids = {name: tid for name, tid in result.all()}
+
+    for p in active_plans:
+        source_id = p["tag"].id
+        color_id = color_ids.get(p.get("color") or "")
+        if color_id is not None:
+            await db.execute(
+                sqlite_insert(AIAnalysisTag)
+                .from_select(
+                    ["log_id", "tag_id", "confidence", "created_at"],
+                    select(
+                        AIAnalysisTag.log_id,
+                        literal(color_id),
+                        literal(_COLOR_LINK_CONFIDENCE),
+                        AIAnalysisTag.created_at,
+                    ).where(AIAnalysisTag.tag_id == source_id),
+                )
+                .on_conflict_do_nothing(index_elements=["log_id", "tag_id"])
+            )
+        if p["action"] != "merge":
+            continue
+        target_id = p.get("target_id")
+        if target_id is not None:
+            await db.execute(
+                sqlite_insert(AIAnalysisTag)
+                .from_select(
+                    ["log_id", "tag_id", "confidence", "created_at"],
+                    select(
+                        AIAnalysisTag.log_id,
+                        literal(target_id),
+                        AIAnalysisTag.confidence,
+                        AIAnalysisTag.created_at,
+                    ).where(AIAnalysisTag.tag_id == source_id),
+                )
+                .on_conflict_do_nothing(index_elements=["log_id", "tag_id"])
+            )
+        await db.execute(
+            delete(AIAnalysisTag).where(AIAnalysisTag.tag_id == source_id)
+        )
+    await db.flush()
+
+
 async def dry_run_color_strip(db: AsyncSession, category: str = "item_type", limit: int = 0) -> dict:
     """颜色剥离 dry-run：返回统计与样例，不写库。
 
@@ -268,39 +340,47 @@ async def _merge_into(db: AsyncSession, source: Tag, target_id: int) -> int:
 
     返回实际重指向的关联行数（同素材双关联直接删除，不计入）。
     """
-    result = await db.execute(select(InspirationTag).where(InspirationTag.tag_id == source.id))
-    links = result.scalars().all()
-
-    already: set[str] = set()
-    for chunk in _chunks([link.inspiration_id for link in links]):
-        already.update(
-            (
-                await db.execute(
-                    select(InspirationTag.inspiration_id).where(
-                        InspirationTag.inspiration_id.in_(chunk),
-                        InspirationTag.tag_id == target_id,
-                    )
-                )
-            )
-            .scalars()
-            .all()
+    # 批量重指向：INSERT ... SELECT ... ON CONFLICT DO NOTHING + DELETE 源关联。
+    # 逐行 flush/SAVEPOINT 在 10 万+ 关联的实际库上会跑数分钟；整表 SQL 一次完成，
+    # 同素材双关联保留目标行、删除源行，语义与逐行版一致。
+    source_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(InspirationTag)
+            .where(InspirationTag.tag_id == source.id)
         )
-
-    repointed = 0
-    for link in links:
-        if link.inspiration_id in already:
-            # 同素材已关联目标标签 → 双关联去重，删除源关联
-            await db.delete(link)
-            continue
-        link.tag_id = target_id
-        repointed += 1
-        try:
-            async with db.begin_nested():
-                await db.flush()
-        except IntegrityError:
-            # SAVEPOINT 已回滚（并发合并同一素材到同一目标），按已关联处理
-            db.expunge(link)
-            repointed -= 1
+    ).scalar() or 0
+    target_inspirations = select(InspirationTag.inspiration_id).where(
+        InspirationTag.tag_id == target_id
+    )
+    duplicate_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(InspirationTag)
+            .where(
+                InspirationTag.tag_id == source.id,
+                InspirationTag.inspiration_id.in_(target_inspirations),
+            )
+        )
+    ).scalar() or 0
+    if source_count:
+        await db.execute(
+            sqlite_insert(InspirationTag)
+            .from_select(
+                ["inspiration_id", "tag_id", "confidence", "source"],
+                select(
+                    InspirationTag.inspiration_id,
+                    literal(target_id),
+                    InspirationTag.confidence,
+                    InspirationTag.source,
+                ).where(InspirationTag.tag_id == source.id),
+            )
+            .on_conflict_do_nothing(index_elements=["inspiration_id", "tag_id"])
+        )
+        await db.execute(
+            delete(InspirationTag).where(InspirationTag.tag_id == source.id)
+        )
+    repointed = max(0, source_count - duplicate_count)
 
     # 搬迁别名（Tag.aliases 为 delete-orphan 级联，不搬迁会随源标签物理删除），
     # 语义与 tag_crud.merge_tags 一致
@@ -358,26 +438,32 @@ async def _ensure_color_links(db: AsyncSession, plans: list[dict], link_map: dic
             ).all()
         )
 
-    added = 0
+    new_rows: list[dict] = []
     for name, ids in pairs.items():
         color_tag_id = color_tag_ids[name]
         for iid in ids:
             if (iid, color_tag_id) in existing:
                 continue
-            link = InspirationTag(
-                inspiration_id=iid,
-                tag_id=color_tag_id,
-                confidence=_COLOR_LINK_CONFIDENCE,
-                source=_COLOR_LINK_SOURCE,
+            new_rows.append(
+                {
+                    "inspiration_id": iid,
+                    "tag_id": color_tag_id,
+                    "confidence": _COLOR_LINK_CONFIDENCE,
+                    "source": _COLOR_LINK_SOURCE,
+                }
             )
-            db.add(link)
-            try:
-                async with db.begin_nested():
-                    await db.flush()
-                added += 1
-            except IntegrityError:
-                # SAVEPOINT 已回滚（并发写入同关联），跳过该条
-                db.expunge(link)
+    if not new_rows:
+        return 0
+    # 批量 INSERT OR IGNORE（每批 200 行，避免 SQLite 变量上限与逐行 flush 开销）；
+    # 同一批内/并发重复的 (素材, 颜色标签) 由唯一约束忽略。
+    added = 0
+    for chunk in _chunks(new_rows, 200):
+        result = await db.execute(
+            sqlite_insert(InspirationTag)
+            .values(chunk)
+            .on_conflict_do_nothing(index_elements=["inspiration_id", "tag_id"])
+        )
+        added += result.rowcount if result.rowcount and result.rowcount > 0 else 0
     await db.flush()
     return added
 
@@ -425,6 +511,9 @@ async def apply_color_strip(db: AsyncSession, category: str = "item_type", limit
     involved_source_ids = [p["tag"].id for p in rename_plans + merge_plans]
     link_map = await _fetch_link_map(db, involved_source_ids)
     affected_ids = [iid for tid in involved_source_ids for iid in link_map.get(tid, [])]
+
+    # 迁移/补建历史快照必须在合并删除源标签之前完成（否则 tag 删除会级联删快照）
+    await _preserve_snapshots(db, rename_plans + merge_plans)
 
     # 1) 先合并：合并会删除源标签并释放其名称，
     #    避免改名先落库时与尚未删除的合并源旧名触发唯一约束冲突

@@ -10,11 +10,16 @@
 
 判定口径（与提示词约束一致，见 README「标签类别体系」）：
 
-1. 袜类裸词：以袜类结尾词收尾且整名不含颜色（「丝袜」「过膝袜」「吊带袜」）；
+1. 袜类裸词：以袜类结尾词收尾且整名不含颜色（「丝袜」「过膝袜」「吊带袜」）——
+   用于模型原始 type 的落库过滤；
 2. 缺长度丝袜：以「丝袜」结尾但整名不含任何长度/形态维度
    （「黑色丝袜」「肉色半透明肤色丝袜」）——无法区分连裤/过膝/长筒；
 3. 裙类纯长度裸词：整名仅由长度词 + 「裙」构成（「短裙」「迷你短裙」）；
 4. 鞋靴裸品类名：整名恰为固有鞋靴词（「高跟鞋」「凉鞋」「乐福鞋」）。
+
+2026-12-16 起颜色由独立 `color` 关联表达，存量健康度扫描使用
+``classify_noncompliant_stored``：裸鞋/裸裙基础名不再因缺少颜色被误报，
+只保留「缺长度丝袜/无长度袜类泛称」检查。
 
 带颜色 / 款式 / 图案 / 材质修饰的整名不匹配上述任一规则，正常保留
 （如「黑色过膝袜」「黑色连裤丝袜」「尖头细跟高跟鞋」「格纹百褶短裙」）。
@@ -146,4 +151,22 @@ def classify_noncompliant(name: str) -> str | None:
         return "bare_skirt"
     if is_bare_shoe_word(name):
         return "bare_shoe"
+    return None
+
+
+def classify_noncompliant_stored(name: str) -> str | None:
+    """存量标签扫描口径（颜色已拆成独立 color 关联后）。
+
+    item_type 名称不再承担颜色信息：
+    - 袜类/鞋靴/裙类的「无颜色」不再直接判不合规（乐福鞋、过膝袜、短裙等
+      作为基础单品名是合法的，颜色由 color 关联表达）；
+    - 仍要求丝袜写明长度（避免「丝袜」无法区分连裤/过膝/长筒）；
+    - `袜子` 这类无长度泛称继续判 bare_hosiery。
+    """
+    if is_bare_hosiery_word(name) and not any(
+        hint in name for hint in HOSIERY_LENGTH_HINTS
+    ):
+        return "bare_hosiery"
+    if is_lengthless_silk_word(name):
+        return "lengthless_silk"
     return None

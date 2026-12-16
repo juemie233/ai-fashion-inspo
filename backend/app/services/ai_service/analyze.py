@@ -31,7 +31,9 @@ from app.services.ai_parser import (
 from app.services.ai_service.common import _read_image_base64, logger
 from app.services.ai_tag_saver import (
     clear_ai_tags,
+    color_prefixes_for_db,
     iter_extracted_tags,
+    iter_extracted_tags_for_db,
     link_tag,
     resolve_tag_ids,
     save_tags,
@@ -322,7 +324,7 @@ async def _parse_and_save_tags(
             error_msg = "AI 响应无法解析为 JSON，原始输出无法识别"
         logger.warning(f"分析解析失败 {inspiration_id}: {raw_response[:200]}")
     else:
-        extracted_tags = list(iter_extracted_tags(tags_data))
+        extracted_tags = await iter_extracted_tags_for_db(db, tags_data)
         if apply_tags:
             tag_count = await save_tags(db, inspiration_id, tags_data)
         else:
@@ -771,6 +773,7 @@ async def analyze_video_detail(
     empty_payload = False
     success = False
     cancelled = False
+    color_prefixes = await color_prefixes_for_db(db)
     try:
         for idx, frame_rel in enumerate(frame_paths, start=1):
             try:
@@ -796,7 +799,9 @@ async def analyze_video_detail(
                 ok_frames += 1
                 raw_parts.append(f"[帧 {idx}] {raw_response}")
                 tags_data_list.append(tags_data)
-                for name, category, confidence in iter_extracted_tags(tags_data):
+                for name, category, confidence in iter_extracted_tags(
+                    tags_data, color_prefixes=color_prefixes
+                ):
                     existing = fused.get(name)
                     if existing is None or confidence > existing[1]:
                         fused[name] = (category, confidence)

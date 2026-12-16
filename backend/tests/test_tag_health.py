@@ -116,7 +116,7 @@ async def test_health_scan_empty_db(client):
 
 
 async def test_scan_identifies_noncompliant(client):
-    """不合规命名（裸词）被识别：袜/鞋/裙裸词与缺长度丝袜，合规命名不误判。"""
+    """存量扫描只按新口径识别缺长度袜类；颜色拆分后的裸鞋/裸裙不再误报。"""
     bare_sock = _create_tag(client, "丝袜", category="item_type")
     bare_shoe = _create_tag(client, "高跟鞋", category="item_type")
     bare_skirt = _create_tag(client, "短裙", category="item_type")
@@ -129,8 +129,8 @@ async def test_scan_identifies_noncompliant(client):
 
     ids = result["issues"]["noncompliant"]["tag_ids"]
     assert bare_sock["id"] in ids
-    assert bare_shoe["id"] in ids
-    assert bare_skirt["id"] in ids
+    assert bare_shoe["id"] not in ids
+    assert bare_skirt["id"] not in ids
     assert lengthless["id"] in ids
     # 带颜色/长度的合规命名不误判
     assert ok_sock["id"] not in ids
@@ -147,9 +147,9 @@ async def test_health_noncompliant_detail_reason(client):
     r = client.get("/api/tags/health/noncompliant")
     assert r.status_code == 200, r.text
     data = r.json()
-    assert data["total"] == 3
+    assert data["total"] == 2
     by_name = {item["name"]: item for item in data["items"]}
     assert by_name["丝袜"]["reason"] == "bare_hosiery"
     assert by_name["黑色丝袜"]["reason"] == "lengthless_silk"
-    assert by_name["凉鞋"]["reason"] == "bare_shoe"
+    assert "凉鞋" not in by_name
     assert "裸词" in by_name["丝袜"]["reason_label"]

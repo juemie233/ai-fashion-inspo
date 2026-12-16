@@ -27,7 +27,9 @@ export type AnalysisStatus = 'none' | 'analyzing' | 'done' | 'error'
  * 与后端实际写入路径保持一致（2026-11-16 按 `backend/app/services/ai_tag_saver.py`
  * 的 category_map、`tag_crud.py` 的 SEED_TAGS、inspirations 手动大标签路径，
  * 以及现网 tags 表的真实分布核对）：删除库里从未出现过的 `season`，
- * 补回 design_detail / material / atmosphere / expression / leg_posture / outfit。
+ * 补回 design_detail / material / atmosphere / expression / leg_posture / outfit；
+ * 2026-12-16 新增 item_feature 承接 items.features（body_part 只保留真正的
+ * 身体部位/穿着方式）。
  * 新增类别前必须先确认后端有写入路径，否则前端选项永远筛不出数据。
  */
 export const TAG_CATEGORIES = [
@@ -42,6 +44,7 @@ export const TAG_CATEGORIES = [
   'leg_posture',
   'design_detail',
   'material',
+  'item_feature',
   'outfit',
   'free',
 ] as const
@@ -52,7 +55,7 @@ export const TAG_CATEGORY_LABELS: Record<TagCategory, string> = {
   style: '风格',
   item_type: '单品',
   color: '颜色',
-  body_part: '穿着方式',
+  body_part: '身体部位/穿着方式',
   fit: '版型',
   attribute: '属性',
   atmosphere: '氛围',
@@ -60,6 +63,7 @@ export const TAG_CATEGORY_LABELS: Record<TagCategory, string> = {
   leg_posture: '腿部姿态',
   design_detail: '款式细节',
   material: '面料',
+  item_feature: '单品特征',
   outfit: '穿搭大标签',
   free: '自定义',
 }

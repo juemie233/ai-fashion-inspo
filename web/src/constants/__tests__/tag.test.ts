@@ -18,6 +18,7 @@ const LIVE_CATEGORIES = [
   'leg_posture',
   'design_detail',
   'material',
+  'item_feature',
   'outfit',
 ]
 

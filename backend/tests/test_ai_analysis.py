@@ -703,9 +703,13 @@ async def test_sock_verification_downgrades_overknee_to_pantyhose(
         assert await analyze_image(db, insp["id"], insp["file_path"]) is True
 
     tags = await _inspiration_tags(insp["id"])
-    assert "黑色连裤袜" in tags
+    # 颜色前缀已拆成独立 color 关联：item_type=连裤袜 + color=黑色
+    assert "连裤袜" in tags
+    assert "黑色" in tags
+    assert "黑色连裤袜" not in tags
     assert "黑色过膝袜" not in tags
-    assert "黑色百褶短裙" in tags
+    assert "百褶短裙" in tags
+    assert "黑色百褶短裙" not in tags
 
     # 日志保留模型原始输出（可追溯「整图判了过膝袜、验证纠正为连裤袜」）
     async with async_session() as db:
@@ -721,7 +725,7 @@ async def test_sock_verification_downgrades_overknee_to_pantyhose(
                 .limit(1)
             )
         ).scalar_one()
-    assert "黑色过膝袜" in log
+        assert "黑色过膝袜" in log
 
 
 async def test_sock_verification_keep_when_verdict_knee(
@@ -740,7 +744,9 @@ async def test_sock_verification_keep_when_verdict_knee(
         assert await analyze_image(db, insp["id"], insp["file_path"]) is True
 
     tags = await _inspiration_tags(insp["id"])
-    assert "黑色过膝袜" in tags
+    assert "过膝袜" in tags
+    assert "黑色" in tags
+    assert "黑色过膝袜" not in tags
     assert "黑色连裤袜" not in tags
 
 async def test_quality_prefilter_reports_skipped_without_vector(client, upload, fake_ollama):

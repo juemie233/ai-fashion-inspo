@@ -109,8 +109,8 @@ async def test_low_quality_detail_revalidates_name_in_realtime():
 async def test_noncompliant_detail_revalidates_and_labels_reason():
     """违禁词明细：实时分类并带上中文原因标签。"""
     normal = await _tag("针织开衫")
-    # 裸品类名（无颜色/长度修饰）属不合规：规则见 tag_compliance.is_bare_hosiery_word
-    banned = await _tag("过膝袜")
+    # 存量扫描口径：颜色已独立，仍要求袜类有长度/形态；「过膝袜」合法，裸「袜子」不合规
+    banned = await _tag("丝袜")
     result = {"issues": {"noncompliant": {"tag_ids": [normal, banned]}}}
 
     async with async_session() as db:

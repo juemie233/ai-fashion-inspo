@@ -310,11 +310,12 @@ async function reanalyzeAiTagged() {
               { label: '颜色', value: 'color' },
               { label: '款式细节', value: 'design_detail' },
               { label: '面料', value: 'material' },
+              { label: '单品特征', value: 'item_feature' },
               { label: '版型', value: 'fit' },
               { label: '属性', value: 'attribute' },
               { label: '自定义', value: 'free' },
               { label: '穿搭大标签', value: 'outfit' },
-              { label: '穿着方式（遗留）', value: 'body_part' },
+              { label: '身体部位/穿着方式', value: 'body_part' },
             ]"
           />
         </a-form-item>

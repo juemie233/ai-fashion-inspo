@@ -48,7 +48,7 @@ def test_new_prompt_keys_mapped_to_new_categories():
 
 
 def test_legacy_keys_keep_backward_compat():
-    """旧键兼容：wear_style→body_part（遗留），PascalCase 三键→snake_case 类别。"""
+    """旧键兼容：wear_style→item_feature（旧穿着特征），PascalCase 三键→snake_case。"""
     data = {
         "wear_style": ["V领"],
         "Atmosphere": ["清新"],
@@ -56,11 +56,32 @@ def test_legacy_keys_keep_backward_compat():
         "Leg_Posture": ["交叉腿"],
     }
     by_cat = _names_by_category(data)
-    assert by_cat.get("body_part") == ["V领"]
+    assert by_cat.get("item_feature") == ["V领"]
     assert by_cat.get("atmosphere") == ["清新"]
     assert by_cat.get("expression") == ["微笑"]
     # 2026-11-24：历史近义词归一到新词表，避免新标签体系继续沿用旧词
     assert by_cat.get("leg_posture") == ["双腿交叉"]
+
+
+def test_features_map_to_item_feature_and_item_color_split():
+    """features→item_feature；图案三词→material；item_type 颜色前缀拆成 color。"""
+    data = {
+        "items": [
+            {
+                "type": "黑色过膝袜",
+                "color": "黑色",
+                "features": ["纯色", "格纹", "条纹", "碎花"],
+            },
+            {"type": "白色百褶短裙", "color": "白色", "features": []},
+        ],
+        "wear_style": ["高腰"],
+    }
+    by_cat = _names_by_category(data)
+    assert by_cat.get("item_type") == ["过膝袜", "百褶短裙"]
+    assert by_cat.get("color") == ["黑色", "白色"]
+    assert by_cat.get("item_feature") == ["高腰", "纯色"]
+    assert by_cat.get("material") == ["格纹", "条纹", "碎花"]
+    assert "body_part" not in by_cat
 
 
 def test_default_prompt_contains_new_dimensions():
