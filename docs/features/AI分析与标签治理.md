@@ -214,12 +214,13 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **自动删图仅限显式批量**：`POST /api/ai/batch-analyze` 创建的任务 payload 带 `auto_delete_no_content=True`，且 `AUTO_DELETE_NO_CONTENT_IMAGES=true` 时才物理删除「无穿搭内容」图片；单图分析 `/ai/analyze/{id}`、上传自动分析、`/ai/retry/{id}`、`/ai/retry-all-failed`、`/ai/history/batch-retry`、`/ai/retag/{tag_id}` 一律不自动删图。旧队列任务（payload 无字段）也不会删图。
 - **分析入口鉴权**：上述批量/单图/重试/重打标签入口（及 `history/batch-retry`）已纳入 `DESTRUCTIVE_ROUTES`，配置 `API_KEY` 后需 `X-API-Key`。
 - **取消不写假成功**：`Asyncio.CancelledError` 在图片/视频分析路径中回滚并原样上抛，不写 `error=None` 的成功日志；成功日志必须有模型原始输出。分析日志写入失败会使本次结果判失败（任务可重试），不再出现「标签已提交但任务成功、无日志可追溯」。
-- **日志与应用标记**：`ai_analysis_log.apply_tags`（迁移 `a9b8c7d6e5f4`，历史数据回填 true）记录本次结果是否合并到素材正式标签。`apply_tags=False` 的组合分析只写日志与快照，不计入 `unanalyzed`、批量跳过与素材 `analysis_status=done`；历史/模型统计仍可统计所有尝试。
+- **日志与应用标记**：`ai_analysis_log.apply_tags`（迁移 `a9b8c7d6e5f4`，历史数据回填 true）记录本次结果是否合并到素材正式标签。`apply_tags=False` 的组合分析只写日志与快照，不计入 `unanalyzed`、批量跳过与素材 `analysis_status=done`；历史/模型统计仍可统计所有尝试。**人工把某条日志应用到素材后，该日志的 `apply_tags` 置为 true**（任务级 `log_apply_tags` 旧值随快照保存，批量回滚恢复原值），确保应用后的素材立即离开未分析口径；素材列表/详情、列表筛选、队列与管理页统计统一只认已应用日志（任意一次已应用成功优先于后续失败重试）。
 - **组合幂等按任务隔离**：`multi_analyze` 的已完成项按「本次任务创建之后写入的成功日志」判定（`AIAnalysisLog.created_at` 改为应用侧微秒时间）；新任务重跑同一提示词版本不会被历史日志空跑，暂停/恢复/自动重试可续算；默认提示词在执行时解析为当前模型 Prompt 并记录真实 `prompt_version`，进度从已完成项起步。
-- **组合不支持自动应用标签**：`is_multi` 且 `apply_tags=true` 直接 400；组合结果只写分析历史与标签快照，人工对比后在历史中点「应用」。这避免「最后一个组合覆盖前面全部组合」与每组合重复重建向量。
+- **组合不支持自动应用标签**：`is_multi` 且 `apply_tags=true` 直接 400；组合结果只写分析历史与标签快照，人工对比后在历史中点「应用」（应用会把该日志标为已应用，可追溯/可回滚）。这避免「最后一个组合覆盖前面全部组合」与每组合重复重建向量。
 - **重试保留原上下文**：三个重试入口从原失败日志恢复模型、Prompt 版本与 `apply_tags` 语义；组合失败按组合建 `multi_analyze` 重跑，不再静默改用默认模型 + 默认 Prompt + 应用标签。Prompt 文本按模型+版本恢复，缺失时回退当前 Prompt 并在响应的 `prompt_fallbacks` 标注；重试/重打标签不自动删图。
 - **视频与图片同口径**：组合分析视频抽帧失败写失败日志并计入失败/不可用（全部不可用不再报成功）；视频逐帧接入袜类/腿部姿态二次验证；`apply_tags=False` 的视频分析不再写主色调。
-- **应用到素材**：按日志原始响应恢复 `dominant_colors`，提交后登记文本向量重建队列；标签、主色、向量保持一致。
+- **应用到素材**：按日志原始响应恢复 `dominant_colors`，提交后登记文本向量重建队列；标签、主色、向量保持一致。历史日志无标签快照时只复用仍存在的标签，**不因应用历史日志复活已删除标签**；单条「历史应用」同样纳入破坏性接口 API Key 鉴权。
 - **对比与边界**：单素材对比的 `tag_diff` 仅用成功日志且至少 2 条；历史/对比排序用 `(created_at, id)`；删除日志/重试只处理标签分析日志；批量/重试请求限长（去重后 30000）、输入分片、总分析数上限 100000；`compare-batch` 拒绝重复 ID/布尔值；`/retry/{id}` 过滤垃圾桶。
 - **组合/视频不可用可观测**：任务 result 增加 `success_count/failed_count/already_analyzed/unavailable/skipped_by_inflight/total_requested/prompt_fallbacks/auto_delete_no_content` 等字段；`auto_deleted/unavailable` 会在完成提示与任务中心摘要中展示。
 - **提交入口串行化**：API 单进程内 `/ai/analyze`、`/ai/batch-analyze`、`/ai/retry*`、`/ai/history/batch-retry`、`/ai/retag` 的「查 inflight → 建任务」经进程内 `asyncio.Lock` 串行，避免并发提交同时通过检查；跨进程/多实例部署仍需后续用素材级领取表或唯一约束兜底。
+- **解析与配置/恢复口径补充**：解析器保留 Prompt/校验白名单认可的纯英文时尚词（`Lolita`/`CleanFit`/`Oversized` 等）；图片模型判定「无穿搭内容」的合法全空 payload 会清掉旧 AI 标签（解析失败/全被合规规则过滤仍保留旧标签）；组合分析的已完成项按 `AIAnalysisLog.task_id` 隔离（旧 NULL 日志才回退时间窗口），并发任务只有分析上下文重叠时才互相让位；零标签成功组合不参与推荐；Prompt/版本历史 JSON 使用原子替换写入并串行版本追加。

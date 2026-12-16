@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    or_,
     select,
     text,
     true,
@@ -367,19 +368,38 @@ def analysis_log_filter() -> ColumnElement[bool]:
     return AIAnalysisLog.log_type == "analysis"
 
 
-def latest_analysis_log_subquery() -> Any:
+def applied_analysis_log_filter() -> ColumnElement[bool]:
+    """只统计「真正会把结果应用到素材」的标签分析日志。
+
+    ``apply_tags=False`` 的组合分析只写日志/快照、不改素材标签与主色，不能
+    充当素材「已分析」或「分析失败」的依据；旧数据 NULL 按已应用兼容。
+    """
+    return or_(
+        AIAnalysisLog.apply_tags.is_(None),
+        AIAnalysisLog.apply_tags.is_(True),
+    )
+
+
+def latest_analysis_log_subquery(*, applied_only: bool = False) -> Any:
     """返回「每个素材最新一条标签分析日志」的子查询（inspiration_id, max_id）。
 
     分析状态的判定（done/error）应基于**最新一条**日志，而非「任意一条」：
     旧失败日志不应覆盖后续成功（反之亦然）。调用方 join 本子查询并按
     ``AIAnalysisLog.id == max_id`` 取最新记录后判断 error。
+
+    Args:
+        applied_only: 为 True 时排除 ``apply_tags=False`` 的组合分析日志，
+            用于素材分析状态/失败计数；统计分析尝试量时仍可保留全部日志。
     """
+    conditions = [analysis_log_filter()]
+    if applied_only:
+        conditions.append(applied_analysis_log_filter())
     return (
         select(
             AIAnalysisLog.inspiration_id,
             func.max(AIAnalysisLog.id).label("max_id"),
         )
-        .where(analysis_log_filter())
+        .where(*conditions)
         .group_by(AIAnalysisLog.inspiration_id)
         .subquery()
     )

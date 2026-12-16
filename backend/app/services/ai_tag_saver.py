@@ -12,7 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.tag import InspirationTag, Tag
-from app.services.ai_parser import extract_tag_names
+from app.services.ai_parser import extract_tag_names, is_empty_tag_payload
 from app.services.tag_service import get_or_create_tag
 from app.utils.leg_posture import LEG_POSTURE_CATEGORY, normalize_leg_posture
 from app.utils.tag_compliance import is_bare_garment_word
@@ -56,7 +56,9 @@ async def save_tags(db: AsyncSession, inspiration_id: str, data: dict) -> int:
     """将 AI 分析提取的标签保存到数据库。返回关联的标签数。
 
     重新分析语义：先完整解析，确认有标签后才清除旧 AI 关联并写入本次结果，
-    失败/空结果保留上一次标签（避免一次失败分析清空素材）；
+    解析失败/非空但全部被过滤的结果保留上一次标签（避免一次失败分析清空素材）；
+    **合法但全空**的 payload 是模型明确判定「无穿搭内容」的成功结果，会清除旧 AI
+    关联（与视频分析成功路径一致，避免图片换图后残留旧标签）；
     与新增关联在同一事务内原子完成（调用方统一 commit）；
     手动/种子关联不受影响。
     """
@@ -64,6 +66,8 @@ async def save_tags(db: AsyncSession, inspiration_id: str, data: dict) -> int:
     # 失败的分析把素材清空（历史快照仍在，但用户当前标签不应丢）。
     extracted = list(iter_extracted_tags(data))
     if not extracted:
+        if is_empty_tag_payload(data):
+            await clear_ai_tags(db, inspiration_id)
         return 0
 
     await clear_ai_tags(db, inspiration_id)

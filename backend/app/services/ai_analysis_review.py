@@ -415,8 +415,20 @@ def rank_combinations(
     items.sort(key=_ranking_key)
     for index, item in enumerate(items):
         item["rank"] = index + 1
-        # 第一名且分数 > 0 才标推荐；全部 0 分时无人推荐（recommendation=null）
-        item["recommended"] = index == 0 and float(item["score"]) > 0
+        # 推荐资格：分数 > 0 且至少提取过标签。合法空 payload 虽然算「成功」，
+        # 但它没有标签产出；只看成功率/速度会把零标签组合推为推荐（实测 58.82 分）。
+        # 先全部清空，再挑第一个有标签的组合；全部零标签时无人推荐。
+        item["recommended"] = False
+    eligible = next(
+        (
+            item
+            for item in items
+            if float(item["score"]) > 0 and float(item.get("avg_tags") or 0.0) > 0
+        ),
+        None,
+    )
+    if eligible is not None:
+        eligible["recommended"] = True
 
     formula: dict[str, Any] = {
         "weights": weights,
@@ -425,8 +437,8 @@ def rank_combinations(
     }
 
     recommendation: dict[str, Any] | None = None
-    if items and float(items[0]["score"]) > 0:
-        top = items[0]
+    if eligible is not None:
+        top = eligible
         recommendation = {
             "combo_key": top["combo_key"],
             "score": top["score"],
@@ -1242,6 +1254,15 @@ async def create_apply_for_task(
                 f"该任务有回滚任务 #{active_rollback.task_id} 进行中"
                 f"（批次 #{active_rollback.batch_id}），"
                 "请等待回滚完成后再应用"
+            )
+        active_apply = next(
+            (hint for hint in active_source_tasks if hint.mode == "apply"), None
+        )
+        if active_apply is not None:
+            raise AnalysisReviewConflictError(
+                f"该任务已有应用任务 #{active_apply.task_id} 进行中"
+                f"（批次 #{active_apply.batch_id}），"
+                "请等待应用完成后再提交"
             )
 
         log_ids = [log.id for log in applicable_logs]

@@ -26,6 +26,15 @@ export function useOutfitTags(detail: Ref<InspirationDetailOut | null>) {
   const outfitAdding = ref(false)
   const aiSuggesting = ref(false)
   const aiSuggestions = ref<string[]>([])
+  let suggestSeq = 0
+
+  /** 把后端返回的类别冲突拼成与手动添加一致的警告文案 */
+  function categoryMismatchMessage(mismatched: Array<{ name: string; category: string }>): string {
+    const detailText = mismatched
+      .map((m) => `「${m.name}」（现为${CATEGORY_LABELS[m.category] || m.category}）`)
+      .join('、')
+    return `${detailText} 已是小标签，不能直接当穿搭大标签（本次未添加）。请换个名字（如「裸足穿搭」），或到「标签管理」把它的类别改成穿搭大标签`
+  }
 
   /** 当前素材的穿搭大标签 */
   function outfitTags(): InspirationTagOut[] {
@@ -53,29 +62,20 @@ export function useOutfitTags(detail: Ref<InspirationDetailOut | null>) {
   /** 手动添加大标签（可多选，可从已有标签中选择或输入新建） */
   async function addOutfitTags() {
     if (!detail.value || outfitSelected.value.length === 0) return
+    const id = detail.value.id
     outfitAdding.value = true
     try {
-      const res = await addTagsToInspiration(
-        detail.value.id,
-        outfitSelected.value,
-        'outfit',
-        'manual',
-      )
+      const res = await addTagsToInspiration(id, outfitSelected.value, 'outfit', 'manual')
       outfitSelected.value = []
       // 同名标签已存在且类别不是「穿搭大标签」时，后端只复用不改类别 → 大标签区不会显示。
       // 必须明确告诉用户，否则表现就是「提示成功但打不上」。
       const mismatched = res.category_mismatch ?? []
       if (mismatched.length > 0) {
-        const detailText = mismatched
-          .map((m) => `「${m.name}」（现为${CATEGORY_LABELS[m.category] || m.category}）`)
-          .join('、')
-        Message.warning(
-          `${detailText} 已是小标签，不能直接当穿搭大标签（本次未添加）。请换个名字（如「裸足穿搭」），或到「标签管理」把它的类别改成穿搭大标签`,
-        )
+        Message.warning(categoryMismatchMessage(mismatched))
       } else {
         Message.success('已添加大标签')
       }
-      await _refreshDetail(detail.value.id)
+      await _refreshDetail(id)
       loadOutfitOptions()
     } catch {
       Message.error('添加失败')
@@ -97,9 +97,10 @@ export function useOutfitTags(detail: Ref<InspirationDetailOut | null>) {
   /** 删除大标签 */
   async function removeOutfitTag(tagId: number) {
     if (!detail.value) return
+    const id = detail.value.id
     try {
-      await removeTagFromInspiration(detail.value.id, tagId)
-      await _refreshDetail(detail.value.id)
+      await removeTagFromInspiration(id, tagId)
+      await _refreshDetail(id)
       Message.success('已移除大标签')
     } catch {
       Message.error('移除失败')
@@ -109,29 +110,40 @@ export function useOutfitTags(detail: Ref<InspirationDetailOut | null>) {
   /** AI 建议大标签（只建议不入库） */
   async function aiSuggestOutfitTags() {
     if (!detail.value) return
+    const id = detail.value.id
+    const seq = ++suggestSeq
     aiSuggesting.value = true
     aiSuggestions.value = []
     try {
-      const data = await suggestOutfitTags(detail.value.id)
+      const data = await suggestOutfitTags(id)
+      // 用户已切到其它素材：旧请求结果不能写进新素材的建议区
+      if (seq !== suggestSeq || detail.value?.id !== id) return
       aiSuggestions.value = data.suggestions || []
       if (aiSuggestions.value.length === 0) {
         Message.info('AI 认为该穿搭不够有特色，未给出大标签建议')
       }
     } catch (e) {
+      if (seq !== suggestSeq || detail.value?.id !== id) return
       Message.error(getApiErrorMessage(e, 'AI 建议失败'))
     } finally {
-      aiSuggesting.value = false
+      if (seq === suggestSeq) aiSuggesting.value = false
     }
   }
 
   /** 确认入库某条 AI 建议 */
   async function confirmOutfitTag(name: string) {
     if (!detail.value) return
+    const id = detail.value.id
     try {
-      await addTagsToInspiration(detail.value.id, [name], 'outfit', 'ai_generated')
-      aiSuggestions.value = aiSuggestions.value.filter((s) => s !== name)
-      await _refreshDetail(detail.value.id)
-      Message.success(`已添加「${name}」`)
+      const res = await addTagsToInspiration(id, [name], 'outfit', 'ai_generated')
+      const mismatched = res.category_mismatch ?? []
+      if (mismatched.length > 0) {
+        Message.warning(categoryMismatchMessage(mismatched))
+      } else {
+        aiSuggestions.value = aiSuggestions.value.filter((s) => s !== name)
+        Message.success(`已添加「${name}」`)
+      }
+      await _refreshDetail(id)
     } catch {
       Message.error('添加失败')
     }
@@ -140,12 +152,26 @@ export function useOutfitTags(detail: Ref<InspirationDetailOut | null>) {
   /** 一键确认全部 AI 建议入库 */
   async function confirmAllOutfitTags() {
     if (!detail.value || aiSuggestions.value.length === 0) return
+    const id = detail.value.id
     const names = [...aiSuggestions.value]
     try {
-      await addTagsToInspiration(detail.value.id, names, 'outfit', 'ai_generated')
-      aiSuggestions.value = []
-      await _refreshDetail(detail.value.id)
-      Message.success(`已全部入库 ${names.length} 个大标签`)
+      const res = await addTagsToInspiration(id, names, 'outfit', 'ai_generated')
+      const mismatched = res.category_mismatch ?? []
+      const failedNames = new Set(mismatched.map((m) => m.name))
+      if (failedNames.size > 0) {
+        Message.warning(categoryMismatchMessage(mismatched))
+        // 失败的保留下来（用户可先处理类别冲突再重试），成功的移除
+        aiSuggestions.value = aiSuggestions.value.filter((s) => failedNames.has(s))
+      } else {
+        aiSuggestions.value = []
+      }
+      await _refreshDetail(id)
+      const addedCount = names.length - failedNames.size
+      if (failedNames.size === 0) {
+        Message.success(`已全部入库 ${names.length} 个大标签`)
+      } else if (addedCount > 0) {
+        Message.success(`已入库 ${addedCount} 个大标签`)
+      }
     } catch {
       Message.error('批量入库失败')
     }

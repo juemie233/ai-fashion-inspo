@@ -643,6 +643,7 @@ async def _run_apply(
                     AIAnalysisLog.inspiration_id,
                     AIAnalysisLog.error,
                     AIAnalysisLog.log_type,
+                    AIAnalysisLog.apply_tags,
                 ).where(AIAnalysisLog.id == log_id)
             )
         ).first()
@@ -708,6 +709,8 @@ async def _run_apply(
             {
                 "inspiration_id": inspiration_id,
                 "log_id": log_id,
+                # 应用会把原日志 apply_tags 置 True；保存旧值供回滚恢复
+                "log_apply_tags": log_row.apply_tags,
                 "tags": previous.get("tags", []),
                 "dominant_colors": previous.get("dominant_colors"),
             }

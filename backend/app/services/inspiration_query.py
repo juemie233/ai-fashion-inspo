@@ -65,8 +65,8 @@ def inclusive_date_upper_bound(value: str) -> str:
 def inspiration_load_options(*, full_analysis_logs: bool = False) -> tuple:
     """素材响应序列化所需的**链式**预加载选项（唯一出处，别再复制）。
 
-    ``analysis_logs`` 默认只取 ``inspiration_to_out`` 推断分析状态所需的三列
-    （id / log_type / error），避免列表/搜索为每个素材加载全部日志字段；
+    ``analysis_logs`` 默认只取 ``inspiration_to_out`` 推断分析状态所需的列
+    （id / log_type / error / apply_tags），避免列表/搜索为每个素材加载全部日志字段；
     详情需要完整日志时传 ``full_analysis_logs=True``。
 
     为什么必须链式：`inspiration_to_out` 会读关联的**内层实体**——
@@ -91,6 +91,7 @@ def inspiration_load_options(*, full_analysis_logs: bool = False) -> tuple:
             AIAnalysisLog.inspiration_id,
             AIAnalysisLog.log_type,
             AIAnalysisLog.error,
+            AIAnalysisLog.apply_tags,
         )
     # 只取序列化真正用到的列：列表/详情都不需要标签关联的额外字段，
     # 也不要把人物表的完整资料（简介/粉丝数等）拉进来。
@@ -386,7 +387,10 @@ def build_inspiration_filters(
             )
             .distinct()
         )
-        latest = latest_analysis_log_subquery()
+        # 失败判定同样只看已应用日志：组合分析（apply_tags=False）的失败不应把
+        # 素材标成分析失败；最新一条已应用日志成功/失败决定 error，但任意一次
+        # 已应用成功仍优先（与 inspiration_to_out.analysis_status 同口径）。
+        latest = latest_analysis_log_subquery(applied_only=True)
         failed_ids = (
             select(AIAnalysisLog.inspiration_id)
             .join(
@@ -398,6 +402,7 @@ def build_inspiration_filters(
                 analysis_log_filter(),
                 AIAnalysisLog.error.isnot(None),
                 AIAnalysisLog.error != "",
+                AIAnalysisLog.inspiration_id.notin_(applied_success_ids),
             )
             .distinct()
         )

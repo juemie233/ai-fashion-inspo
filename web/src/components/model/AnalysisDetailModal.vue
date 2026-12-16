@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /** 分析详情弹窗：模型信息、提取标签与 AI 原始响应。 */
 
+import { computed } from 'vue'
 import { formatMs, formatDate } from '@/utils/format'
 import type { AnalysisDetail } from '@/types/analysis'
 
-defineProps<{
+const props = defineProps<{
   visible: boolean
   loading: boolean
   detail: AnalysisDetail | null
@@ -13,6 +14,32 @@ defineProps<{
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
 }>()
+
+/** 只展示本次分析提取的标签，不把素材当前标签误当历史输出 */
+const displayTags = computed(() => {
+  const detail = props.detail
+  if (!detail) return []
+  return detail.extracted_tags ?? detail.structured_tags ?? detail.tags ?? []
+})
+
+/** 详情标签分类顺序（含历史 PascalCase 与穿搭大标签） */
+const tagCategories = [
+  'style',
+  'item_type',
+  'color',
+  'fit',
+  'design_detail',
+  'material',
+  'body_part',
+  'attribute',
+  'outfit',
+  'atmosphere',
+  'expression',
+  'leg_posture',
+  'Atmosphere',
+  'Expression',
+  'Leg_Posture',
+]
 
 /** 标签分类中文名（snake_case 新体系；旧 PascalCase 类别保留兜底历史快照） */
 const tagCategoryLabel: Record<string, string> = {
@@ -64,29 +91,17 @@ const tagCategoryLabel: Record<string, string> = {
           </a-descriptions-item>
         </a-descriptions>
 
-        <div v-if="detail.tags.length > 0">
+        <div v-if="displayTags.length > 0">
           <h4 style="margin-bottom: 8px">提取的标签</h4>
           <a-space
-            v-for="cat in [
-              'style',
-              'item_type',
-              'color',
-              'fit',
-              'design_detail',
-              'material',
-              'body_part',
-              'attribute',
-              'atmosphere',
-              'expression',
-              'leg_posture',
-            ]"
+            v-for="cat in tagCategories"
             :key="cat"
             style="margin-bottom: 8px"
             align="center"
             wrap
           >
             <a-tag color="arcoblue" size="small">{{ tagCategoryLabel[cat] || cat }}</a-tag>
-            <template v-for="tag in detail.tags.filter((t) => t.category === cat)" :key="tag.name">
+            <template v-for="tag in displayTags.filter((t) => t.category === cat)" :key="tag.name">
               <a-tag size="small" style="border-radius: 999px">
                 {{ tag.name }}
                 <span style="font-size: 11px; color: var(--ink-3); margin-left: 2px">{{
@@ -95,7 +110,7 @@ const tagCategoryLabel: Record<string, string> = {
               </a-tag>
             </template>
             <span
-              v-if="!detail.tags.some((t) => t.category === cat)"
+              v-if="!displayTags.some((t) => t.category === cat)"
               style="color: #ccc; font-size: 12px"
               >—</span
             >

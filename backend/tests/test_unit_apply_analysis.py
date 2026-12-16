@@ -316,6 +316,7 @@ async def test_apply_replaces_ai_tags_keeps_manual_and_rollback_restores(monkeyp
     entry = seen["snapshot"][0]  # type: ignore[index]
     assert entry["inspiration_id"] == "a1"
     assert entry["log_id"] == log_id
+    assert entry["log_apply_tags"] is False  # 应用前原日志 apply_tags，供回滚恢复
     assert entry["dominant_colors"] == '["#AAAAAA"]'
     assert {t["tag_id"] for t in entry["tags"]} == {old_keep, old_gone}
 
@@ -358,6 +359,9 @@ async def test_apply_replaces_ai_tags_keeps_manual_and_rollback_restores(monkeyp
     assert links[manual_tag] == ("manual", 1.0)
     assert await _colors("a1") == '["#112233"]'
     assert "a1" in await _pending_backfill_ids()
+    async with async_session() as db:
+        applied_log = await db.get(AIAnalysisLog, log_id)
+        assert applied_log.apply_tags is True
 
     # 回滚前删掉一个旧标签：回滚应恢复仍存在的旧标签、跳过缺失标签
     async with async_session() as db:
@@ -394,6 +398,9 @@ async def test_apply_replaces_ai_tags_keeps_manual_and_rollback_restores(monkeyp
     assert links[old_keep] == ("ai_generated", 0.9)
     assert links[manual_tag] == ("manual", 1.0)
     assert await _colors("a1") == '["#AAAAAA"]'
+    async with async_session() as db:
+        restored_log = await db.get(AIAnalysisLog, log_id)
+        assert restored_log.apply_tags is False
 
     batch = await _batch_row(batch_id)
     assert batch.status == "rolled_back"

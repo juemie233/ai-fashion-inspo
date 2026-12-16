@@ -256,17 +256,27 @@ class AnalysisLogOut(BaseModel):
 
 
 def analysis_status_from_logs(logs: list) -> str:
-    """从分析日志推断素材的分析状态（仅看标签分析，取最新一条）。
+    """从分析日志推断素材的分析状态（只计已应用/旧数据的标签分析日志）。
 
     质量审核（quality_check）日志不产出标签、不参与判定；旧失败日志不影响
     后续成功的判定——只要最新一次标签分析成功即视为「已完成」，避免「重试
     成功后仍因残留失败日志显示为错误」。
+
+    与列表筛选/队列「未分析」同一口径：``apply_tags=False`` 的组合分析只写日志
+    与快照、不改素材标签，不能算作素材已分析；但已有任意一次已应用成功日志时，
+    后续失败重试不回退成未分析/失败（与 inspiration_query 的 done 语义一致）。
     """
-    analysis_logs = [log for log in logs if (log.log_type or "analysis") == "analysis"]
+    analysis_logs = [
+        log
+        for log in logs
+        if (log.log_type or "analysis") == "analysis"
+        and getattr(log, "apply_tags", None) is not False
+    ]
     if not analysis_logs:
         return "none"
-    latest = max(analysis_logs, key=lambda log: log.id)
-    return "error" if latest.error else "done"
+    if any(not log.error for log in analysis_logs):
+        return "done"
+    return "error"
 
 
 def inspiration_to_out(inspiration: "Inspiration") -> InspirationOut:

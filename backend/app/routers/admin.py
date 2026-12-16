@@ -16,6 +16,8 @@ from app.models.inspiration import (  # noqa: E402  (有意延迟导入：避免
     AIAnalysisLog,
     Inspiration,
     NOT_DELETED,
+    applied_analysis_log_filter,
+    analysis_log_filter,
     latest_analysis_log_subquery,
     utcnow,
 )
@@ -181,9 +183,18 @@ async def batch_delete(
         )
         ids = [r[0] for r in result.all()]
     elif condition == "analysis_failed":
-        # 查询「最新一条标签分析日志失败」的素材 ID（排除垃圾桶）。
-        # 用 latest 语义：历史失败过但最新已成功的素材不应被误删。
-        latest = latest_analysis_log_subquery()
+        # 查询「最新一条已应用标签分析日志失败且从未应用成功」的素材 ID（排除垃圾桶）。
+        # 组合分析（apply_tags=False）日志不参与，历史失败但已成功的素材不应被误删。
+        latest = latest_analysis_log_subquery(applied_only=True)
+        applied_success = (
+            select(AIAnalysisLog.inspiration_id)
+            .where(
+                analysis_log_filter(),
+                applied_analysis_log_filter(),
+                (AIAnalysisLog.error.is_(None)) | (AIAnalysisLog.error == ""),
+            )
+            .distinct()
+        )
         result = await db.execute(
             select(AIAnalysisLog.inspiration_id)
             .join(
@@ -194,6 +205,7 @@ async def batch_delete(
             .where(
                 AIAnalysisLog.error.isnot(None),
                 AIAnalysisLog.error != "",
+                AIAnalysisLog.inspiration_id.notin_(applied_success),
                 AIAnalysisLog.inspiration_id.in_(select(Inspiration.id).where(NOT_DELETED)),
             )
             .distinct()

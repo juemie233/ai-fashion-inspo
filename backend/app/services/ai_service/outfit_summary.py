@@ -8,6 +8,10 @@ from app.services.ai_service.common import logger
 from app.services.model_config import get_model_config
 
 
+class OutfitSummaryError(RuntimeError):
+    """大标签建议调用模型/响应格式失败（与“正常返回空建议”区分）。"""
+
+
 async def summarize_outfit_tags(small_tags: list[str]) -> list[str]:
     """根据小标签纯文本总结穿搭大标签（带特色闸门，宁缺毋滥）。
 
@@ -60,10 +64,10 @@ async def summarize_outfit_tags(small_tags: list[str]) -> list[str]:
             raw = response.json().get("message", {}).get("content", "") or ""
     except Exception as e:
         logger.warning(f"大标签总结失败: {e}")
-        return []
+        raise OutfitSummaryError("AI 大标签建议调用失败，请稍后重试") from e
 
     if not raw:
-        return []
+        raise OutfitSummaryError("AI 未返回大标签建议内容")
 
     # 解析 {"outfit_tags": [...]}
     parsed = None
@@ -77,11 +81,11 @@ async def summarize_outfit_tags(small_tags: list[str]) -> list[str]:
             except Exception:
                 parsed = None
     if not isinstance(parsed, dict):
-        return []
+        raise OutfitSummaryError("AI 返回的大标签建议格式异常")
 
     tags = parsed.get("outfit_tags") or []
     if not isinstance(tags, list):
-        return []
+        raise OutfitSummaryError("AI 返回的大标签建议格式异常")
 
     seen: set[str] = set()
     result: list[str] = []

@@ -127,7 +127,7 @@ async def test_multi_reason_removes_existing_link(vector_calls):
     """多标：删除该素材上该标签的关联，类别沿用库内标签。"""
     insp_id = await _add_insp()
     tag_id = await _add_tag("黑色过膝袜", category="item_type")
-    await _link(insp_id, tag_id)
+    await _link(insp_id, tag_id, source="ai_generated")
     await _link(insp_id, await _add_tag("白色"))
 
     async with async_session() as db:
@@ -152,6 +152,20 @@ async def test_multi_reason_unknown_tag_only_records(vector_calls):
     assert body["applied"] is False
     assert body["tag_id"] is None
     assert body["category"] == "style"
+    assert vector_calls == []
+
+
+async def test_multi_reason_does_not_remove_manual_link(vector_calls):
+    """「AI 多标」纠错只删 AI 关联，不能误删用户手动打的同名标签。"""
+    insp_id = await _add_insp()
+    tag_id = await _add_tag("手动多标标签")
+    await _link(insp_id, tag_id, source="manual")
+
+    async with async_session() as db:
+        body = await service.record_tag_correction(db, insp_id, "手动多标标签", "multi")
+
+    assert body["action"] == "removed" and body["applied"] is False
+    assert tag_id in await _tag_ids(insp_id)
     assert vector_calls == []
 
 

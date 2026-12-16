@@ -104,6 +104,10 @@ export interface AnalysisDetail {
   thumbnail_path: string | null
   file_path: string | null
   tags: TagDetail[]
+  /** 该日志结构化快照（旧日志可能为空） */
+  structured_tags?: TagDetail[]
+  /** 该次分析实际提取的标签（快照优先，旧日志由后端从 raw_response 恢复） */
+  extracted_tags?: TagDetail[]
 }
 
 /** 分析结果对比数据 */

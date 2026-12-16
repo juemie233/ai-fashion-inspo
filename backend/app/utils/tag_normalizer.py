@@ -45,6 +45,18 @@ SYNONYM_MAP: dict[str, str] = {
     "冬天": "冬季",
 }
 
+# 允许的纯英文时尚专有名词（大小写不敏感）；解析器与标签名校验共用同一份白名单，
+# 避免 Prompt 要求输出 Lolita/CleanFit 等标签、解析阶段却被“纯英文”规则静默丢弃。
+ALLOWED_ENGLISH_TAGS: frozenset[str] = frozenset({
+    "y2k",
+    "lolita",
+    "jk",
+    "cleanfit",
+    "gorpcore",
+    "oversized",
+    "oversize",
+})
+
 
 def normalize_tag_name(name: str) -> str:
     """通过同义词映射标准化标签名称。"""
@@ -157,12 +169,9 @@ def validate_tag_name(
     if not s or len(s) < 1:
         return False, "标签名为空"
 
-    # 允许的纯英文时尚专有名词（大小写不敏感）
-    ALLOWED_ENGLISH = {
-        'y2k', 'lolita', 'jk', 'cleanfit', 'gorpcore',
-        'oversized', 'h型', 'a字', 'x型', 'v领', 'u领',
-    }
-    if s.lower() in ALLOWED_ENGLISH:
+    # 允许的纯英文时尚专有名词（大小写不敏感）；h型/a字 等含中文的标签由下面的
+    # 「中文+英文混合」规则放行，不依赖英文白名单。
+    if s.lower() in ALLOWED_ENGLISH_TAGS:
         return True, None
 
     # 允许中文+英文/数字的混合标签（如 V领, A字裙, H型）

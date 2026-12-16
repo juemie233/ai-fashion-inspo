@@ -230,6 +230,15 @@ def test_extract_tag_names_chinese_context_key():
     assert extract_tag_names({"穿着方式": "塞衣角"}) == ["塞衣角"]
 
 
+def test_extract_tag_names_keeps_prompt_allowed_english_terms():
+    """Prompt 要求/标签校验允许的纯英文专有名词不能被「纯英文」规则丢掉。"""
+    for name in ("Lolita", "CleanFit", "Oversized", "oversize", "JK", "Y2K"):
+        assert extract_tag_names(name) == [name]
+    # 普通英文碎片仍然过滤
+    assert extract_tag_names("hello") == []
+    assert extract_tag_names("abc123") == []
+
+
 def test_extract_tag_names_fallback_skips_english_booleans():
     """兜底遍历时跳过 `{"face": true}` 这类纯英文布尔键，但中文键照常提取。"""
     assert extract_tag_names({"face": True}) == []

@@ -43,6 +43,7 @@ class TestDestructiveRouteMatching:
         assert is_destructive_route("POST", "/api/ai/retry/insp-1")
         assert is_destructive_route("POST", "/api/ai/retry-all-failed")
         assert is_destructive_route("POST", "/api/ai/history/batch-retry")
+        assert is_destructive_route("POST", "/api/ai/history/7/apply")
         assert is_destructive_route("POST", "/api/ai/retag/5")
         # 组合分析结果批量应用 / 回滚（批量覆盖或恢复 AI 标签）
         assert is_destructive_route("POST", "/api/ai/compare/task/12/apply")

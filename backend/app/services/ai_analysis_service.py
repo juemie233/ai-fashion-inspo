@@ -607,7 +607,6 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
         {"name": row.name, "category": row.category, "confidence": round(row.confidence, 2)}
         for row in snapshot_result
     ]
-
     # 结构化质量审核结果（quality_check 日志）
     review_result = await db.execute(
         select(AIQualityReview)
@@ -651,6 +650,26 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
         from app.services.ai_parser import parse_analysis_response
         parsed = parse_analysis_response(log.raw_response) or None
     detail["parsed_response"] = parsed
+
+    # 历史详情弹窗应展示「该次分析提取的标签」而非素材当前标签。旧日志没有
+    # ai_extracted_tags 快照时，从解析后的 raw_response 恢复（仅成功日志）；
+    # 失败日志不猜标签，避免把历史失败误显示成有标签。
+    extracted_tags = list(structured_tags)
+    if (
+        not extracted_tags
+        and not log.error
+        and (log.log_type or "analysis") == "analysis"
+    ):
+        parsed_tags: dict[str, dict] = {}
+        for name, category, confidence in iter_extracted_tags(parsed or {}):
+            if name not in parsed_tags:
+                parsed_tags[name] = {
+                    "name": name,
+                    "category": category,
+                    "confidence": round(confidence, 2),
+                }
+        extracted_tags = list(parsed_tags.values())
+    detail["extracted_tags"] = extracted_tags
 
     return detail
 
@@ -714,6 +733,11 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
             "fit": len(parsed.get("fit") or []),
             "wear_style": len(parsed.get("wear_style") or []),
             "attributes": len(parsed.get("attributes") or []),
+            "design_detail": len(parsed.get("design_detail") or []),
+            "material": len(parsed.get("material") or []),
+            "atmosphere": len(parsed.get("atmosphere") or []),
+            "expression": len(parsed.get("expression") or []),
+            "leg_posture": len(parsed.get("leg_posture") or []),
             "colors": len(parsed.get("dominant_colors") or []),
         },
     }
@@ -997,7 +1021,8 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
     if log.raw_response:
         parsed = parse_analysis_response(log.raw_response) or {}
 
-    # 优先取结构化快照；无快照时回退解析原始响应
+    # 优先取结构化快照；无快照时回退解析原始响应（仅复用仍然存在的标签，
+    # 不因应用历史日志而把已删除的标签重新创建出来）。
     snap_result = await db.execute(
         select(Tag.name, Tag.category, AIAnalysisTag.confidence)
         .join(Tag, AIAnalysisTag.tag_id == Tag.id)
@@ -1007,7 +1032,19 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
     if snapshot_tags:
         tags_to_apply = snapshot_tags
     elif parsed:
-        tags_to_apply = list(iter_extracted_tags(parsed))
+        raw_tags = list(iter_extracted_tags(parsed))
+        raw_names = list({name for name, _category, _confidence in raw_tags})
+        existing_tags: dict[str, str] = {}
+        if raw_names:
+            existing_result = await db.execute(
+                select(Tag.name, Tag.category).where(Tag.name.in_(raw_names))
+            )
+            existing_tags = {row.name: row.category for row in existing_result.all()}
+        tags_to_apply = [
+            (name, existing_tags[name], confidence)
+            for name, _category, confidence in raw_tags
+            if name in existing_tags
+        ]
     else:
         tags_to_apply = []
 
@@ -1025,6 +1062,12 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
         tag = await get_or_create_tag(db, name, category, "ai_generated")
         await link_tag(db, log.inspiration_id, tag.id, confidence=confidence or 0.8)
         applied += 1
+
+    # 这条日志的标签已经被人工应用到素材：把它记为「已应用」，否则
+    # get_unanalyzed_ids / analysis_status 会把组合分析日志当成未应用，
+    # 素材仍显示未分析、批量分析还会再次覆盖它。原值由批量应用快照保存，
+    # 回滚时 restore_previous_ai_state 会恢复（见 log_apply_tags）。
+    log.apply_tags = True
 
     # 主色调恢复：与标签写入在同一提交点落库，但用 savepoint 隔离——
     # 主色调解析/更新失败只警告，不能把已写入的标签一起回滚。
@@ -1192,6 +1235,23 @@ async def restore_previous_ai_state(
             .where(Inspiration.id == inspiration_id)
             .values(dominant_colors=previous.get("dominant_colors"))
         )
+        # 批量应用时记录原日志是否已应用；回滚同步恢复，避免「回滚后仍显示已分析」
+        # 或「应用后仍显示未分析」。老快照没有这些字段时保持兼容跳过。
+        raw_log_id = previous.get("log_id")
+        if raw_log_id is not None and "log_apply_tags" in previous:
+            try:
+                log_id_value = int(raw_log_id)
+            except (TypeError, ValueError):
+                log_id_value = None
+            if log_id_value is not None:
+                await db.execute(
+                    update(AIAnalysisLog)
+                    .where(
+                        AIAnalysisLog.id == log_id_value,
+                        AIAnalysisLog.inspiration_id == inspiration_id,
+                    )
+                    .values(apply_tags=previous.get("log_apply_tags"))
+                )
         await db.commit()
     except Exception:
         # 回滚单条素材失败时清理半成品事务，避免脏会话影响后续条目

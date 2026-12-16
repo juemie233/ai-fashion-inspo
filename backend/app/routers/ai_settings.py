@@ -9,6 +9,7 @@
 - 人物简介 Prompt 接口保持不变（前端迁移到人物管理页仅改调用位置）。
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -18,6 +19,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query
 
 from app.config import settings
+from app.services.model_prompt import atomic_write_json
 from app.routers.ai_shared import (
     collect_available_models,
     normalize_model_name,
@@ -76,6 +78,8 @@ ModelQuery = Annotated[str | None, Query(description="目标模型；缺省为�
 
 # prompt 版本历史文件路径
 _prompt_versions_file = Path(__file__).parent.parent.parent / "prompt_versions.json"
+# 版本历史的读-改-写串行锁（与分析侧共享同一文件；写盘本身走原子替换）
+_prompt_versions_lock = asyncio.Lock()
 
 
 def _load_prompt_versions(model_name: str) -> list[dict]:
@@ -110,10 +114,7 @@ def _save_prompt_versions(model_name: str, versions: list[dict]) -> None:
             logger.debug("_save_prompt_versions: 忽略异常（预期降级）：%s", exc)
             data = {}
     data[model_name] = versions[-50:]
-    _prompt_versions_file.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    atomic_write_json(_prompt_versions_file, data)
 
 
 # ============ 配置读取辅助 ============
@@ -271,7 +272,8 @@ async def rollback_prompt(payload: PromptRollbackRequest) -> dict[str, Any]:
     prompt_text = version["prompt"]
     await set_model_prompt(target, prompt_text)
     return {
-        "message": f"已回滚到版本 #{idx + 1}",
+        # versions 是旧→新存储，index 是新→旧序号；UI 展示的版本号也是旧→新编号
+        "message": f"已回滚到版本 #{len(versions) - idx}",
         "prompt": prompt_text,
         "model": target,
         "current_prompt_version": _prompt_version(get_model_prompt(target)),
@@ -282,14 +284,15 @@ async def rollback_prompt(payload: PromptRollbackRequest) -> dict[str, Any]:
 async def save_prompt_version(model: ModelQuery = None) -> dict[str, Any]:
     """将指定模型当前生效的 prompt 保存为一个版本（用于回滚和对比）。"""
     target = await _resolve_model(model)
-    versions = _load_prompt_versions(target)
-    prompt_text = get_model_prompt(target)
-    versions.append({
-        "prompt": prompt_text,
-        "saved_at": datetime.now().isoformat(),
-        "length": len(prompt_text),
-    })
-    _save_prompt_versions(target, versions)
+    async with _prompt_versions_lock:
+        versions = _load_prompt_versions(target)
+        prompt_text = get_model_prompt(target)
+        versions.append({
+            "prompt": prompt_text,
+            "saved_at": datetime.now().isoformat(),
+            "length": len(prompt_text),
+        })
+        _save_prompt_versions(target, versions)
     return {
         "message": f"已保存版本 #{len(versions)}",
         "total_versions": len(versions),

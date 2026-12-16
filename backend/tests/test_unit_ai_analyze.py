@@ -436,6 +436,42 @@ async def test_zero_valid_tags_reanalysis_keeps_old_ai_tags(_fake_http):
     assert len(rows) == 1
 
 
+async def test_valid_empty_payload_reanalysis_clears_old_ai_tags(_fake_http):
+    """图片合法空结果（无穿搭内容）应清掉旧 AI 标签，与视频路径一致。"""
+    await _insp("ai-empty-ok")
+    async with async_session() as db:
+        await save_tags(db, "ai-empty-ok", {"style": ["极简"]})
+        await db.commit()
+
+    _fake_http["client"] = _FakeOllama([
+        _Resp(
+            {
+                "message": {
+                    "content": json.dumps(
+                        {"style": [], "items": [], "fit": []}, ensure_ascii=False
+                    )
+                }
+            }
+        )
+    ])
+    async with async_session() as db:
+        outcome = await az.analyze_image_detail(
+            db, "ai-empty-ok", "images/x/ai-empty-ok.jpg"
+        )
+
+    assert outcome.success is True
+    assert outcome.empty_payload is True
+    async with async_session() as db:
+        rows = (
+            await db.execute(
+                select(InspirationTag).where(
+                    InspirationTag.inspiration_id == "ai-empty-ok"
+                )
+            )
+        ).scalars().all()
+    assert rows == []
+
+
 async def test_empty_dict_is_not_empty_payload(_fake_http):
     """{} 是解析失败，不是“无穿搭内容”；不能触发图片物理删除。"""
     await _insp("ai-empty")

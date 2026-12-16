@@ -81,6 +81,11 @@ async def test_analysis_history_detail(client, upload):
     assert data["id"] == log_id
     assert data["parsed_response"]["style"] == ["法式"]
     assert data["structured_tags"] == []
+    # 旧日志无快照时，详情仍要返回该次分析提取的标签（供弹窗展示），
+    # 不能退回到素材当前标签。
+    assert data["extracted_tags"] == [
+        {"name": "法式", "category": "style", "confidence": 0.8}
+    ]
 
 
 async def test_analysis_history_delete(client, upload):

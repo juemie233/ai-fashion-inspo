@@ -616,6 +616,28 @@ def test_rank_combinations_all_failed_no_recommendation():
     assert formula["consistency_available"] is False
 
 
+def test_rank_combinations_zero_tag_combo_not_recommended():
+    """零标签成功组合即使分数更高，也不能被推荐为最佳标签方案。"""
+    combos = [
+        _combo(
+            "m-zero|zzzz", "m-zero", "zzzz",
+            success_rate=1.0, avg_tags=0.0, avg_confidence=0.0,
+            avg_time_ms=1000, consistency=None,
+        ),
+        _combo(
+            "m-tags|aaaa", "m-tags", "aaaa",
+            success_rate=0.5, avg_tags=1.0, avg_confidence=0.8,
+            avg_time_ms=2000, consistency=None,
+        ),
+    ]
+    ranked, _formula, recommendation = review.rank_combinations(combos)
+    zero = next(c for c in ranked if c["combo_key"] == "m-zero|zzzz")
+    assert zero["score"] > 0
+    assert zero["recommended"] is False
+    assert recommendation is not None
+    assert recommendation["combo_key"] == "m-tags|aaaa"
+
+
 def test_rank_combinations_tie_breaks():
     """tie-break：score 同 → success_rate 降序 → avg_confidence 降序 →
     avg_time_ms 升序（null 最后）→ model_name/prompt_version 升序。"""
@@ -2300,6 +2322,20 @@ async def test_create_apply_rejects_no_usable_logs(client):
     async with async_session() as db:
         batches = (await db.execute(select(AnalysisApplyBatch))).scalars().all()
     assert batches == []
+
+
+async def test_create_apply_blocks_other_combo_apply_while_active(client):
+    """源任务已有进行中的应用任务时，不允许再提交另一个组合（避免快照/标签竞态）。"""
+    task_id = await _seed_world()
+    async with async_session() as db:
+        first = await review.create_apply_for_task(db, task_id, COMBO_A_KEY)
+
+    async with async_session() as db:
+        with pytest.raises(review.AnalysisReviewConflictError) as exc:
+            await review.create_apply_for_task(db, task_id, COMBO_B_KEY)
+    assert exc.value.status_code == 409
+    assert "应用任务" in exc.value.message
+    assert first["batch_id"] > 0
 
 
 async def test_create_apply_rolls_back_batch_when_task_creation_fails(

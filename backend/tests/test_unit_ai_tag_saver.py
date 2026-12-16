@@ -289,6 +289,43 @@ async def test_save_tags_empty_does_not_clear_previous_ai_tags(client):
     assert len(rows) == 1
 
 
+async def test_save_tags_valid_empty_payload_clears_previous_ai_tags(client):
+    """合法全空 payload（模型判定无穿搭内容）属于成功结果，应清掉旧 AI 标签。"""
+    async with async_session() as db:
+        db.add(
+            Inspiration(
+                id="saver-valid-empty",
+                source_type="douyin",
+                file_path="images/2026-11/saver-valid-empty.jpg",
+                media_type="image",
+            )
+        )
+        await db.commit()
+        await save_tags(db, "saver-valid-empty", {"style": ["法式"]})
+        await db.commit()
+
+    async with async_session() as db:
+        assert (
+            await save_tags(
+                db,
+                "saver-valid-empty",
+                {"style": [], "items": [], "fit": [], "dominant_colors": []},
+            )
+            == 0
+        )
+        await db.commit()
+
+    async with async_session() as db:
+        rows = (
+            await db.execute(
+                select(InspirationTag).where(
+                    InspirationTag.inspiration_id == "saver-valid-empty"
+                )
+            )
+        ).scalars().all()
+    assert rows == []
+
+
 def test_bare_hosiery_kept_when_has_color():
     """带颜色的袜类词（黑丝/黑色吊带袜）不被裸袜过滤误杀。"""
     data = {

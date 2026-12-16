@@ -201,7 +201,7 @@ async def add_inspiration_tags(
         db.add(
             InspirationTag(
                 inspiration_id=inspiration_id, tag_id=tag.id, confidence=1.0,
-                source="manual",
+                source=source,
             )
         )
         added.append({"id": tag.id, "name": tag.name, "category": tag.category})

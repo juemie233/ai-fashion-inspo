@@ -283,6 +283,79 @@ async def test_inflight_excluding_includes_paused():
     assert inflight == {"p1"}
 
 
+async def test_inflight_excluding_context_aware_for_different_combinations():
+    """不同组合上下文的较早任务不屏蔽素材；相同上下文仍屏蔽。"""
+    earlier = await _task(
+        type_="multi_analyze",
+        ids=["x"],
+        extra_result={
+            "mode": "multi",
+            "apply_tags": False,
+            "combinations": [{"model": "m1", "prompt": "p1"}],
+        },
+    )
+    current = await _task(ids=["x"])
+    assert earlier < current
+    async with async_session() as db:
+        different = await ba._inflight_excluding(
+            db,
+            current,
+            contexts=ba._analysis_contexts(
+                {"apply_tags": False, "combinations": [{"model": "m2", "prompt": "p2"}]}
+            ),
+        )
+        same = await ba._inflight_excluding(
+            db,
+            current,
+            contexts=ba._analysis_contexts(
+                {"apply_tags": False, "combinations": [{"model": "m1", "prompt": "p1"}]}
+            ),
+        )
+    assert different == set()
+    assert same == {"x"}
+
+
+async def test_load_done_ids_prefers_task_id_isolates_other_task_logs():
+    """同一 Prompt 版本下，其它任务在创建后写入的成功日志不应算当前任务已完成。"""
+    await _insp("iso1")
+    await _insp("iso2")
+    task_id = await _task(ids=["iso1"])
+    async with async_session() as db:
+        task = await db.get(TaskQueue, task_id)
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="iso2",
+                model_name="m1",
+                prompt_version="abcd1234",
+                log_type="analysis",
+                task_id=task_id + 999,  # 其它任务
+                created_at=task.created_at + timedelta(seconds=1),
+            )
+        )
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="iso1",
+                model_name="m1",
+                prompt_version="abcd1234",
+                log_type="analysis",
+                task_id=task_id,
+                created_at=task.created_at + timedelta(seconds=2),
+            )
+        )
+        await db.commit()
+
+    async with async_session() as db:
+        done = await ba._load_done_ids(
+            db,
+            ["iso1", "iso2"],
+            "m1",
+            "abcd1234",
+            since=task.created_at,
+            task_id=task_id,
+        )
+    assert done == {"iso1"}
+
+
 # ── 全失败判定 ──
 
 
@@ -834,7 +907,8 @@ async def test_multi_default_prompt_resolved_and_idempotent(monkeypatch):
     # mdp1 跳过；mdp2 用解析出的真实默认 Prompt 执行（不是 None）
     assert seen == [("mdp2", "默认提示词")]
     assert refreshed.result["already_analyzed"] == 1
-    assert refreshed.result["success_count"] == 1
+    # 已完成跳过项 + 本次新成功项都计入最终 success_count
+    assert refreshed.result["success_count"] == 2
     assert refreshed.done == 2
     assert refreshed.progress == 100
 
@@ -911,8 +985,9 @@ async def test_multi_partial_video_unavailable_keeps_task_successful(monkeypatch
 async def test_multi_skipped_by_inflight_empty_reason(monkeypatch):
     """被 inflight 跳过导致 total=0 时不静默成功，result 带说明。"""
     await _insp("mif1")
-    await _task(ids=["mif1"])  # 更早任务认领
     combos = [{"model": "m1", "prompt": "p", "prompt_label": "版本 #1"}]
+    # 更早任务认领；使用相同分析上下文，才应让当前任务让位
+    await _multi_task(["mif1"], combos)
     task_id = await _multi_task(["mif1"], combos)
 
     async def _never(sem, iid, frames, model_name, prompt_, apply_tags):  # pragma: no cover
@@ -952,6 +1027,40 @@ async def test_multi_records_failures_without_failing_task(monkeypatch):
     assert refreshed.result["failed_count"] == 1
     assert refreshed.result["failed"][0]["inspiration_id"] == "mf1"
     assert refreshed.result["failed"][0]["model_name"] == "m1"
+
+
+async def test_multi_resume_counts_already_analyzed_in_success(monkeypatch):
+    """暂停/恢复后已完成项计入成功数，剩余项失败不再误报「全部失败」。"""
+    await _insp("mr1")
+    await _insp("mr2")
+    prompt = "固定提示词"
+    version = ba._prompt_version(prompt)
+    combos = [{"model": "m1", "prompt": prompt, "prompt_label": "版本 #1"}]
+    task_id = await _multi_task(["mr1", "mr2"], combos)
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="mr1",
+                model_name="m1",
+                prompt_version=version,
+                log_type="analysis",
+                task_id=task_id,
+            )
+        )
+        await db.commit()
+
+    async def _fail_remaining(sem, iid, frames, model_name, prompt_, apply_tags):
+        return iid, model_name, False, "模型超时"
+
+    monkeypatch.setattr(ba, "_analyze_one_multi", _fail_remaining)
+    async with async_session() as db:
+        await ba.execute_multi_analyze(db, await db.get(TaskQueue, task_id))
+    async with async_session() as db:
+        refreshed = await db.get(TaskQueue, task_id)
+
+    assert refreshed.result["already_analyzed"] == 1
+    assert refreshed.result["success_count"] == 1
+    assert refreshed.result["failed_count"] == 1
 
 
 async def test_multi_all_recoverable_raises():

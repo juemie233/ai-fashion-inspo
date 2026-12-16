@@ -124,6 +124,9 @@ async def record_tag_correction(
                 delete(InspirationTag).where(
                     InspirationTag.inspiration_id == inspiration_id,
                     InspirationTag.tag_id == tag.id,
+                    # 「AI 多标」只修 AI 打标结果：同一标签若被用户手动关联，
+                    # 不能在纠错时一并删除。
+                    InspirationTag.source == "ai_generated",
                 )
             )
             applied = (result.rowcount or 0) > 0

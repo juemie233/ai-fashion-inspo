@@ -51,6 +51,7 @@ async def _log(
     prompt_hash: str | None = "hash-a",
     log_type: str | None = None,
     apply_tags: bool = True,
+    raw: str | None = None,
 ) -> int:
     async with async_session() as db:
         log = AIAnalysisLog(
@@ -58,7 +59,11 @@ async def _log(
             model_name=model,
             prompt_version=prompt_hash,
             error=error,
-            raw_response='{"features": ["针织开衫"]}' if error is None else None,
+            raw_response=(
+                raw
+                if raw is not None
+                else ('{"features": ["针织开衫"]}' if error is None else None)
+            ),
             log_type=log_type or "analysis",
             apply_tags=apply_tags,
         )
@@ -613,7 +618,34 @@ async def test_apply_tags_false_log_not_counted_as_analyzed(client):
     async with async_session() as db:
         stats2 = await svc.get_analysis_queue_stats(db)
         assert stats2["unanalyzed"] == 0
-        assert await svc.get_unanalyzed_ids(db) == []
+    assert await svc.get_unanalyzed_ids(db) == []
+
+
+def test_analysis_status_ignores_comparison_only_logs():
+    """序列化 analysis_status 与列表筛选/队列口径一致：只看已应用日志。"""
+    from types import SimpleNamespace
+
+    from app.schemas.inspiration import analysis_status_from_logs
+
+    comparison_ok = SimpleNamespace(
+        id=1, log_type="analysis", apply_tags=False, error=None
+    )
+    comparison_err = SimpleNamespace(
+        id=2, log_type="analysis", apply_tags=False, error="模型超时"
+    )
+    applied_ok = SimpleNamespace(
+        id=3, log_type="analysis", apply_tags=True, error=None
+    )
+    applied_err = SimpleNamespace(
+        id=4, log_type="analysis", apply_tags=True, error="模型超时"
+    )
+
+    assert analysis_status_from_logs([]) == "none"
+    assert analysis_status_from_logs([comparison_ok]) == "none"
+    assert analysis_status_from_logs([comparison_err]) == "none"
+    assert analysis_status_from_logs([applied_err]) == "error"
+    # 已有任意一次已应用成功，后续失败重试不回退成 error（与列表 done 筛选一致）
+    assert analysis_status_from_logs([applied_ok, applied_err]) == "done"
 
 
 async def test_legacy_null_apply_tags_counts_as_applied(client):
@@ -832,6 +864,11 @@ async def test_compare_batch_dedupes_and_rejects_bool_deleted(client):
 async def test_apply_restores_dominant_colors_and_enqueues_vector(client, monkeypatch):
     """P2：apply 写标签后按 raw_response 恢复主色调，并登记文本向量重建。"""
     await _insp("apv1")
+    from app.models.tag import Tag
+
+    async with async_session() as db:
+        db.add(Tag(name="针织开衫", category="item_type", source="ai_generated"))
+        await db.commit()
     raw = json.dumps(
         {
             "items": [{"type": "针织开衫"}],
@@ -901,6 +938,11 @@ async def test_apply_vector_enqueue_failure_is_ignored(client, monkeypatch):
 async def test_apply_color_failure_does_not_rollback_tags(client, monkeypatch):
     """主色调恢复失败（异常）只忽略，标签写入照常提交。"""
     await _insp("apv3")
+    from app.models.tag import Tag
+
+    async with async_session() as db:
+        db.add(Tag(name="针织开衫", category="item_type", source="ai_generated"))
+        await db.commit()
     raw = json.dumps(
         {
             "items": [{"type": "针织开衫"}],
@@ -940,3 +982,48 @@ async def test_apply_color_failure_does_not_rollback_tags(client, monkeypatch):
             )
         ).scalars().all()
     assert len(links) == 1
+
+
+async def test_apply_log_marks_comparison_log_as_applied(client):
+    """手动应用组合分析日志后，该日志应记为已应用，素材离开未分析口径。"""
+    await _insp("ap-mark")
+    log_id = await _log("ap-mark", apply_tags=False)
+    await _structured_tag(log_id, "AP Mark 标签")
+
+    async with async_session() as db:
+        result = await svc.apply_analysis_to_material(db, log_id)
+    assert result["applied"] == 1
+
+    async with async_session() as db:
+        log = await db.get(AIAnalysisLog, log_id)
+        assert log.apply_tags is True
+        assert await svc.get_unanalyzed_ids(db) == []
+
+
+async def test_apply_log_does_not_resurrect_deleted_tags(client):
+    """历史日志引用的标签已删除时，应用不得把它重新创建出来。"""
+    await _insp("ap-deleted")
+    log_id = await _log(
+        "ap-deleted",
+        raw=json.dumps({"style": ["已删除的 AP 标签"]}, ensure_ascii=False),
+    )
+    await _structured_tag(log_id, "已删除的 AP 标签")
+
+    from app.models.tag import Tag
+
+    async with async_session() as db:
+        tag = (
+            await db.execute(select(Tag).where(Tag.name == "已删除的 AP 标签"))
+        ).scalar_one()
+        await db.delete(tag)
+        await db.commit()
+
+    async with async_session() as db:
+        with pytest.raises(ValueError) as exc:
+            await svc.apply_analysis_to_material(db, log_id)
+        assert "没有提取到" in str(exc.value)
+
+    async with async_session() as db:
+        assert (
+            await db.execute(select(Tag).where(Tag.name == "已删除的 AP 标签"))
+        ).scalar_one_or_none() is None

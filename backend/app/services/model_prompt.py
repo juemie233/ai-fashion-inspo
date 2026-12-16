@@ -7,6 +7,8 @@ Prompt 存储于 ``backend/prompt_configs.json``，键为模型名（如 ``qwen3
 import asyncio
 import json
 import logging
+import os
+import tempfile
 from pathlib import Path
 
 from app.config import settings
@@ -20,6 +22,31 @@ _write_lock = asyncio.Lock()
 
 # 读缓存（按文件 mtime 失效重载）：get_model_prompt 位于 AI 分析高频路径
 _cache: dict = {"mtime": None, "data": None}
+
+
+def atomic_write_json(path: Path, data: object) -> None:
+    """原子写 JSON 配置：同目录临时文件 + fsync + os.replace。
+
+    分析进程随时会读 prompt_configs.json；直接 write_text 在 Windows 上可能
+    截断/半写，读取侧只能静默回退默认 Prompt，导致分析口径悄悄漂移。临时文件
+    写完后原子替换，读者要么看到旧完整文件、要么看到新完整文件。
+    """
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception as exc:
+        logger.debug("atomic_write_json: 清理临时文件前忽略异常（预期降级）：%s", exc)
+        try:
+            os.unlink(tmp_name)
+        except OSError as cleanup_exc:
+            logger.debug("atomic_write_json: 删除临时文件失败（预期降级）：%s", cleanup_exc)
+        raise
 
 
 def _load() -> dict[str, str]:
@@ -75,9 +102,7 @@ async def set_model_prompt(model_name: str, prompt: str) -> None:
         data[model_name] = prompt
 
         def _write() -> None:
-            _PROMPT_FILE.write_text(
-                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
+            atomic_write_json(_PROMPT_FILE, data)
 
         await asyncio.to_thread(_write)
         _invalidate_cache()
@@ -91,9 +116,7 @@ async def reset_model_prompt(model_name: str) -> None:
             del data[model_name]
 
             def _write() -> None:
-                _PROMPT_FILE.write_text(
-                    json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
+                atomic_write_json(_PROMPT_FILE, data)
 
             await asyncio.to_thread(_write)
             _invalidate_cache()
@@ -137,9 +160,7 @@ async def copy_model_prompt(source: str, destination: str) -> None:
             data[destination] = data[source]
 
             def _write() -> None:
-                _PROMPT_FILE.write_text(
-                    json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
+                atomic_write_json(_PROMPT_FILE, data)
 
             await asyncio.to_thread(_write)
             _invalidate_cache()

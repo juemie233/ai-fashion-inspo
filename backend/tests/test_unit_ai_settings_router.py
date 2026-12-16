@@ -591,7 +591,7 @@ class TestPromptVersionEndpoints:
 
         result = await ai_settings.rollback_prompt(PromptRollbackRequest(index=0))
 
-        assert result["message"] == "已回滚到版本 #1"
+        assert result["message"] == "已回滚到版本 #2"
         assert result["prompt"] == "新版"
         assert result["model"] == _ACTIVE
         assert result["current_prompt_version"] == _hash("新版")
@@ -611,7 +611,7 @@ class TestPromptVersionEndpoints:
             PromptRollbackRequest(index=1, model=_OTHER)  # 1 = 旧版
         )
 
-        assert result["message"] == "已回滚到版本 #2"
+        assert result["message"] == "已回滚到版本 #1"
         assert result["prompt"] == "旧版"
         assert result["model"] == _OTHER
         assert _read_prompts(env) == {_OTHER: "旧版"}

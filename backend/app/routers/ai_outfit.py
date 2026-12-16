@@ -37,8 +37,12 @@ async def suggest_outfit_tags(
         return {"suggestions": [], "small_tags": [], "message": "素材暂无小标签，无法总结大标签"}
 
     from app.services.ai_service import summarize_outfit_tags
+    from app.services.ai_service.outfit_summary import OutfitSummaryError
 
-    suggestions = await summarize_outfit_tags(small_tags)
+    try:
+        suggestions = await summarize_outfit_tags(small_tags)
+    except OutfitSummaryError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
 
     return {
         "suggestions": suggestions,

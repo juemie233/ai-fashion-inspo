@@ -351,6 +351,32 @@ describe('useOutfitTags', () => {
       expect(outfit.aiSuggestions.value).toEqual(['女仆装'])
     })
 
+    it('确认单条 AI 建议遇到类别冲突：提示未添加，建议保留', async () => {
+      mocks.addTagsToInspiration.mockResolvedValueOnce(
+        emptyAddResult({
+          category_mismatch: [
+            {
+              id: 9,
+              name: '法式',
+              category: 'style',
+              requested: 'outfit',
+              already_linked: false,
+            },
+          ],
+        }),
+      )
+      const { outfit } = setup()
+      outfit.aiSuggestions.value = ['法式']
+
+      await outfit.confirmOutfitTag('法式')
+
+      expect(mocks.message.warning).toHaveBeenCalledWith(
+        expect.stringContaining('已是小标签，不能直接当穿搭大标签'),
+      )
+      expect(mocks.message.success).not.toHaveBeenCalled()
+      expect(outfit.aiSuggestions.value).toEqual(['法式'])
+    })
+
     it('一键入库全部建议：提交全部名称并清空建议', async () => {
       const { outfit } = setup()
       outfit.aiSuggestions.value = ['女仆装', '机能风']
@@ -365,6 +391,32 @@ describe('useOutfitTags', () => {
       )
       expect(outfit.aiSuggestions.value).toEqual([])
       expect(mocks.message.success).toHaveBeenCalledWith('已全部入库 2 个大标签')
+    })
+
+    it('一键入库部分类别冲突：保留失败建议，成功项仍提示', async () => {
+      mocks.addTagsToInspiration.mockResolvedValueOnce(
+        emptyAddResult({
+          added: [{ id: 2, name: '机能风', category: 'outfit' }],
+          count: 1,
+          category_mismatch: [
+            {
+              id: 9,
+              name: '法式',
+              category: 'style',
+              requested: 'outfit',
+              already_linked: false,
+            },
+          ],
+        }),
+      )
+      const { outfit } = setup()
+      outfit.aiSuggestions.value = ['女仆装', '法式']
+
+      await outfit.confirmAllOutfitTags()
+
+      expect(mocks.message.warning).toHaveBeenCalledWith(expect.stringContaining('本次未添加'))
+      expect(outfit.aiSuggestions.value).toEqual(['法式'])
+      expect(mocks.message.success).toHaveBeenCalledWith('已入库 1 个大标签')
     })
 
     it('一键入库失败：提示「批量入库失败」，建议保留', async () => {

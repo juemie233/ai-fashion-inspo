@@ -13,11 +13,17 @@ from app.database import async_session
 from app.models.tag_correction import TagCorrection
 
 
-async def _link_tag(client, inspiration_id: str, name: str, category: str = "item_type") -> None:
+async def _link_tag(
+    client,
+    inspiration_id: str,
+    name: str,
+    category: str = "item_type",
+    source: str = "manual",
+) -> None:
     """给素材关联一个标签（测试前置）。"""
     r = client.post(
         f"/api/inspirations/{inspiration_id}/tags",
-        json={"names": [name], "category": category},
+        json={"names": [name], "category": category, "source": source},
     )
     assert r.status_code == 200, r.text
 
@@ -31,7 +37,7 @@ def _tag_names(client, inspiration_id: str) -> set[str]:
 async def test_multi_correction_removes_link(client, upload):
     """reason=multi：记录反馈并删除该素材上该标签的关联。"""
     insp_id = upload().json()["id"]
-    await _link_tag(client, insp_id, "黑色过膝袜")
+    await _link_tag(client, insp_id, "黑色过膝袜", source="ai_generated")
     assert "黑色过膝袜" in _tag_names(client, insp_id)
 
     r = client.post(

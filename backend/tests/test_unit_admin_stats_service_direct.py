@@ -217,6 +217,33 @@ async def test_collect_stats_empty_library(client):
     assert result["total_size_bytes"] == 0
 
 
+async def test_admin_analysis_status_ignores_comparison_only_logs(client):
+    """管理页分析状态分布与素材列表一致：组合分析日志不计入已分析/失败。"""
+    comp_only = _insp()
+    applied = _insp()
+    await _add(
+        comp_only,
+        applied,
+        AIAnalysisLog(
+            inspiration_id=comp_only.id, model_name="m1", apply_tags=False
+        ),
+        AIAnalysisLog(
+            inspiration_id=comp_only.id,
+            model_name="m1",
+            apply_tags=False,
+            error="组合失败",
+        ),
+        AIAnalysisLog(inspiration_id=applied.id, model_name="m1"),
+    )
+
+    async with async_session() as db:
+        result = await stats.collect_stats(db)
+
+    status = {row["status"]: row["count"] for row in result["by_analysis_status"]}
+    assert status == {"done": 1, "error": 0, "pending": 1}
+    assert result["analysis_failed_count"] == 0
+
+
 # ═══════════════════════════════════════════════════════════════
 #  新增趋势
 # ═══════════════════════════════════════════════════════════════

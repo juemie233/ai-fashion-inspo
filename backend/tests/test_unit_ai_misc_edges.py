@@ -116,9 +116,10 @@ async def test_outfit_summary_regex_fallback_dedup_and_limit(fake_chat):
     assert await outfit_summary.summarize_outfit_tags(["x"]) == ["A", "B", "C"]
 
 
-async def test_outfit_summary_http_error_returns_empty(fake_chat):
+async def test_outfit_summary_http_error_raises(fake_chat):
     fake_chat.exc = httpx.ConnectError("网络不可用")
-    assert await outfit_summary.summarize_outfit_tags(["x"]) == []
+    with pytest.raises(outfit_summary.OutfitSummaryError, match="调用失败"):
+        await outfit_summary.summarize_outfit_tags(["x"])
 
 
 @pytest.mark.parametrize(
@@ -130,9 +131,10 @@ async def test_outfit_summary_http_error_returns_empty(fake_chat):
         "完全无法解析",  # 没有 JSON 片段
     ],
 )
-async def test_outfit_summary_malformed_payload_returns_empty(fake_chat, content):
+async def test_outfit_summary_malformed_payload_raises(fake_chat, content):
     fake_chat.content = content
-    assert await outfit_summary.summarize_outfit_tags(["x"]) == []
+    with pytest.raises(outfit_summary.OutfitSummaryError):
+        await outfit_summary.summarize_outfit_tags(["x"])
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -191,6 +193,28 @@ async def test_ai_outfit_success_wiring(client, monkeypatch):
         "count": 1,
     }
     assert calls == [["连衣裙"]]
+
+
+async def test_ai_outfit_model_failure_returns_502(client, monkeypatch):
+    """模型调用失败不能伪装成「没有特色建议」，应返回 502 让前端报错。"""
+    insp = await _insp()
+    async with async_session() as db:
+        tag = Tag(name="连衣裙", category="item_type")
+        db.add(tag)
+        await db.commit()
+        db.add(InspirationTag(inspiration_id=insp.id, tag_id=tag.id))
+        await db.commit()
+
+    async def _boom(_tags: list[str]) -> list[str]:
+        raise outfit_summary.OutfitSummaryError("AI 大标签建议调用失败，请稍后重试")
+
+    monkeypatch.setattr("app.services.ai_service.summarize_outfit_tags", _boom)
+
+    async with async_session() as db:
+        with pytest.raises(HTTPException) as exc:
+            await ai_outfit.suggest_outfit_tags(inspiration_id=insp.id, db=db)
+    assert exc.value.status_code == 502
+    assert "调用失败" in exc.value.detail
 
 
 # ═══════════════════════════════════════════════════════════════

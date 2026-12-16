@@ -25,6 +25,7 @@ from app.models.inspiration import (  # noqa: E402  (有意延迟导入：避免
     AIAnalysisLog,
     Inspiration,
     NOT_DELETED,
+    applied_analysis_log_filter,
     analysis_log_filter,
     latest_analysis_log_subquery,
 )
@@ -218,22 +219,38 @@ async def _query_base_counts(db: AsyncSession) -> dict[str, int]:
 
 
 async def _query_analysis_counts(db: AsyncSession) -> dict[str, int]:
-    """分析状态计数：已分析（done）/ 失败（error）/ 未分析（pending）。"""
+    """分析状态计数：已分析（done）/ 失败（error）/ 未分析（pending）。
+
+    口径与素材列表/队列一致：只统计真正应用到素材的标签分析日志
+    （``apply_tags`` 为 True 或旧数据 NULL）；组合分析日志不能把素材算成
+    已分析/分析失败。任意一次应用成功优先于之后的失败重试。
+    """
     non_deleted_ids = select(Inspiration.id).where(NOT_DELETED)
 
     analyzed_ids_subq = (
         select(AIAnalysisLog.inspiration_id)
         .where(
             analysis_log_filter(),
+            applied_analysis_log_filter(),
             AIAnalysisLog.inspiration_id.isnot(None),
             AIAnalysisLog.inspiration_id.in_(non_deleted_ids),
         )
         .distinct()
     ).subquery()
 
-    # 「失败」按最新一条标签分析日志判定（latest 语义），
-    # 避免「历史失败但最新已成功」的素材既计入已分析又被扣为失败
-    latest_log_sub = latest_analysis_log_subquery()
+    applied_success_ids = (
+        select(AIAnalysisLog.inspiration_id)
+        .where(
+            analysis_log_filter(),
+            applied_analysis_log_filter(),
+            (AIAnalysisLog.error.is_(None)) | (AIAnalysisLog.error == ""),
+        )
+        .distinct()
+    ).subquery()
+
+    # 「失败」按最新一条已应用标签分析日志判定，且排除已有任意一次应用成功的
+    # 素材（与列表 done/error 口径一致）。
+    latest_log_sub = latest_analysis_log_subquery(applied_only=True)
     failed_ids_subq = (
         select(AIAnalysisLog.inspiration_id)
         .join(
@@ -245,6 +262,9 @@ async def _query_analysis_counts(db: AsyncSession) -> dict[str, int]:
             AIAnalysisLog.error.isnot(None),
             AIAnalysisLog.error != "",
             AIAnalysisLog.inspiration_id.in_(non_deleted_ids),
+            AIAnalysisLog.inspiration_id.notin_(
+                select(applied_success_ids.c.inspiration_id)
+            ),
         )
         .distinct()
     ).subquery()

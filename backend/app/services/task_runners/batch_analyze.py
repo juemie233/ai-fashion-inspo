@@ -10,7 +10,7 @@ import hashlib
 import logging
 from datetime import datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -325,7 +325,45 @@ def _raise_if_all_failed(
     )
 
 
-async def _inflight_excluding(db: AsyncSession, task_id: int) -> set[str]:
+AnalysisContext = tuple[str, str, bool]
+
+
+def _analysis_contexts(payload: object) -> set[AnalysisContext]:
+    """从任务 payload 提取「模型 × Prompt 版本 × 是否应用标签」上下文集合。
+
+    批量分析只有一个默认上下文；组合分析每个组合一个上下文。用于并发任务
+    的素材认领判定：只有共享至少一个上下文的较早任务才与本任务真正重复，
+    不同组合的失败重试任务（同一素材、不同模型/Prompt）不应互相屏蔽。
+    """
+    if not isinstance(payload, dict):
+        return set()
+    raw_combinations = payload.get("combinations")
+    if isinstance(raw_combinations, list) and raw_combinations:
+        apply_tags = bool(payload.get("apply_tags", False))
+        contexts: set[AnalysisContext] = set()
+        for combo in raw_combinations:
+            if not isinstance(combo, dict):
+                continue
+            model = str(combo.get("model") or "")
+            prompt = combo.get("prompt")
+            effective_prompt = (
+                prompt if isinstance(prompt, str) else get_model_prompt(model)
+            )
+            contexts.add(
+                (model, _prompt_version(effective_prompt or ""), apply_tags)
+            )
+        return contexts
+    # batch_analyze：默认模型 + 该模型当前 Prompt + apply_tags=True
+    model = settings.ollama_vision_model
+    return {(model, _prompt_version(get_model_prompt(model)), True)}
+
+
+async def _inflight_excluding(
+    db: AsyncSession,
+    task_id: int,
+    *,
+    contexts: set[AnalysisContext] | None = None,
+) -> set[str]:
     """收集**较早创建的**未完成（pending/running/paused）batch/multi 任务认领的素材 ID。
 
     并发批处理时，若两个任务都包含同一素材 ID，两个 worker 会各分析一次——
@@ -340,6 +378,10 @@ async def _inflight_excluding(db: AsyncSession, task_id: int) -> set[str]:
 
     含 paused：暂停中的任务仍认领这些素材（恢复后继续算），新任务不能抢跑，
     否则恢复时会对同一素材重复分析。
+
+    contexts 非空时只让「与当前任务有共同分析上下文」的较早任务屏蔽素材：
+    例如批量重试同一素材的两条不同组合日志会创建两个 multi 任务，二者上下文
+    不同时应都能执行；否则后创建的任务会把素材全部当作 inflight 跳过。
     """
     from app.models.task import TaskQueue
 
@@ -352,9 +394,14 @@ async def _inflight_excluding(db: AsyncSession, task_id: int) -> set[str]:
     )
     ids: set[str] = set()
     for (result,) in rows:
-        if isinstance(result, dict):
-            for iid in result.get("inspiration_ids") or []:
-                ids.add(iid)
+        if not isinstance(result, dict):
+            continue
+        if contexts is not None:
+            earlier_contexts = _analysis_contexts(result)
+            if earlier_contexts and not (contexts & earlier_contexts):
+                continue
+        for iid in result.get("inspiration_ids") or []:
+            ids.add(iid)
     return ids
 
 
@@ -397,7 +444,9 @@ async def execute_batch_analyze(db: AsyncSession, task: TaskQueue) -> None:
 
     # 加载待分析素材（执行期间可能被删除，仅保留仍存在的图片/视频素材）
     # 失败重试任务（payload.retry=true）：不跳过已有成功日志的素材（强制重跑）
-    inflight = await _inflight_excluding(db, task.id)
+    inflight = await _inflight_excluding(
+        db, task.id, contexts=_analysis_contexts(payload)
+    )
     skipped_by_inflight = sum(1 for iid in inspiration_ids if iid in inflight)
     items, already_analyzed, unavailable = await _load_pending_items(
         db,
@@ -424,7 +473,9 @@ async def execute_batch_analyze(db: AsyncSession, task: TaskQueue) -> None:
     concurrency = _analyze_concurrency()
     sem = asyncio.Semaphore(concurrency)
 
-    success_count = 0
+    # 已分析跳过项也是本任务范围内的成功结果；恢复/续算时把它们计入成功数，
+    # 避免「前面已成功、剩余项失败」被 _raise_if_all_failed 误判为全部失败。
+    success_count = already_analyzed
     failed_items: list[tuple[str, str | None]] = []
     recoverable_failed: list[str] = []
     # 「模型判定无穿搭内容」的素材：图片会在循环结束后物理删除（视频只保留空的成功日志）
@@ -739,16 +790,17 @@ async def _load_done_ids(
     model_name: str,
     prompt_version: str,
     since: datetime | None = None,
+    task_id: int | None = None,
 ) -> set[str]:
     """查询某组合下已有成功分析日志的素材 ID（崩溃重试幂等）。
 
     按 (素材, 模型名, Prompt 版本哈希) 三元组判定：任务重试时跳过
     已成功的组合项，避免重复产生分析日志。
 
-    since（任务 created_at）：**任务级隔离**——只统计本次任务创建之后写入的成功
-    日志。否则同一素材的历史成功日志（尤其是默认提示词/默认模型，版本哈希稳定）
-    会让新任务把全部素材判成已完成、直接空跑成功。任务内重试/暂停恢复仍能
-    正确续算（本次任务已写入的日志时间晚于 created_at）。
+    隔离优先级：优先按 ``AIAnalysisLog.task_id == 本次任务 id``（同一任务内重试/
+    暂停恢复继续续算，其它任务日志不会混入）；旧日志 task_id 为 NULL 时才回退
+    ``created_at >= since``（兼容历史数据/手工造数）。本次任务创建之后由其它
+    任务写入的成功日志不再被误判为本任务已完成。
 
     注意：这里**不按 apply_tags 过滤**——同一任务内 apply_tags 固定，成功日志
     即代表本组合该项已完成；apply_tags 只用于「素材是否已正式分析」口径。
@@ -762,7 +814,20 @@ async def _load_done_ids(
             AIAnalysisLog.prompt_version == prompt_version,
             or_(AIAnalysisLog.error.is_(None), AIAnalysisLog.error == ""),
         )
-        if since is not None:
+        if task_id is not None:
+            if since is not None:
+                stmt = stmt.where(
+                    or_(
+                        AIAnalysisLog.task_id == task_id,
+                        and_(
+                            AIAnalysisLog.task_id.is_(None),
+                            AIAnalysisLog.created_at >= since,
+                        ),
+                    )
+                )
+            else:
+                stmt = stmt.where(AIAnalysisLog.task_id == task_id)
+        elif since is not None:
             stmt = stmt.where(AIAnalysisLog.created_at >= since)
         result = await db.execute(stmt.distinct())
         done.update(r[0] for r in result.all())
@@ -871,7 +936,9 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
         return
 
     # 加载仍存在的图片素材（执行期间可能被删除）；排除其它未完成任务认领的素材
-    inflight = await _inflight_excluding(db, task.id)
+    inflight = await _inflight_excluding(
+        db, task.id, contexts=_analysis_contexts(payload)
+    )
     skipped_by_inflight = sum(1 for iid in inspiration_ids if iid in inflight)
     items = await _load_items(
         db, inspiration_ids, exclude_inflight=inflight
@@ -922,6 +989,7 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
                 model_name,
                 prompt_version,
                 since=task.created_at,
+                task_id=task.id,
             )
         already_analyzed += len(done_ids)
         resolved_combos.append({
@@ -1047,6 +1115,10 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
             f"组合分析进度: #{task.id} {task.progress}% "
             f"({task.done}/{task.total})，当前组合 {model_name} × {prompt_label}"
         )
+
+    # 已完成跳过项计入最终成功数（用于失败判定与前端完成提示），
+    # 否则暂停/恢复后只剩失败项时会误报「组合分析全部失败」/「成功 0」。
+    success_count = already_analyzed + success_count
 
     total_requested = len(inspiration_ids)
     failure_summary = {
