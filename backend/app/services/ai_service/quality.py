@@ -1,7 +1,11 @@
-"""质量审核编排：穿搭二分类 + AI 生成检测。
+"""质量审核编排：穿搭二分类 + 可选 AI 生成检测（默认关闭，由配置控制）。
 
 与完整分析不同，审核只做两步轻量调用，结果直接写回
 Inspiration 的 quality_status / quality_reason / is_ai_generated 字段。
+
+2026-12-16 起：``QUALITY_REVIEW_CHECK_AI_GENERATED`` 默认 ``False``，质量审查
+**不审查任何素材的 AI 生成问题**（通过/被拒/预检/初筛路径都不调用 AI 检测），
+也不改写素材已有的 ``is_ai_generated``；设为 ``True`` 才恢复「通过必检 + 被拒抽样」。
 """
 
 import hashlib
@@ -168,6 +172,8 @@ async def _write_quality_result(
     is_ai_generated: bool,
     force: bool,
     reason_code: str | None = None,
+    *,
+    update_ai_generated: bool = True,
 ) -> str | None:
     """写回质量审核结果（CAS），返回 None 表示成功，否则返回错误描述。
 
@@ -178,30 +184,37 @@ async def _write_quality_result(
     **人工判定优先**：`quality_reviewed_by='human'` 的素材一律不覆盖，即使 force=True
     （随机复审）也不覆盖 —— 否则人工翻案会被下一次复审推翻。命中时返回可读原因。
 
+    Args:
+        update_ai_generated: 是否写回「AI 生成检测」结果。质量审核默认不审查 AI 生成
+            问题时传 False：既不清除历史 ``is_ai_generated`` 标记，也不把新素材标成 AI
+            （本地出图 ``source_type='generated'`` 在入库时已带标记，不依赖审核写回）。
+
     校验 rowcount：CAS 分支 0 行受影响（素材已被人工翻案/并发审核抢先）
     时返回「判定未生效」描述，调用方据此把结果记为未判定（pending），
     避免把从未落账的判定记入审核日志与任务统计。
     """
     try:
+        values: dict = {
+            # 自动入垃圾桶：三字段整组写入，保持软删除不变量
+            **_auto_trash_fields(status),
+            "quality_status": status,
+            "quality_reason": reason,
+            # 结构化拒绝原因：approved 时为 None（同时清掉上一次的结构化原因）
+            "quality_reason_code": reason_code,
+            # 判定来源：本条由模型判定（人工判定在 inspiration_update 服务里写 human）
+            "quality_reviewed_by": "ai",
+        }
+        if update_ai_generated:
+            # 本地出图（source_type='generated'）是**确定**的 AI 生成：
+            # 模型没检出痕迹也不能把它翻成非 AI（生成图入库即 pending，会走这里）
+            values["is_ai_generated"] = case(
+                (Inspiration.source_type == "generated", True),
+                else_=is_ai_generated,
+            )
         stmt = (
             update(Inspiration)
             .where(Inspiration.id == inspiration_id)
-            .values(
-                # 自动入垃圾桶：三字段整组写入，保持软删除不变量
-                **_auto_trash_fields(status),
-                quality_status=status,
-                quality_reason=reason,
-                # 本地出图（source_type='generated'）是**确定**的 AI 生成：
-                # 模型没检出痕迹也不能把它翻成非 AI（生成图入库即 pending，会走这里）
-                is_ai_generated=case(
-                    (Inspiration.source_type == "generated", True),
-                    else_=is_ai_generated,
-                ),
-                # 结构化拒绝原因：approved 时为 None（同时清掉上一次的结构化原因）
-                quality_reason_code=reason_code,
-                # 判定来源：本条由模型判定（人工判定在 inspiration_update 服务里写 human）
-                quality_reviewed_by="ai",
-            )
+            .values(**values)
         )
         # 人工判定优先：quality_reviewed_by='human' 且不在 pending 的素材一律不覆盖，
         # **即使 force=True（随机复审）也不覆盖** —— 否则人工翻案会被下一次复审推翻。
@@ -303,7 +316,7 @@ async def check_image_quality(
     prefilter_vector: list[float] | None = None,
     stats: dict | None = None,
 ) -> tuple[str, str, bool]:
-    """轻量质量审核：分两步——先做穿搭二分类，通过后再单独做 AI 生成检测。
+    """轻量质量审核：先做穿搭二分类；AI 生成检测仅在配置开启时执行（默认关闭）。
 
     与完整分析不同，这里输出简短、速度快。审核结果直接写回
     Inspiration 的 quality_status / quality_reason / is_ai_generated 字段。
@@ -325,6 +338,9 @@ async def check_image_quality(
         (status, reason, is_ai_generated) — status 为 approved/rejected/pending
         （审核失败保持 pending）；is_ai_generated 为是否疑似 AI 生成标记
     """
+    # 默认不审查任何素材的 AI 生成问题：关闭时所有路径都不调用 AI 检测，
+    # 也不改写 is_ai_generated（保留历史标记与本地出图不变量）。
+    check_ai_generated = bool(settings.quality_review_check_ai_generated)
     outfit_prompt = (
         "请判断这张图片是否为「完整的真人穿搭照片」，即能看清整体搭配（例如上衣+下装的完整组合）的真人穿着照片。\n"
         "判定为「否」的情况：\n"
@@ -370,7 +386,14 @@ async def check_image_quality(
                 stats["reason_code"] = precheck_code
                 stats["raw_output"] = precheck_reason
             err = await _write_quality_result(
-                db, inspiration_id, "rejected", precheck_reason, False, force, precheck_code
+                db,
+                inspiration_id,
+                "rejected",
+                precheck_reason,
+                False,
+                force,
+                precheck_code,
+                update_ai_generated=check_ai_generated,
             )
             if err:
                 return "pending", err, False
@@ -378,7 +401,13 @@ async def check_image_quality(
     except FileNotFoundError:
         # 文件缺失：确定性失败，直接拒绝并写回，避免永久停留 pending
         err = await _write_quality_result(
-            db, inspiration_id, "rejected", "文件缺失", False, force
+            db,
+            inspiration_id,
+            "rejected",
+            "文件缺失",
+            False,
+            force,
+            update_ai_generated=check_ai_generated,
         )
         if err:
             return "pending", err, False
@@ -410,7 +439,14 @@ async def check_image_quality(
                 reason = f"初筛器判定为垃圾素材（置信度 {proba:.2f}）"
                 # 写回 DB 与 VLM 路径一致（CAS：仅 pending 时写入），避免素材永远停在 pending
                 err = await _write_quality_result(
-                    db, inspiration_id, "rejected", reason, False, force, "prefilter_reject"
+                    db,
+                    inspiration_id,
+                    "rejected",
+                    reason,
+                    False,
+                    force,
+                    "prefilter_reject",
+                    update_ai_generated=check_ai_generated,
                 )
                 if err:
                     return "pending", err, False
@@ -444,17 +480,20 @@ async def check_image_quality(
     if stats is not None:
         stats["reason_code"] = reason_code
 
-    # 第二步：AI 生成检测。通过穿搭的必检；被拒的按比例抽样（见 quality_rejected_ai_sample_rate）
+    # 第二步：AI 生成检测（默认关闭）。开启时：通过穿搭的必检；被拒的按比例抽样。
     ai_generated = False
-    # 通过穿搭必检；被拒素材按比例抽样检测（让「AI 生成且非穿搭」可统计，成本可控）
-    should_check_ai = is_outfit or _should_sample_ai_check(
-        inspiration_id, settings.quality_rejected_ai_sample_rate
-    )
-    if should_check_ai:
-        raw_ai, err_ai = await _ollama_vision_chat(image_data, ai_prompt, model_cfg, temperature=0.0)
-        # AI 检测失败/空结果默认不标记，宁可不标，避免误报
-        if not err_ai:
-            ai_generated = _parse_ai_generated(parse_analysis_response(raw_ai))
+    if check_ai_generated:
+        # 通过穿搭必检；被拒素材按比例抽样检测（让「AI 生成且非穿搭」可统计，成本可控）
+        should_check_ai = is_outfit or _should_sample_ai_check(
+            inspiration_id, settings.quality_rejected_ai_sample_rate
+        )
+        if should_check_ai:
+            raw_ai, err_ai = await _ollama_vision_chat(
+                image_data, ai_prompt, model_cfg, temperature=0.0
+            )
+            # AI 检测失败/空结果默认不标记，宁可不标，避免误报
+            if not err_ai:
+                ai_generated = _parse_ai_generated(parse_analysis_response(raw_ai))
 
     # 写回数据库（force=True 时覆盖写入，用于随机复审已审查素材；
     # 否则 CAS：仅当仍为 pending 时写入，避免覆盖人工翻案）
@@ -466,6 +505,7 @@ async def check_image_quality(
         ai_generated,
         force,
         reason_code,
+        update_ai_generated=check_ai_generated,
     )
     if err:
         return "pending", err, False

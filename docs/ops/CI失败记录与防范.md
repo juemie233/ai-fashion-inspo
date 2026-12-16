@@ -51,6 +51,14 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-16｜本地门禁：并发会话的 mobile 依赖缺失 + 仓库根 `CON` 触发保守全量
+
+- **运行**：`bash scripts/ci/test.sh`（质量审核默认关闭 AI 生成检测批次）。无远端 run 链接。
+- **失败现象**：门禁提示「检测到无法识别的文件，保守回退全量门禁：CON」；随后第 13 项移动端 jest 失败：`Cannot find module 'semver/functions/gte'`（`mobile/node_modules` 缺包）。后端 5325 passed、前端 275 文件/2780 条、ruff/vulture/mypy 等前置项均通过；失败发生在并发会话的 `mobile/` 改动与依赖，以及仓库根设备名 `CON`。
+- **根因**：工作区同时存在另一会话的 `mobile/` 未提交改动与损坏的 `mobile/node_modules`（本批未触碰 mobile）；仓库根出现 Windows 设备名 `CON` 被门禁识别为未知文件，导致按改动范围裁剪失效、回退全量并卷入移动端。
+- **处置**：不修改/不提交其它会话的 mobile 改动与 `CON`；以 `--files` 显式列出本批改动（后端配置/审核服务/测试、README、docs、ReviewPanel）重跑门禁验证本批改动；通过后再提交（提交不含 mobile 与 CON）。
+- **防复发**：不在仓库根创建 Windows 保留设备名（`CON`/`NUL` 等）；门禁失败先看是否被并发会话/未知文件卷入侵入无关子项目，再按改动文件范围复验并在提交信息中注明。
+
 ### 2026-12-16｜本地全量 vitest + 门禁格式：参数调优重构批次
 
 - **运行**：`cd web && npx vitest run`（全量自测）；`bash scripts/ci/test.sh`（本地门禁，第 12 项前端格式）。无远端 run 链接。

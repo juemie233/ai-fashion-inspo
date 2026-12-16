@@ -398,6 +398,8 @@ def quality_env(monkeypatch):
     monkeypatch.setattr(settings, "quality_auto_trash_rejected", False)
     monkeypatch.setattr(settings, "quality_rejected_ai_sample_rate", 0.0)
     monkeypatch.setattr(settings, "ai_generated_confidence_threshold", 0.8)
+    # 默认口径：质量审核不审查 AI 生成问题；需要验证 AI 检测的用例显式开启
+    monkeypatch.setattr(settings, "quality_review_check_ai_generated", False)
 
     def _chat_sequence(*replies):
         queue = list(replies)
@@ -413,7 +415,8 @@ def quality_env(monkeypatch):
     return calls
 
 
-async def test_quality_approved_path_with_ai_detection(client, quality_env):
+async def test_quality_approved_path_with_ai_detection(client, quality_env, monkeypatch):
+    monkeypatch.setattr(settings, "quality_review_check_ai_generated", True)
     insp_id = await _insp(quality_status="pending")
     calls = quality_env["set_chat"](
         ('{"is_outfit": true, "reason": "完整穿搭", "reason_code": "partial"}', None),
@@ -433,6 +436,89 @@ async def test_quality_approved_path_with_ai_detection(client, quality_env):
     assert row.quality_status == "approved"
     assert row.is_ai_generated is True
     assert row.quality_reason is None and row.quality_reason_code is None
+
+
+async def test_quality_default_skips_ai_generation_check(client, quality_env):
+    """默认配置：质量审核不审查任何素材的 AI 生成问题，也不调用 AI 检测。"""
+    insp_id = await _insp(quality_status="pending")
+    calls = quality_env["set_chat"](
+        ('{"is_outfit": true, "reason": "完整穿搭"}', None)
+    )
+
+    async with async_session() as db:
+        result = await q.check_image_quality(db, insp_id, "images/q.jpg")
+
+    assert result == ("approved", "完整穿搭", False)
+    assert len(calls["chat"]) == 1
+    assert all("疑似由 AI 生成" not in c["prompt"] for c in calls["chat"])
+    row = await _get(insp_id)
+    assert row.quality_status == "approved"
+    assert row.is_ai_generated is False
+
+
+async def test_quality_disabled_preserves_existing_ai_flag(client, quality_env):
+    """关闭 AI 审查时不应改写素材已有 is_ai_generated（历史标记与本地出图不变量保留）。"""
+    insp_id = await _insp(quality_status="pending", is_ai_generated=True)
+    calls = quality_env["set_chat"](
+        ('{"is_outfit": true, "reason": "完整穿搭"}', None)
+    )
+
+    async with async_session() as db:
+        result = await q.check_image_quality(db, insp_id, "images/q.jpg")
+
+    assert result == ("approved", "完整穿搭", False)
+    assert len(calls["chat"]) == 1
+    row = await _get(insp_id)
+    assert row.is_ai_generated is True
+
+
+async def test_quality_disabled_skips_rejected_ai_sampling(client, quality_env, monkeypatch):
+    """关闭 AI 审查时，即使被拒抽样率=1 也不做 AI 检测。"""
+    monkeypatch.setattr(settings, "quality_rejected_ai_sample_rate", 1.0)
+    insp_id = await _insp(quality_status="pending")
+    calls = quality_env["set_chat"](
+        ('{"is_outfit": false, "reason": "只有单品", "reason_code": "single_item"}', None)
+    )
+
+    async with async_session() as db:
+        result = await q.check_image_quality(db, insp_id, "images/q.jpg")
+
+    assert result == ("rejected", "只有单品", False)
+    assert len(calls["chat"]) == 1
+    assert all("疑似由 AI 生成" not in c["prompt"] for c in calls["chat"])
+    row = await _get(insp_id)
+    assert row.is_ai_generated is False
+
+
+async def test_write_quality_result_keeps_ai_flag_when_disabled(client):
+    """显式 update_ai_generated=False：不重算、不清除已有 AI 标记。"""
+    insp_id = await _insp(quality_status="pending", is_ai_generated=True)
+
+    async with async_session() as db:
+        assert (
+            await q._write_quality_result(
+                db,
+                insp_id,
+                "approved",
+                None,
+                False,
+                False,
+                update_ai_generated=False,
+            )
+            is None
+        )
+
+    row = await _get(insp_id)
+    assert row.quality_status == "approved"
+    assert row.is_ai_generated is True
+
+
+def test_quality_ai_review_default_disabled(monkeypatch):
+    """默认配置必须是关闭：质量审核默认不审查 AI 生成问题。"""
+    monkeypatch.delenv("QUALITY_REVIEW_CHECK_AI_GENERATED", raising=False)
+    from app.config import Settings
+
+    assert Settings(_env_file=None).quality_review_check_ai_generated is False
 
 
 async def test_quality_rejected_path_respects_sample_rate(client, quality_env):
@@ -489,6 +575,7 @@ async def test_quality_prefilter_hit_rejects_directly(client, quality_env, monke
 
 
 async def test_quality_force_skips_prefilter(client, quality_env, monkeypatch):
+    monkeypatch.setattr(settings, "quality_review_check_ai_generated", True)
     insp_id = await _insp(quality_status="pending")
 
     async def _should_not_run(*_a, **_k):

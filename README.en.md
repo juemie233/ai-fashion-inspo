@@ -585,6 +585,8 @@ Model photo sets are separated from fashion materials: model photos are consider
 
 > **Manual Upload Auto-Approval:** Default is enabled (configuration item `manual_upload_auto_approve`, corresponding to .env's `MANUAL_UPLOAD_AUTO_APPROVE`). When enabled, manually uploaded materials are directly marked as "approved" and do not enter the pending queue; when disabled, they revert to pending status. Can be toggled with one click in the "AI Model Management → Quality Review" panel.
 
+> **AI Generation Detection Is Off by Default:** With `QUALITY_REVIEW_CHECK_AI_GENERATED=false` (default), quality review only classifies outfit quality and does **not** check AI-generation for any material: no AI-detection model call is made and existing `is_ai_generated` flags are left unchanged (historical flags and the local-generated invariant are preserved). Set it to `true` and restart backend/worker to restore automatic AI-generation checks (approved materials always checked; rejected materials sampled by `QUALITY_REJECTED_AI_SAMPLE_RATE`, default 0.1).
+
 ### Negative Sample Pre-filter (Quality Review Pre-screening)
 
 | Method | Path | Description |

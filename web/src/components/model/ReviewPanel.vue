@@ -227,6 +227,13 @@ onUnmounted(() => {
         ]"
       />
 
+      <p class="quality-ai-note">
+        AI 生成检测默认关闭（配置项
+        <code>QUALITY_REVIEW_CHECK_AI_GENERATED=false</code
+        >）：质量审核只判穿搭质量，不审查任何素材的 AI 生成问题，也不改写已有 AI 标记；需要检测时在
+        <code>.env</code> 设为 <code>true</code> 并重启后端/worker。
+      </p>
+
       <!-- 质量洞察：按来源通过率 / 灰区复审 / prompt A/B -->
       <QualityInsightsPanel />
 
@@ -518,5 +525,17 @@ onUnmounted(() => {
   word-break: break-all;
   pointer-events: none;
   z-index: 2;
+}
+
+.quality-ai-note {
+  margin: -8px 0 16px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+.quality-ai-note code {
+  font-size: 11px;
+  color: var(--ink-2);
 }
 </style>

@@ -23,7 +23,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
   ▼
 向量重建（CLIP）→ 可被以图搜图 / 相似推荐使用
 
-质量审核（quality_check）：穿搭二分类 + AI 生成检测 → quality_status
+质量审核（quality_check）：穿搭二分类 + 可选 AI 生成检测（默认关闭）→ quality_status
   ▼
 误判纠错（quality_corrections）→ 人工判定保护
   ▼
@@ -82,10 +82,10 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 
 ### 3.1 判定模型
 
-`quality_check` 任务对每条素材做两次轻量调用（`ai_service/quality.py`）：
+`quality_check` 任务先对每条素材做穿搭二分类；AI 生成检测仅在 `QUALITY_REVIEW_CHECK_AI_GENERATED=true` 时执行（**默认关闭：不审查任何素材的 AI 生成问题**）：
 
 1. **穿搭二分类**：是否穿搭内容；
-2. **AI 生成检测**：疑似 AI 生成（只标记，不直接拒绝，与质量状态正交）。
+2. **AI 生成检测（可选，默认关闭）**：疑似 AI 生成（只标记，不直接拒绝，与质量状态正交）。关闭时不调用 AI 检测、不写 `is_ai_generated`（已有历史标记与本地出图不变量保留）。
 
 结果写回 `inspirations`：
 
@@ -94,7 +94,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | `quality_status` | `pending` / `approved` / `rejected` | 当前状态；人工改过会记 `quality_reviewed_by='human'` |
 | `quality_reason_code` | `not_outfit` / `single_item` / `partial` / `low_quality` / `ad` / `other`（+ 初筛器 `prefilter_reject`） | 结构化原因，支持筛选 |
 | `quality_reason` | 自由文本 | 保留给人看 |
-| `is_ai_generated` | 0/1 | 疑似 AI 生成 |
+| `is_ai_generated` | 0/1 | 疑似 AI 生成；AI 检测关闭时审核不改写该列（历史标记与本地出图不变量保留） |
 | `quality_reviewed_by` | `ai` / `human` | 人工判定优先，随机复审不覆盖 |
 
 ### 3.2 审核日志与复盘
@@ -102,7 +102,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - `ai_analysis_log`（`log_type=quality_check`）记录 `raw_output`（截断 2000 字符）、`prompt_hash`、`model_name`、`confidence`、`processing_time_ms`；
 - `GET /api/ai/quality-stats` 提供通过率、原因分布、实测耗时、失败率告警；
 - `GET /api/ai/quality-gray`：取 0.5~阈值之间的灰区样本按置信度降序，优先人工复审；
-- 被拒素材的 AI 检测按素材 ID 的 SHA-256 **稳定抽样**（`QUALITY_REJECTED_AI_SAMPLE_RATE`，默认 0.1），同一素材结论可复现。
+- 开启 AI 生成检测后：通过穿搭的素材必检；被拒素材按素材 ID 的 SHA-256 **稳定抽样**（`QUALITY_REJECTED_AI_SAMPLE_RATE`，默认 0.1），同一素材结论可复现。默认关闭时不执行该步。
 
 ### 3.3 误判纠错闭环
 
@@ -177,7 +177,8 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | `QUALITY_PRECHECK_ENABLED` | false | 初筛器总开关 |
 | `QUALITY_CLASSIFIER_THRESHOLD` | 0.9 | 初筛自动拒绝阈值 |
 | `QUALITY_AUTO_TRASH_REJECTED` | false | 审核拒绝后自动入垃圾桶 |
-| `QUALITY_REJECTED_AI_SAMPLE_RATE` | 0.1 | 被拒素材 AI 检测抽样率 |
+| `QUALITY_REVIEW_CHECK_AI_GENERATED` | **false** | 质量审核是否审查 AI 生成问题；默认关闭：不检测任何素材、不改写 `is_ai_generated` |
+| `QUALITY_REJECTED_AI_SAMPLE_RATE` | 0.1 | 开启 AI 生成检测后，被拒素材的 AI 检测抽样率 |
 | `TAG_NAME_MAX_LENGTH` | 12 | 标签名长度上限 |
 
 ---
@@ -192,6 +193,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | 标签墙卡死 / ANR | 是否绕过虚拟列表与 200 条上限；是否命中会话缓存 |
 | 初筛器误杀 | 看 `quality_status` 与日志 `precheck`；调低阈值或关闭 `QUALITY_PRECHECK_ENABLED` |
 | 初筛器学偏 | 检查负样本是否混入 `隐私` 或 AI 生成图；看 `quality_learner` 状态里的分层计数 |
+| 审核后「疑似 AI」没有新增 / 每张只调用一次 VLM | 预期行为：`QUALITY_REVIEW_CHECK_AI_GENERATED=false`（默认）不审查 AI 生成问题；需要检测时改为 `true` 并重启后端/worker |
 | 审核结果被随机复审覆盖 | 人工判定（`quality_reviewed_by=human`）不应被覆盖；若被覆盖查 `force` 路径 |
 
 ---

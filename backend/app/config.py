@@ -167,11 +167,17 @@ class Settings(BaseSettings):
 
     # 质量审核
     manual_upload_auto_approve: bool = True  # 手动上传默认免审核（直接标记为已通过）
+    # 质量审核是否执行「AI 生成检测」（默认关闭：不对任何素材审查 AI 生成问题）。
+    # 关闭时：通过/被拒/预检/初筛等所有路径都不调用 AI 检测、也不改写 is_ai_generated
+    #（已有标记与本地出图不变量保留）；开启后才按「通过必检 + 被拒抽样」执行。
+    # 可用 .env 的 QUALITY_REVIEW_CHECK_AI_GENERATED=true 开启。
+    quality_review_check_ai_generated: bool = False
     ai_generated_confidence_threshold: float = 0.8  # AI 生成检测置信度阈值，仅 ≥ 此值才标记「疑似 AI」
     # 质量审核前置规则检查（尺寸过小/近乎纯色/极端比例直接拒，省两次 VLM 调用）。
     # 默认关闭：规则会拦下纯色占位图，对既有数据口径有影响，确认符合预期后再开启。
     quality_precheck_enabled: bool = False
-    # 被拒素材中**抽样**做 AI 生成检测的比例（0~1）。此前只有「通过穿搭」的素材才做检测，
+    # 被拒素材中**抽样**做 AI 生成检测的比例（0~1）；仅在
+    # quality_review_check_ai_generated=True 时生效。此前只有「通过穿搭」的素材才做检测，
     # 导致「AI 生成且非穿搭」永远统计不到；抽样让这个交叉维度可用，同时控制调用成本。
     quality_rejected_ai_sample_rate: float = 0.1
     # 质量审核判 rejected 时**自动移入垃圾桶**（默认关闭）。
