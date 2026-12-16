@@ -236,3 +236,133 @@ async def test_bloggers_batch_promote_route_direct_call(client, monkeypatch):
 async def test_admin_find_duplicates_and_backup_status_direct_call(client):
     assert client.get("/api/admin/find-duplicates").status_code == 200
     assert client.get("/api/admin/backup/status").status_code == 200
+
+
+# ── 参数调优重构第一批（2026-12-15）：配置 / Prompt / 模型配置写路由 ──
+
+_DEFAULT_AI_CONFIG = {
+    "timeout": 300,
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "top_k": 40,
+    "num_predict": 4096,
+    "num_ctx": 16384,
+    "think": False,
+}
+
+
+async def test_ai_config_put_route_passes_single_update(client, monkeypatch):
+    """PUT /api/ai/config：所有参数一次性交给 update_model_config（单次写锁写入）。"""
+    from app.routers import ai_settings
+
+    seen: dict = {}
+
+    async def fake_update(model, updates):
+        seen.update(model=model, updates=updates)
+        return {**_DEFAULT_AI_CONFIG, **updates}
+
+    monkeypatch.setattr(ai_settings, "update_model_config", fake_update)
+    monkeypatch.setattr(ai_settings, "get_default_config", lambda: dict(_DEFAULT_AI_CONFIG))
+    monkeypatch.setattr(ai_settings, "get_model_config", lambda _m: dict(_DEFAULT_AI_CONFIG))
+    monkeypatch.setattr(ai_settings, "get_all_model_configs", lambda: {})
+
+    resp = client.put("/api/ai/config", json={"timeout": 180, "num_predict": 2048})
+
+    assert resp.status_code == 200, resp.text
+    assert seen == {
+        "model": ai_settings.settings.ollama_vision_model,
+        "updates": {"timeout": 180, "num_predict": 2048},
+    }
+    body = resp.json()
+    assert body["model"] == ai_settings.settings.ollama_vision_model
+    assert body["overrides"] == {}
+    assert body["values"] == _DEFAULT_AI_CONFIG
+
+
+async def test_ai_prompt_put_and_delete_routes_call_services(client, monkeypatch):
+    """PUT/DELETE /api/ai/prompt：按目标模型调用 set_model_prompt / reset_model_prompt。"""
+    from app.routers import ai_settings
+
+    calls: list[tuple] = []
+    state = {"custom": False}
+
+    async def fake_set(model, prompt):
+        state["custom"] = True
+        calls.append(("set", model, prompt))
+
+    async def fake_reset(model):
+        state["custom"] = False
+        calls.append(("reset", model))
+
+    monkeypatch.setattr(ai_settings, "set_model_prompt", fake_set)
+    monkeypatch.setattr(ai_settings, "reset_model_prompt", fake_reset)
+    monkeypatch.setattr(ai_settings, "get_model_prompt", lambda _m: "当前生效 Prompt")
+    monkeypatch.setattr(ai_settings, "is_model_prompt_custom", lambda _m: state["custom"])
+
+    active = ai_settings.settings.ollama_vision_model
+
+    resp = client.put("/api/ai/prompt", json={"prompt": "新 Prompt"})
+    assert resp.status_code == 200, resp.text
+    assert calls[-1] == ("set", active, "新 Prompt")
+    assert resp.json()["model"] == active
+    assert resp.json()["is_custom"] is True
+    assert resp.json()["prompt_version"]
+
+    resp = client.delete("/api/ai/prompt")
+    assert resp.status_code == 200, resp.text
+    assert calls[-1] == ("reset", active)
+    body = resp.json()
+    assert body["model"] == active
+    assert body["prompt"] == "当前生效 Prompt"
+    assert body["is_custom"] is False
+    assert body["prompt_version"]
+
+
+async def test_ai_model_config_delete_and_copy_routes_call_services(client, monkeypatch):
+    """DELETE /model-config 与 POST /model-config/copy：路由 → 服务层参数透传。"""
+    from app.routers import ai_settings
+
+    calls: list[tuple] = []
+
+    async def fake_reset(model):
+        calls.append(("reset", model))
+        return dict(_DEFAULT_AI_CONFIG)
+
+    async def fake_copy_config(source, destination):
+        calls.append(("copy_config", source, destination))
+
+    async def fake_copy_prompt(source, destination):
+        calls.append(("copy_prompt", source, destination))
+
+    async def fake_resolve(model):
+        return model or "active-model"
+
+    monkeypatch.setattr(ai_settings, "reset_model_config", fake_reset)
+    monkeypatch.setattr(ai_settings, "copy_model_config", fake_copy_config)
+    monkeypatch.setattr(ai_settings, "copy_model_prompt", fake_copy_prompt)
+    monkeypatch.setattr(ai_settings, "_resolve_model", fake_resolve)
+    monkeypatch.setattr(ai_settings, "get_default_config", lambda: dict(_DEFAULT_AI_CONFIG))
+    monkeypatch.setattr(ai_settings, "get_model_config", lambda _m: dict(_DEFAULT_AI_CONFIG))
+    monkeypatch.setattr(
+        ai_settings, "get_all_model_configs", lambda: {"src": {"timeout": 30}}
+    )
+    monkeypatch.setattr(ai_settings, "get_all_model_prompts", lambda: {"src": "源 Prompt"})
+
+    resp = client.delete("/api/ai/model-config", params={"model": "dst"})
+    assert resp.status_code == 200, resp.text
+    assert calls[-1] == ("reset", "dst")
+    body = resp.json()
+    assert body["model"] == "dst"
+    assert body["overrides"] == {}
+    assert body["values"] == _DEFAULT_AI_CONFIG
+
+    resp = client.post(
+        "/api/ai/model-config/copy", json={"source": "src", "destination": "dst"}
+    )
+    assert resp.status_code == 200, resp.text
+    assert ("copy_config", "src", "dst") in calls
+    assert ("copy_prompt", "src", "dst") in calls
+    body = resp.json()
+    assert body["source"] == "src" and body["destination"] == "dst"
+    assert body["copied_config"] is True
+    assert body["copied_prompt"] is True

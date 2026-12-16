@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 素材管理页（日常操作）：概览、疑似 AI 素材、手机图剪裁、垃圾桶。
+/** 素材管理页（日常操作）：概览、疑似 AI 素材、手机图剪裁、垃圾桶、数据维护。
  *
  * 治理类功能（批量清理/数据完整性/重复文件/近似重复）拆分至「数据治理」页，
  * 报表类（向量管理/数据报表）拆分至「数据洞察」页。 */
@@ -19,13 +19,14 @@ import AdminLargeFiles from '@/components/admin/AdminLargeFiles.vue'
 import AdminAiReview from '@/components/admin/AdminAiReview.vue'
 import AdminPhoneCrop from '@/components/admin/AdminPhoneCrop.vue'
 import AdminTrash from '@/components/admin/AdminTrash.vue'
+import AdminMaintenancePanel from '@/components/admin/AdminMaintenancePanel.vue'
 
 const router = useRouter()
 const route = useRoute()
 
 // ── 子页面（小菜单）状态 ──
-type AdminTab = 'overview' | 'ai' | 'crop' | 'trash'
-const ADMIN_TABS: AdminTab[] = ['overview', 'ai', 'crop', 'trash']
+type AdminTab = 'overview' | 'ai' | 'crop' | 'trash' | 'maintenance'
+const ADMIN_TABS: AdminTab[] = ['overview', 'ai', 'crop', 'trash', 'maintenance']
 
 /** 从 URL query 恢复上次停留的子页面：刷新页面后仍停留在原小页面而非回到「概览」 */
 function initialTab(): AdminTab {
@@ -74,6 +75,12 @@ async function batchDeleteByIds(ids: string[]) {
   }
 }
 
+/** 数据维护「重置所有数据」成功：刷新概览统计，并让疑似 AI 列表重新加载 */
+function handleDataReset() {
+  aiRefreshKey.value += 1
+  loadAll()
+}
+
 // ── 数据加载 ──
 
 async function loadAll() {
@@ -100,7 +107,7 @@ onMounted(() => {
 <template>
   <div class="admin-page">
     <h2 class="page-title">素材管理</h2>
-    <p class="subtitle">概览、剪裁与垃圾桶（治理类操作见「数据治理」「数据洞察」）</p>
+    <p class="subtitle">概览、剪裁、垃圾桶与数据维护（治理类操作见「数据治理」「数据洞察」）</p>
 
     <!-- ====== 子页面小菜单 ====== -->
     <a-tabs v-model:active-key="activeTab" type="line">
@@ -132,6 +139,11 @@ onMounted(() => {
       <!-- 垃圾桶 -->
       <a-tab-pane key="trash" title="垃圾桶">
         <admin-trash />
+      </a-tab-pane>
+
+      <!-- 数据维护（重置所有数据等危险操作，从参数调优页迁入） -->
+      <a-tab-pane key="maintenance" title="数据维护">
+        <admin-maintenance-panel @reset="handleDataReset" />
       </a-tab-pane>
     </a-tabs>
   </div>

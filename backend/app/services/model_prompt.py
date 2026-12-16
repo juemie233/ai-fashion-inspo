@@ -6,10 +6,10 @@ Prompt 存储于 ``backend/prompt_configs.json``，键为模型名（如 ``qwen3
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 
 from app.config import settings
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -36,13 +36,26 @@ def _load() -> dict[str, str]:
     if _cache["mtime"] == mtime and _cache["data"] is not None:
         return _cache["data"]
     try:
-        data = json.loads(_PROMPT_FILE.read_text(encoding="utf-8"))
-        data = data if isinstance(data, dict) else {}
-    except Exception:
+        raw = json.loads(_PROMPT_FILE.read_text(encoding="utf-8"))
+        data = raw if isinstance(raw, dict) else {}
+    except Exception as exc:
+        logger.debug("_load: 忽略异常（预期降级）：%s", exc)
         data = {}
+    # 只保留「模型名 → Prompt 字符串」的合法条目，坏条目不参与后续读写
+    data = {
+        str(name): value
+        for name, value in data.items()
+        if isinstance(name, str) and isinstance(value, str)
+    }
     _cache["mtime"] = mtime
     _cache["data"] = data
     return data
+
+
+def _invalidate_cache() -> None:
+    """清空读缓存：任何写入后调用，保证下一次读取拿到磁盘上的最新内容。"""
+    _cache["mtime"] = None
+    _cache["data"] = None
 
 
 def get_model_prompt(model_name: str) -> str:
@@ -50,10 +63,15 @@ def get_model_prompt(model_name: str) -> str:
     return _load().get(model_name) or settings.ai_analysis_prompt
 
 
+def is_model_prompt_custom(model_name: str) -> bool:
+    """返回指定模型是否配置了自定义 Prompt（空串视为未配置，回退全局默认）。"""
+    return bool(_load().get(model_name))
+
+
 async def set_model_prompt(model_name: str, prompt: str) -> None:
     """保存指定模型的分析 Prompt（持久化到 prompt_configs.json）。"""
     async with _write_lock:
-        data = _load()
+        data = dict(_load())
         data[model_name] = prompt
 
         def _write() -> None:
@@ -62,6 +80,23 @@ async def set_model_prompt(model_name: str, prompt: str) -> None:
             )
 
         await asyncio.to_thread(_write)
+        _invalidate_cache()
+
+
+async def reset_model_prompt(model_name: str) -> None:
+    """删除指定模型的自定义 Prompt，回退全局默认（幂等：无覆盖时不写文件）。"""
+    async with _write_lock:
+        data = dict(_load())
+        if model_name in data:
+            del data[model_name]
+
+            def _write() -> None:
+                _PROMPT_FILE.write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+
+            await asyncio.to_thread(_write)
+            _invalidate_cache()
 
 
 def get_all_model_prompts() -> dict[str, str]:
@@ -97,7 +132,7 @@ def get_prompt_versions(model_name: str) -> list[dict]:
 async def copy_model_prompt(source: str, destination: str) -> None:
     """将源模型的 Prompt 复制到目标模型（无自定义 Prompt 则忽略）。"""
     async with _write_lock:
-        data = _load()
+        data = dict(_load())
         if source in data:
             data[destination] = data[source]
 
@@ -107,3 +142,4 @@ async def copy_model_prompt(source: str, destination: str) -> None:
                 )
 
             await asyncio.to_thread(_write)
+            _invalidate_cache()

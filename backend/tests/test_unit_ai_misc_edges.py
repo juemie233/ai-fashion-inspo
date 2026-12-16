@@ -6,7 +6,8 @@
 - ``routers/ai_outfit``：404 / 无小标签提示 / 成功汇总接线；
 - ``ollama_utils``：主机端口解析、运行/端口探测、等待就绪、启动分支；
 - ``inspiration_service.check_duplicate_hash``：未命中 / 命中 / 记录已删（路径 None）；
-- ``model_config``：默认值、坏文件、读缓存、更新（None 忽略）、reset、copy；
+- ``model_config``：默认值、坏文件、读缓存、更新（None 忽略、等于默认值剔除、
+  空模型条目删除、遗留等于默认值键清理）、reset、copy；
 - ``utils/task_summary``：_trim 各类型、预算内原样、超预算裁剪、丢 key、截断标记；
 - ``utils/system_stats``：磁盘百分比、非 Windows、Windows 内存成功/失败/异常；
 - ``utils/daily_log``：按天写文件、跨天切换、emit 异常、close。
@@ -466,6 +467,79 @@ async def test_update_model_config_merges_and_ignores_none(config_env):
     assert merged["timeout"] == 30 and merged["num_predict"] == 128
     saved = json.loads(config_env.read_text(encoding="utf-8"))
     assert saved["m1"] == {"timeout": 30, "num_predict": 128}
+
+
+def test_default_config_aligns_with_fields(config_env):
+    """公开默认配置与 ``_defaults()`` 同源，且覆盖规范字段集。"""
+    defaults = model_config.get_default_config()
+    assert defaults == model_config._defaults()
+    assert set(defaults) == set(model_config.CONFIG_FIELDS)
+
+
+async def test_update_model_config_prunes_defaults_and_empty_entry(config_env):
+    """与全局默认相等的字段不写入覆盖；无覆盖键时删除模型条目。"""
+    defaults = model_config._defaults()
+
+    # 只写默认值：等于没有覆盖，模型键不落盘
+    await model_config.update_model_config(
+        "m1",
+        {"timeout": defaults["timeout"], "temperature": defaults["temperature"]},
+    )
+    assert model_config.get_all_model_configs() == {}
+    assert json.loads(config_env.read_text(encoding="utf-8")) == {}
+
+    # 先写真实覆盖，再把其中一项写回默认：该项被剔除，其它覆盖保留
+    await model_config.update_model_config("m1", {"timeout": 30, "num_predict": 128})
+    updated = await model_config.update_model_config(
+        "m1", {"timeout": defaults["timeout"]}
+    )
+    assert updated["timeout"] == defaults["timeout"]
+    assert model_config.get_all_model_configs() == {"m1": {"num_predict": 128}}
+    assert json.loads(config_env.read_text(encoding="utf-8"))["m1"] == {"num_predict": 128}
+
+    # 最后一项也写回默认：模型条目整体删除，其它模型不受影响
+    await model_config.update_model_config("m2", {"top_k": 5})
+    await model_config.update_model_config(
+        "m1", {"num_predict": defaults["num_predict"]}
+    )
+    assert model_config.get_all_model_configs() == {"m2": {"top_k": 5}}
+
+
+async def test_update_model_config_cleans_legacy_default_values(config_env):
+    """旧文件里等于默认值的遗留键：对该模型任意一次保存后一并清理。"""
+    defaults = model_config._defaults()
+    config_env.write_text(
+        json.dumps(
+            {"m1": {"timeout": 30, "temperature": defaults["temperature"], "think": False}}
+        ),
+        encoding="utf-8",
+    )
+    model_config._cache["mtime"] = None
+    model_config._cache["data"] = None
+
+    await model_config.update_model_config("m1", {"num_predict": 128})
+
+    saved = json.loads(config_env.read_text(encoding="utf-8"))
+    assert saved["m1"] == {"timeout": 30, "num_predict": 128}
+
+
+async def test_update_model_config_rapid_sequential_writes_are_not_lost(config_env):
+    """连续两次保存（同一 mtime 粒度内）也要读到上一次写入，不能被旧缓存覆盖。"""
+    await model_config.update_model_config("m1", {"timeout": 30})
+    await model_config.update_model_config("m1", {"num_predict": 128})
+
+    saved = json.loads(config_env.read_text(encoding="utf-8"))
+    assert saved["m1"] == {"timeout": 30, "num_predict": 128}
+
+
+async def test_copy_model_config_overwrites_destination(config_env):
+    """复制参数覆盖为整份替换目标现有覆盖（源没有的键不会残留）。"""
+    await model_config.update_model_config("src", {"timeout": 30})
+    await model_config.update_model_config("dst", {"temperature": 1.5, "top_k": 10})
+
+    await model_config.copy_model_config("src", "dst")
+
+    assert model_config.get_all_model_configs()["dst"] == {"timeout": 30}
 
 
 async def test_reset_and_copy_model_config(config_env):

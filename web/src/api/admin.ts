@@ -1,4 +1,4 @@
-/** 素材管理后台相关 API 调用（导出 / 趋势 / 人物频次）。 */
+/** 素材管理 / 数据维护相关 API 调用（导出、趋势、人物频次、审计、去重、备份、重置等）。 */
 
 import apiClient from './client'
 import { warnItems } from '@/utils/apiGuard'
@@ -211,5 +211,23 @@ export interface BackupStatus {
 /** 获取数据备份状态（只读，不触发备份；双通道备份的运行锁/历史均实时读取） */
 export async function fetchBackupStatus(): Promise<BackupStatus> {
   const { data } = await apiClient.get<BackupStatus>('/admin/backup/status')
+  return data
+}
+
+/** 重置所有数据响应：snapshot 为执行前自动快照路径（快照失败时为 null）。 */
+interface ResetAllDataResult {
+  message?: string
+  snapshot?: string | null
+}
+
+/** 重置所有数据（清空数据库与素材文件，不可恢复；从参数调优页迁至 /admin「数据维护」）。
+ *
+ * 后端要求 `confirm=yes` 且 `confirm_text=DELETE` 双重防呆；执行前自动生成快照保留 7 天。
+ * 调用方须完成三步确认后再调用，本函数只负责发请求并解包响应，错误交由调用方提示。
+ */
+export async function resetAllData(): Promise<ResetAllDataResult> {
+  const { data } = await apiClient.delete<ResetAllDataResult>('/ai/reset', {
+    params: { confirm: 'yes', confirm_text: 'DELETE' },
+  })
   return data
 }

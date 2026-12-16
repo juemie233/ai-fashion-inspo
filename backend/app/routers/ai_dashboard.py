@@ -3,6 +3,7 @@
 import json
 import logging
 from collections.abc import AsyncIterator
+from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import async_session, get_db
 from app.models.inspiration import Inspiration
+from app.routers.ai_shared import resolve_model
 from app.services import ai_dashboard_service
 from app.services import tag_correction_service
 from app.services.model_config import get_model_config
@@ -81,13 +83,19 @@ async def test_analyze(
     inspiration_id: str | None = Query(None, description="使用已有素材 ID 测试"),
     custom_prompt: str | None = Query(None, description="临时覆盖 prompt（可选）"),
     file: UploadFile | None = File(None, description="直接上传图片测试（优先于素材 ID）"),
+    model: Annotated[str | None, Query(description="指定执行的模型；缺省为当前激活模型")] = None,
 ) -> StreamingResponse:
-    """单图即时测试：使用当前模型和参数分析图片，SSE 流式返回结果。
+    """单图即时测试：按指定模型已保存的 Prompt 与参数分析图片，SSE 流式返回结果。
 
     支持两种图片来源：直接上传图片（file，优先）或已有素材 ID（inspiration_id）。
-    不保存分析记录到数据库，仅用于测试 prompt/参数效果。
+    不保存分析记录到数据库，仅用于测试 prompt/参数效果。``model`` 缺省为当前
+    激活模型；未知模型 404；使用该模型已保存的 Prompt 与参数（``custom_prompt``
+    仍可临时覆盖 Prompt）；SSE ``done`` 帧的 ``model`` 返回实际执行的模型。
     """
     import base64 as b64
+
+    # 先校验模型（未知模型直接 404），再读取图片
+    target_model = await resolve_model(model)
 
     # 获取图片字节与扩展名：优先使用上传的文件，否则回退到素材文件
     if file is not None:
@@ -137,8 +145,8 @@ async def test_analyze(
             raise HTTPException(400, f"WebP 转换失败: {e}") from None
 
     image_data = b64.b64encode(image_bytes).decode("utf-8")
-    prompt = custom_prompt or get_model_prompt(settings.ollama_vision_model)
-    model_cfg = get_model_config(settings.ollama_vision_model)
+    prompt = custom_prompt or get_model_prompt(target_model)
+    model_cfg = get_model_config(target_model)
 
     async def event_stream() -> AsyncIterator[str]:
         import time as _time
@@ -158,7 +166,7 @@ async def test_analyze(
                     response = await client.post(
                         f"{settings.ollama_base_url}/api/chat",
                         json={
-                            "model": settings.ollama_vision_model,
+                            "model": target_model,
                             "messages": [
                                 {"role": "user", "content": prompt, "images": [image_data]}
                             ],
@@ -202,7 +210,7 @@ async def test_analyze(
             parsed = parse_analysis_response(raw) if raw else {}
 
             # 流式输出解析结果
-            yield f"data: {json.dumps({'type': 'done', 'raw_response': raw, 'parsed': parsed, 'model': settings.ollama_vision_model, 'elapsed_ms': elapsed_ms})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'raw_response': raw, 'parsed': parsed, 'model': target_model, 'elapsed_ms': elapsed_ms})}\n\n"
 
         except Exception as e:
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"

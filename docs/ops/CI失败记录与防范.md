@@ -51,6 +51,15 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-16｜本地全量 vitest + 门禁格式：参数调优重构批次
+
+- **运行**：`cd web && npx vitest run`（全量自测）；`bash scripts/ci/test.sh`（本地门禁，第 12 项前端格式）。无远端 run 链接。
+- **失败现象 1**：全量 vitest `SettingsPanel.test.ts > 模型配置页清除参数覆盖：刷新 overview + 当前模型 config，并清 dirty` 失败——`clearModelConfig` 未被调用。根因是新增「有未保存修改时禁用清除/复制」的防丢保护与既有「先改参数再清除覆盖」流程冲突；该流程本就会在确认后丢弃草稿，禁用会让用户无路可走。
+  - **修复**：改为「允许操作，但在清除/复制确认文案中明确警告未保存修改将丢失」；模型配置页保留提示条；同步调整新增用例断言确认文案。
+- **失败现象 2**：门禁第 12 项 Prettier 报 `web/src/components/model/SettingsModelsTab.vue` 未格式化（手工编辑后未跑 Prettier）。
+  - **修复**：仅对该改动文件执行 `cd web && npx prettier --write src/components/model/SettingsModelsTab.vue`，`check-web-format.mjs --files` 通过；重跑门禁。
+- **防复发**：手工改前端文件后先跑增量 `prettier --write <文件>` 再跑门禁；调整交互保护时先核对既有测试锁定的用户流程，防丢保护优先用“明确确认警告”而非直接禁用既有操作。
+
 ### 2026-12-15｜本地全量 pytest：apply_analysis 静默 except 被日志规范测试拦截
 
 - **运行**：开发自测 `cd backend && python -m pytest -q`（组合分析结果推荐与批量应用功能批次；未产生远端 run 链接）。

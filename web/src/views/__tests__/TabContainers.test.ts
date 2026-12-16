@@ -257,6 +257,17 @@ describe('ModelManageView：五个面板 Tab', () => {
     expect((wrapper.vm as unknown as { activeTab: string }).activeTab).toBe('models')
   })
 
+  it('「参数调优」页签保持原名与原 URL（?tab=settings），仍挂载 SettingsPanel 容器', async () => {
+    mocks.routeQuery = { tab: 'settings' }
+    const wrapper = mountModels()
+    await flushPromises()
+
+    expect((wrapper.vm as unknown as { activeTab: string }).activeTab).toBe('settings')
+    const tabTitles = wrapper.findAll('.arco-tabs-tab').map((t) => t.text().trim())
+    expect(tabTitles).toContain('参数调优')
+    expect(wrapper.findComponent({ name: 'SettingsPanel' }).exists()).toBe(true)
+  })
+
   it('切到非默认页写 tab，切回默认页删 tab 但保留其它 query', async () => {
     mocks.routeQuery = { model: 'qwen3-vl:8b' }
     const wrapper = mountModels()

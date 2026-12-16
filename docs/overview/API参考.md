@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-15，共 27 个模块 / 366 个端点）。
+> **状态**：自动生成（2026-12-16，共 27 个模块 / 365 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -16,7 +16,7 @@
 | [ai_outfit](#ai_outfit) | `/api/ai` | 1 |
 | [ai_quality](#ai_quality) | `/api/ai` | 12 |
 | [ai_reset](#ai_reset) | `/api/ai` | 1 |
-| [ai_settings](#ai_settings) | `/api/ai` | 15 |
+| [ai_settings](#ai_settings) | `/api/ai` | 14 |
 | [app_release](#app_release) | `/api/app` | 2 |
 | [bloggers](#bloggers) | `/api/bloggers` | 43 |
 | [collections](#collections) | `/api/collections` | 18 |
@@ -105,7 +105,7 @@
 | `GET` | `/api/ai/prompt-quality` | `prompt_quality` | 提示词版本质量对比：成功率 / 平均标签数 / 纠错率（可选裸词率）。 |
 | `GET` | `/api/ai/tag-corrections` | `list_tag_corrections` | 纠错反馈记录列表（分页，按时间倒序）。 |
 | `GET` | `/api/ai/tag-corrections/stats` | `tag_correction_stats` | 纠错统计：按原因 / 动作 / 提示词版本聚合（数据洞察页消费）。 |
-| `POST` | `/api/ai/test-analyze` | `test_analyze` | 单图即时测试：使用当前模型和参数分析图片，SSE 流式返回结果。 |
+| `POST` | `/api/ai/test-analyze` | `test_analyze` | 单图即时测试：按指定模型已保存的 Prompt 与参数分析图片，SSE 流式返回结果。 |
 
 ## ai_models
 
@@ -167,18 +167,17 @@
 
 | 方法 | 路径 | 函数 | 说明 |
 | --- | --- | --- | --- |
-| `GET` | `/api/ai/prompt/versions` | `prompt_versions` | 获取当前模型的 prompt 版本历史列表。 |
-| `POST` | `/api/ai/prompt/rollback` | `rollback_prompt` | 回滚当前模型的 prompt 到指定版本。请求体: {"index": 0} 其中 index 0 = 最新版本 |
-| `POST` | `/api/ai/prompt/save-version` | `save_prompt_version` | 将当前模型的 prompt 保存为一个版本（用于回滚和对比）。 |
-| `GET` | `/api/ai/prompt` | `get_prompt` | 获取当前模型 AI 分析使用的 prompt 文本。 |
-| `PUT` | `/api/ai/prompt` | `update_prompt` | 更新当前模型的 AI 分析 prompt（按模型持久化到 prompt_configs.json）。 |
-| `GET` | `/api/ai/settings` | `get_ai_settings` | 获取当前 AI 参数配置（超时按当前模型独立），附全局默认值供前端「恢复默认」。 |
-| `PUT` | `/api/ai/settings` | `update_ai_settings` | 更新 AI 参数。 |
-| `GET` | `/api/ai/sampling-params` | `get_sampling_params` | 获取当前模型的 AI 采样参数（temperature, top_p, top_k, num_predict, num_ctx, think）。 |
-| `PUT` | `/api/ai/sampling-params` | `update_sampling_params` | 更新当前模型的 AI 采样参数（按模型独立持久化）。 |
-| `DELETE` | `/api/ai/model-config` | `reset_model_config_endpoint` | 清除当前活跃模型的自定义配置（model_configs.json 中的覆盖项）。 |
-| `GET` | `/api/ai/model-config/overview` | `model_config_overview` | 返回每模型的参数/Prompt 自定义配置总览（哪些模型有覆盖、覆盖哪些字段）。 |
-| `POST` | `/api/ai/model-config/copy` | `copy_model_config_endpoint` | 把某模型的参数与 Prompt 复制到另一模型。请求体: {"source": ..., "destination": ...} |
+| `GET` | `/api/ai/config` | `get_ai_config` | 获取指定模型的生效参数、全局默认值与模型覆盖项。 |
+| `PUT` | `/api/ai/config` | `update_ai_config` | 保存指定模型的参数（一次写入 ``model_configs.json``，写锁串行化）。 |
+| `GET` | `/api/ai/prompt` | `get_prompt` | 获取指定模型生效的分析 Prompt、是否自定义与内容版本哈希。 |
+| `PUT` | `/api/ai/prompt` | `update_prompt` | 更新指定模型的 AI 分析 Prompt（按模型持久化到 prompt_configs.json）。 |
+| `DELETE` | `/api/ai/prompt` | `reset_prompt` | 删除指定模型的自定义 Prompt，回退全局默认 Prompt（幂等）。 |
+| `GET` | `/api/ai/prompt/versions` | `prompt_versions` | 获取指定模型的 prompt 版本历史列表（最新在前）。 |
+| `POST` | `/api/ai/prompt/rollback` | `rollback_prompt` | 回滚指定模型的 prompt 到指定版本。 |
+| `POST` | `/api/ai/prompt/save-version` | `save_prompt_version` | 将指定模型当前生效的 prompt 保存为一个版本（用于回滚和对比）。 |
+| `DELETE` | `/api/ai/model-config` | `reset_model_config_endpoint` | 清除指定模型的参数覆盖（不影响 Prompt），回退全局默认值；无覆盖时幂等。 |
+| `GET` | `/api/ai/model-config/overview` | `model_config_overview` | 返回全部可用模型的参数/Prompt 定制总览（激活优先 + 名称排序）。 |
+| `POST` | `/api/ai/model-config/copy` | `copy_model_config_endpoint` | 把某模型的参数覆盖与 Prompt 复制到另一模型。 |
 | `GET` | `/api/ai/person-bio-prompt` | `get_person_bio_prompt_endpoint` | 获取人物简介生成 Prompt 与默认值（供设置页编辑与「恢复默认」）。 |
 | `PUT` | `/api/ai/person-bio-prompt` | `update_person_bio_prompt_endpoint` | 更新人物简介生成 Prompt（持久化到 person_bio_prompt.json）。 |
 | `DELETE` | `/api/ai/person-bio-prompt` | `reset_person_bio_prompt_endpoint` | 删除自定义 Prompt，回退到默认模板。 |

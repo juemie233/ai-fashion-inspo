@@ -48,7 +48,7 @@ onMounted(() => {
         <AnalysisPanel v-if="activeTab === 'queue'" />
       </a-tab-pane>
       <a-tab-pane key="settings" title="参数调优">
-        <SettingsPanel />
+        <SettingsPanel :active-model="store.activeModel" />
       </a-tab-pane>
       <a-tab-pane key="quality" title="分析质量">
         <QualityPanel />

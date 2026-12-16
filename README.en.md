@@ -99,7 +99,7 @@ chrome_debug_port: int = 9222
 | **Material Details** | Large image preview (lightbox left/right navigation/zoom), tag display, outfit mega-tags (manual selection/new + AI suggestions one-click import), similar material recommendations (can be favorited/deleted), re-analysis, download original image, copy original link, tag click-to-search, move to trash (with optional deletion reason: poor quality/duplicate/dislike/privacy/other/AI-generated), five-star rating (alongside favorites, filterable/sortable in list), **Face Recognition (Blogger Feature Library Matching)** (detect & match → auto-associate fashion bloggers / suspected unknown faces → manually assign or unlink; requires registering the blogger's face first on the blogger detail page) |
 | **Collection Management** | Xiaohongshu CDP zero-detection scraping + Douyin standalone browser scraping, task pagination/platform/status filtering/sorting, cancel/resume (resume from breakpoint)/copy and re-scrape, log viewing, funnel visualization, result preview (batch delete/load more/view details), cookie management (status/expiration/import/delete), Chrome lifecycle management, scheduled scraping (CRUD plan/start/stop/immediate execution), dashboard statistics (platform distribution/daily trends), URL tombstone table + content MD5 deduplication, persistent filtering/sorting/tab state |
 | **Tag Management** | Group browsing/search/filtering, pin + custom drag-and-drop sorting, alias normalization (AI identifies synonyms and auto-merges), batch category change/rename/merge/delete (with confirmation), duplicate scan, drag-and-drop category change, batch tagging, tag notes, co-occurrence relationship graph + usage trends, import/export, material association preview, persistent column width |
-| **AI Model Management** | Model list/download/switch, text embedding model management (annotation/one-click download/switch), GPU memory monitoring, batch analysis (asynchronous task queue), history pagination, multi-select batch operations, analysis result comparison, queue visualization, parameter tuning (model-isolated + default value restore + clear override), data reset, quality review (binary classification: qualified/unqualified + re-review, asynchronous), negative sample initial screener (status/metrics/training/rollback), shortcuts (Enter to download/Ctrl+S to save) |
+| **AI Model Management** | Model list/download/switch, text embedding model management (annotation/one-click download/switch), GPU memory monitoring, batch analysis (asynchronous task queue), history pagination, multi-select batch operations, analysis result comparison, queue visualization, **analysis config & tuning workbench** (read-only global defaults + per-model overrides, edit any available model without switching the active one, four tabs: params/sampling, prompt, test run, model config; unsaved-change guards; person-bio template moved to Person Management and data reset moved to Material Admin → Data Maintenance), quality review (binary classification: qualified/unqualified + re-review, asynchronous), negative sample initial screener (status/metrics/training/rollback), shortcuts (Enter to download/Ctrl+S to save) |
 | **Material Management** | Backend management dashboard partitioned by small menus (sub-page states persisted via URL, retained on refresh): Overview (statistics/distribution/largest file), AI suspicion re-review (select to batch delete or re-label as non-AI, hover card click 👁 to view details), batch cleanup (untagged/analysis failed), data integrity check, duplicate file detection and deduplication, near-duplicate detection (perceptual hash grouping + full-library random sampling + side-by-side preview + manual confirmation for deletion, hash cache gradually filled for near-instant scanning), vector backfill (one-click complete missing image vectors), Trash (soft-delete material recovery/permanent deletion/clear, default not auto-recycle), Data Insights (CSV export/new trend charts/person frequency ranking/operation audit logs), **Mobile Image Cropping** (scan manually uploaded vertical screenshots → manual selection confirmation → one-click crop status bar/bottom navigation area: auto black border detection / fixed ratio dual mode + screenshot feature confidence grading; original image auto-backup + vector backfill; skip materials support precise location jump in material library; when cropped result matches existing material, side-by-side comparison shown, user decides which to keep — physical deletion of duplicates allowed) |
 | **Person Management** | **Dedicated Tab Management for Fashion Bloggers / Professional Models** (two types physically split into separate tables and APIs, business logic independently evolved): List (name search/platform filtering/sorting), create/edit/delete (deletion only allowed if no associated materials), popularity ranking, style profile (high-frequency tags/category distribution/trends), material association (add/remove materials by blogger/model in detail page sections), **Blogger CSV Import** (Upsert by Xiaohongshu ID), **Model Photo Groups** (select folder to import entire group to selected model, photo group browsing/lightbox/delete, SHA-256 deduplication within group), **Blogger Face Registration** (upload 1~5 clear frontal photos to register/re-register; the material face auto-matching depends on this feature library; professional models do not have this face capability) |
 | **Browser Extension** | One-click extraction of fashion images from web pages; each scraping session automatically generates task records, viewable in Collection Management page for plugin history, results, and funnel |
@@ -251,7 +251,7 @@ fashion-inspo/
 │   │   │   ├── ai_models.py      # Model management + GPU + model statistics
 │   │   │   ├── ai_analysis.py    # Analysis + queue + history + comparison
 │   │   │   ├── ai_quality.py     # Quality review
-│   │   │   ├── ai_settings.py    # Prompt + parameter tuning
+│   │   │   ├── ai_settings.py    # Analysis config (global defaults + model overrides), prompts/versions, test run
 │   │   │   ├── ai_dashboard.py   # Analysis quality dashboard
 │   │   │   ├── ai_outfit.py      # Large tag suggestions for outfits
 │   │   │   ├── ai_reset.py       # Data reset
@@ -542,12 +542,13 @@ Model photo sets are separated from fashion materials: model photos are consider
 | `GET` | `/api/ai/compare/{id}` | Analysis result comparison (structured tag differences + duration + version info) |
 | `GET` | `/api/ai/quality-dashboard` | Analysis quality dashboard (coverage/trends/problematic materials) |
 | `GET` | `/api/ai/model-stats` | Usage statistics grouped by model (success rate/average duration/average tag count, tags by structured snapshot metric) |
-| `GET` | `/api/ai/prompt` | Get current model's prompt (model-isolated) |
-| `PUT` | `/api/ai/prompt` | Update current model's prompt |
-| `GET` | `/api/ai/prompt/versions` | Prompt version history |
-| `POST` | `/api/ai/prompt/save-version` | Save current prompt as a version |
-| `POST` | `/api/ai/prompt/rollback` | Rollback prompt to specified version |
-| `POST` | `/api/ai/test-analyze` | Single-image test analysis (SSE, not persisted) |
+| `GET` | `/api/ai/prompt?model=` | Get prompt for the given model (defaults to active; includes `is_custom` / `prompt_version` / `default_prompt_version`) |
+| `PUT` | `/api/ai/prompt?model=` | Save a custom prompt for the given model |
+| `DELETE` | `/api/ai/prompt?model=` | Delete the custom prompt and fall back to the global default prompt |
+| `GET` | `/api/ai/prompt/versions?model=` | Prompt version history for the given model |
+| `POST` | `/api/ai/prompt/save-version?model=` | Save the current effective prompt as a version for the given model |
+| `POST` | `/api/ai/prompt/rollback` | Roll back a model prompt to a version (`{index, model?}`) |
+| `POST` | `/api/ai/test-analyze?model=` | Single-image test run (SSE, not persisted; uses the given model's saved prompt/params; `custom_prompt` can override for one run) |
 
 > **Structured Storage of AI Analysis Results (Multi-Version Comparison & Traceability):**
 >
@@ -616,11 +617,11 @@ Model photo sets are separated from fashion materials: model photos are consider
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| `GET` | `/api/ai/settings` | Retrieve analysis parameters (with global defaults) |
-| `PUT` | `/api/ai/settings` | Update parameters (confidence thresholds persist globally to `.env`; timeouts persist per model) |
-| `GET` | `/api/ai/sampling-params` | Retrieve sampling parameters (with global defaults) |
-| `PUT` | `/api/ai/sampling-params` | Update sampling parameters (persist per model to `model_configs.json`) |
-| `DELETE` | `/api/ai/model-config` | Clear custom configuration for current model, revert to global defaults |
+| `GET` | `/api/ai/config?model=` | Get global defaults, effective values, overrides, and Ollama URL for a model (defaults to active) |
+| `PUT` | `/api/ai/config` | Atomically save model params (timeout/sampling/think); fields equal to defaults are dropped from overrides |
+| `GET` | `/api/ai/model-config/overview` | Global defaults + all available models (active/uninstalled/param overrides/prompt status) |
+| `DELETE` | `/api/ai/model-config?model=` | Clear parameter overrides for a model (prompt untouched), revert to global defaults |
+| `POST` | `/api/ai/model-config/copy` | Copy param + prompt overrides between available models |
 | `POST` | `/api/ai/retry-all-failed` | Retry all failed tasks (only for images) |
 | `DELETE` | `/api/ai/reset?confirm=yes` | Reset all data and files (destructive endpoint, requires API Key) |
 

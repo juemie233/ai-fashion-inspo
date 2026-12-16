@@ -68,10 +68,10 @@ class TestConfigConstants:
         assert isinstance(num_ctx, int)
         assert num_ctx >= 1
 
-        # 测试置信度阈值
-        low_conf = config_constants.ai_low_confidence_threshold
-        assert isinstance(low_conf, float)
-        assert 0 <= low_conf <= 1.0
+        # 置信度阈值（AI_LOW_CONFIDENCE_THRESHOLD）已随参数调优重构删除：
+        # 该配置全仓无消费者（标签置信度由解析器固定给出），不再提供常量
+        assert not hasattr(config_constants, "ai_low_confidence_threshold")
+        assert not hasattr(settings, "ai_low_confidence_threshold")
 
         gen_conf = config_constants.ai_generated_confidence_threshold
         assert isinstance(gen_conf, float)
@@ -245,7 +245,6 @@ class TestConfigConstantsFallback:
         assert constants.ai_top_k == 40
         assert constants.ai_num_predict == 4096
         assert constants.ai_num_ctx == 16384
-        assert constants.ai_low_confidence_threshold == 0.6
         assert constants.ai_generated_confidence_threshold == 0.8
         assert constants.vector_top_k_default == 20
         assert constants.vector_similarity_weight == 0.6

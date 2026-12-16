@@ -39,6 +39,7 @@ import {
   fetchNearDuplicates,
   fetchPersonFrequency,
   fetchPromptQuality,
+  resetAllData,
   startPhashBackfill,
 } from '@/api/admin'
 import { submitQualityCorrection } from '@/api/aiQuality'
@@ -241,6 +242,16 @@ describe('API 封装层', () => {
 
       await fetchBackupStatus()
       expect(mocks.get).toHaveBeenLastCalledWith('/admin/backup/status')
+    })
+
+    it('重置所有数据：DELETE /ai/reset，confirm=yes + confirm_text=DELETE 必须带齐', async () => {
+      const result = { message: '所有数据已重置', snapshot: '/storage/_pre_reset_snapshot/x' }
+      mocks.delete.mockResolvedValueOnce({ data: result })
+
+      await expect(resetAllData()).resolves.toEqual(result)
+      expect(mocks.delete).toHaveBeenCalledWith('/ai/reset', {
+        params: { confirm: 'yes', confirm_text: 'DELETE' },
+      })
     })
 
     it('导出 CSV：按 content-disposition 命名并触发浏览器下载', async () => {

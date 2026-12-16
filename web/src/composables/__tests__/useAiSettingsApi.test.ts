@@ -1,9 +1,9 @@
 /**
- * 模型设置面板 API 层（useAiSettingsApi）：把 SettingsPanel.vue 的请求收口。
+ * 分析配置与调优工作台 API 层（useAiSettingsApi）测试。
  *
- * 这里每个方法都对应一个后端端点：提示词版本/回滚、AI 参数（分别走 params 与 body）、
- * 重置数据（必须带 confirm=yes + confirm_text=DELETE 双重确认）、模型配置复制等。
- * 契约错一处设置页就 422/404，且大多没有页面级测试兜底，所以在封装层逐条锁死。
+ * 2026-12-15「参数调优重构」第一批契约：旧 /ai/settings、/ai/sampling-params、人物简介
+ * Prompt 与 /ai/reset 均已移出本模块；这里逐条锁死新端点的路径、query/body 与解包行为，
+ * 契约错一处设置页就会 404/422，且页面级测试无法覆盖每个请求细节。
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -38,163 +38,289 @@ beforeEach(() => {
   mocks.delete.mockResolvedValue({ data: {} })
 })
 
-describe('提示词版本', () => {
-  it('版本列表 / 更新 / 保存版本 / 回滚', async () => {
-    const api = useAiSettingsApi()
-
-    mocks.get.mockResolvedValueOnce({ data: { versions: [], current: 'abc' } })
-    await expect(api.fetchPromptVersions()).resolves.toEqual({ versions: [], current: 'abc' })
-    expect(mocks.get).toHaveBeenCalledWith('/ai/prompt/versions')
-
-    await api.updatePrompt('新的分析提示词')
-    expect(mocks.put).toHaveBeenLastCalledWith('/ai/prompt', { prompt: '新的分析提示词' })
-
-    await api.savePromptVersion()
-    expect(lastArgs(mocks.post)).toEqual(['/ai/prompt/save-version'])
-
-    mocks.post.mockResolvedValueOnce({ data: { prompt: '旧版', message: '已回滚' } })
-    await expect(api.rollbackPrompt(2)).resolves.toEqual({ prompt: '旧版', message: '已回滚' })
-    expect(mocks.post).toHaveBeenLastCalledWith('/ai/prompt/rollback', { index: 2 })
-  })
-})
-
-describe('AI 参数设置', () => {
-  it('读取设置与采样参数：GET 对应端点并解包 data', async () => {
-    const api = useAiSettingsApi()
-    const settings = {
-      active_model: 'qwen3-vl:8b',
-      confidence_threshold: 0.7,
-      analysis_timeout: 120,
-      ollama_base_url: 'http://127.0.0.1:11434',
-      defaults: { confidence_threshold: 0.6, analysis_timeout: 90 },
-    }
-    mocks.get.mockResolvedValueOnce({ data: settings })
-    await expect(api.fetchSettings()).resolves.toBe(settings)
-    expect(mocks.get).toHaveBeenLastCalledWith('/ai/settings')
-
-    const sampling = {
+describe('分析配置：GET/PUT /ai/config', () => {
+  const configData = {
+    active_model: 'qwen3-vl:8b-instruct-q4_K_M',
+    model: 'qwen3-vl:8b-instruct',
+    ollama_base_url: 'http://127.0.0.1:11434',
+    defaults: {
+      timeout: 300,
+      temperature: 0.7,
+      top_p: 0.9,
+      top_k: 40,
+      num_predict: 4096,
+      num_ctx: 16384,
+      think: false,
+    },
+    values: {
+      timeout: 180,
       temperature: 0.7,
       top_p: 0.9,
       top_k: 40,
       num_predict: 2048,
+      num_ctx: 16384,
+      think: false,
+    },
+    overrides: { timeout: 180, num_predict: 2048 },
+  }
+
+  it('读取指定模型：query 带 model 并解包 data', async () => {
+    const api = useAiSettingsApi()
+    mocks.get.mockResolvedValueOnce({ data: configData })
+
+    await expect(api.fetchConfig('qwen3-vl:8b-instruct')).resolves.toBe(configData)
+    expect(mocks.get).toHaveBeenLastCalledWith('/ai/config', {
+      params: { model: 'qwen3-vl:8b-instruct' },
+    })
+  })
+
+  it('不传 model 时不带 query（后端回退当前激活模型）', async () => {
+    const api = useAiSettingsApi()
+    mocks.get.mockResolvedValueOnce({ data: configData })
+
+    await api.fetchConfig()
+    expect(mocks.get).toHaveBeenLastCalledWith('/ai/config', { params: undefined })
+  })
+
+  it('保存：PUT /ai/config 单请求携带 model + 七个参数（body，不拼 query）', async () => {
+    const api = useAiSettingsApi()
+    const payload = {
+      model: 'qwen3-vl:8b-instruct',
+      timeout: 180,
+      temperature: 0.6,
+      top_p: 0.85,
+      top_k: 30,
+      num_predict: 2048,
       num_ctx: 8192,
       think: true,
-      defaults: {
-        temperature: 0.8,
-        top_p: 0.95,
-        top_k: 40,
-        num_predict: 1024,
-        num_ctx: 4096,
-        think: false,
-      },
     }
-    mocks.get.mockResolvedValueOnce({ data: sampling })
-    await expect(api.fetchSamplingParams()).resolves.toBe(sampling)
-    expect(mocks.get).toHaveBeenLastCalledWith('/ai/sampling-params')
-  })
-
-  it('保存设置：PUT 无 body，两个值放 params', async () => {
-    const api = useAiSettingsApi()
-
-    await api.saveSettings(0.75, 150)
-
-    expect(mocks.put).toHaveBeenCalledWith('/ai/settings', null, {
-      params: { confidence_threshold: 0.75, analysis_timeout: 150 },
-    })
-  })
-
-  it('保存采样参数：只透传六项可调参数（defaults 由后端维护，不发给后端）', async () => {
-    const api = useAiSettingsApi()
-
-    await api.saveSamplingParams({
-      temperature: 0.6,
-      top_p: 0.8,
-      top_k: 30,
-      num_predict: 512,
-      num_ctx: 2048,
-      think: false,
-    })
-
-    expect(mocks.put).toHaveBeenCalledWith('/ai/sampling-params', null, {
-      params: {
+    const saved = {
+      message: '模型参数已保存',
+      model: payload.model,
+      values: {
+        timeout: 180,
         temperature: 0.6,
-        top_p: 0.8,
+        top_p: 0.85,
         top_k: 30,
-        num_predict: 512,
-        num_ctx: 2048,
+        num_predict: 2048,
+        num_ctx: 8192,
+        think: true,
+      },
+      overrides: {
+        timeout: 180,
+        temperature: 0.6,
+        top_p: 0.85,
+        top_k: 30,
+        num_predict: 2048,
+        num_ctx: 8192,
+        think: true,
+      },
+      defaults: configData.defaults,
+    }
+    mocks.put.mockResolvedValueOnce({ data: saved })
+
+    await expect(api.saveConfig(payload)).resolves.toBe(saved)
+    // 单请求：参数全部在 body，第三参不存在（不会走 query）
+    await expect(mocks.put).toHaveBeenLastCalledWith('/ai/config', payload)
+  })
+})
+
+describe('模型配置总览 / 清除 / 复制', () => {
+  it('总览：GET /ai/model-config/overview', async () => {
+    const api = useAiSettingsApi()
+    const overview = {
+      ollama_connected: true,
+      defaults: {
+        timeout: 300,
+        temperature: 0.7,
+        top_p: 0.9,
+        top_k: 40,
+        num_predict: 4096,
+        num_ctx: 16384,
         think: false,
       },
-    })
-  })
-})
-
-describe('数据重置与模型配置', () => {
-  it('重置全部 AI 数据：DELETE /ai/reset，双重确认参数必须带齐', async () => {
-    const api = useAiSettingsApi()
-    mocks.delete.mockResolvedValueOnce({ data: { message: '已重置', snapshot: 'backup.zip' } })
-
-    await expect(api.resetAllData()).resolves.toEqual({
-      message: '已重置',
-      snapshot: 'backup.zip',
-    })
-    expect(mocks.delete).toHaveBeenCalledWith('/ai/reset', {
-      params: { confirm: 'yes', confirm_text: 'DELETE' },
-    })
-  })
-
-  it('模型配置：清空 / 总览 / 复制（复制 body 带 source+destination）', async () => {
-    const api = useAiSettingsApi()
-
-    mocks.delete.mockResolvedValueOnce({ data: { message: '已清空' } })
-    await expect(api.clearModelConfig()).resolves.toEqual({ message: '已清空' })
-    expect(mocks.delete).toHaveBeenLastCalledWith('/ai/model-config')
-
-    const overview = { models: [{ name: 'qwen3-vl:8b', has_config: true }] }
+      models: [
+        {
+          name: 'qwen3-vl:8b-instruct',
+          is_active: true,
+          installed: true,
+          has_config: true,
+          config_fields: ['timeout'],
+          overrides: { timeout: 180 },
+          has_prompt: false,
+          prompt_length: 0,
+        },
+      ],
+    }
     mocks.get.mockResolvedValueOnce({ data: overview })
-    await expect(api.fetchConfigOverview()).resolves.toBe(overview)
-    expect(mocks.get).toHaveBeenLastCalledWith('/ai/model-config/overview')
 
-    mocks.post.mockResolvedValueOnce({ data: { message: '已复制' } })
-    await expect(api.copyModelConfig('qwen3-vl:8b', 'qwen3-vl:8b-copy')).resolves.toEqual({
-      message: '已复制',
+    await expect(api.fetchModelConfigOverview()).resolves.toBe(overview)
+    expect(mocks.get).toHaveBeenLastCalledWith('/ai/model-config/overview')
+  })
+
+  it('清除参数覆盖：DELETE /ai/model-config?model=（只删参数，不影响 Prompt）', async () => {
+    const api = useAiSettingsApi()
+    const result = {
+      message: "已清除模型 'qwen3-vl:8b-instruct' 的参数覆盖",
+      model: 'qwen3-vl:8b-instruct',
+      values: { timeout: 300 },
+      overrides: {},
+    }
+    mocks.delete.mockResolvedValueOnce({ data: result })
+
+    await expect(api.clearModelConfig('qwen3-vl:8b-instruct')).resolves.toBe(result)
+    expect(mocks.delete).toHaveBeenLastCalledWith('/ai/model-config', {
+      params: { model: 'qwen3-vl:8b-instruct' },
     })
+  })
+
+  it('复制：POST /ai/model-config/copy，body 带 source + destination 并返回 copied_*', async () => {
+    const api = useAiSettingsApi()
+    const result = {
+      message: "已将 'a' 的参数覆盖复制到 'b'",
+      source: 'a',
+      destination: 'b',
+      copied_config: true,
+      copied_prompt: false,
+    }
+    mocks.post.mockResolvedValueOnce({ data: result })
+
+    await expect(api.copyModelConfig('a', 'b')).resolves.toBe(result)
     expect(mocks.post).toHaveBeenLastCalledWith('/ai/model-config/copy', {
-      source: 'qwen3-vl:8b',
-      destination: 'qwen3-vl:8b-copy',
+      source: 'a',
+      destination: 'b',
     })
   })
 })
 
-describe('人物简介提示词', () => {
-  it('读取 / 更新 / 恢复默认：三条端点', async () => {
+describe('按模型 Prompt', () => {
+  const promptData = {
+    prompt: '当前模型的分析 Prompt',
+    length: 11,
+    model: 'qwen3-vl:8b-instruct',
+    is_custom: true,
+    prompt_version: 'a1b2c3d4',
+    default_prompt_version: 'deadbeef',
+  }
+
+  it('读取：GET /ai/prompt?model=；不传 model 时 query 为 undefined', async () => {
     const api = useAiSettingsApi()
-
-    const promptData = { prompt: '当前提示词', length: 5 }
     mocks.get.mockResolvedValueOnce({ data: promptData })
-    await expect(api.fetchPrompt()).resolves.toBe(promptData)
-    expect(mocks.get).toHaveBeenLastCalledWith('/ai/prompt')
 
-    const bio = { prompt: '简介提示词', default: '默认提示词', length: 6 }
-    mocks.get.mockResolvedValueOnce({ data: bio })
-    await expect(api.fetchBioPrompt()).resolves.toBe(bio)
-    expect(mocks.get).toHaveBeenLastCalledWith('/ai/person-bio-prompt')
-
-    await api.updateBioPrompt('新简介提示词')
-    expect(mocks.put).toHaveBeenLastCalledWith('/ai/person-bio-prompt', {
-      prompt: '新简介提示词',
+    await expect(api.fetchPrompt('qwen3-vl:8b-instruct')).resolves.toBe(promptData)
+    expect(mocks.get).toHaveBeenLastCalledWith('/ai/prompt', {
+      params: { model: 'qwen3-vl:8b-instruct' },
     })
 
-    mocks.delete.mockResolvedValueOnce({ data: { prompt: '默认提示词' } })
-    await expect(api.resetBioPrompt()).resolves.toEqual({ prompt: '默认提示词' })
-    expect(mocks.delete).toHaveBeenLastCalledWith('/ai/person-bio-prompt')
+    mocks.get.mockResolvedValueOnce({ data: promptData })
+    await api.fetchPrompt()
+    expect(mocks.get).toHaveBeenLastCalledWith('/ai/prompt', { params: undefined })
+  })
+
+  it('保存：PUT /ai/prompt?model=，body 为 prompt 原文', async () => {
+    const api = useAiSettingsApi()
+    const saved = {
+      message: 'Prompt 已更新',
+      model: 'qwen3-vl:8b-instruct',
+      is_custom: true,
+      prompt_version: 'a1b2c3d4',
+    }
+    mocks.put.mockResolvedValueOnce({ data: saved })
+
+    await expect(api.savePrompt('qwen3-vl:8b-instruct', '新的 Prompt')).resolves.toBe(saved)
+    expect(mocks.put).toHaveBeenLastCalledWith(
+      '/ai/prompt',
+      { prompt: '新的 Prompt' },
+      { params: { model: 'qwen3-vl:8b-instruct' } },
+    )
+  })
+
+  it('恢复默认：DELETE /ai/prompt?model=，返回默认 Prompt 与 is_custom=false', async () => {
+    const api = useAiSettingsApi()
+    const reset = {
+      message: '已恢复默认 Prompt',
+      model: 'qwen3-vl:8b-instruct',
+      prompt: '默认 Prompt',
+      is_custom: false,
+      prompt_version: 'deadbeef',
+    }
+    mocks.delete.mockResolvedValueOnce({ data: reset })
+
+    await expect(api.resetPrompt('qwen3-vl:8b-instruct')).resolves.toBe(reset)
+    expect(mocks.delete).toHaveBeenLastCalledWith('/ai/prompt', {
+      params: { model: 'qwen3-vl:8b-instruct' },
+    })
+  })
+})
+
+describe('Prompt 版本历史（按模型）', () => {
+  const versionsData = {
+    versions: [{ prompt: '旧 Prompt', saved_at: '2026-12-15T10:00:00', length: 8 }],
+    current: '当前...',
+    model: 'qwen3-vl:8b-instruct',
+    current_prompt_version: 'a1b2c3d4',
+  }
+
+  it('版本列表 / 保存版本 / 回滚均带所选模型', async () => {
+    const api = useAiSettingsApi()
+
+    mocks.get.mockResolvedValueOnce({ data: versionsData })
+    await expect(api.fetchPromptVersions('qwen3-vl:8b-instruct')).resolves.toBe(versionsData)
+    expect(mocks.get).toHaveBeenLastCalledWith('/ai/prompt/versions', {
+      params: { model: 'qwen3-vl:8b-instruct' },
+    })
+
+    mocks.post.mockResolvedValueOnce({
+      data: { message: '已保存版本 #1', total_versions: 1, model: 'qwen3-vl:8b-instruct' },
+    })
+    await api.savePromptVersion('qwen3-vl:8b-instruct')
+    expect(lastArgs(mocks.post)).toEqual([
+      '/ai/prompt/save-version',
+      null,
+      { params: { model: 'qwen3-vl:8b-instruct' } },
+    ])
+
+    mocks.post.mockResolvedValueOnce({
+      data: {
+        message: '已回滚到版本 #1',
+        prompt: '旧 Prompt',
+        model: 'qwen3-vl:8b-instruct',
+        current_prompt_version: 'deadbeef',
+      },
+    })
+    await api.rollbackPrompt(2, 'qwen3-vl:8b-instruct')
+    expect(mocks.post).toHaveBeenLastCalledWith('/ai/prompt/rollback', {
+      index: 2,
+      model: 'qwen3-vl:8b-instruct',
+    })
+  })
+})
+
+describe('迁出与移除的旧接口', () => {
+  it('不再提供旧 settings/sampling、重置数据与人物简介 Prompt 函数', () => {
+    const api = useAiSettingsApi()
+    for (const removed of [
+      'fetchSettings',
+      'saveSettings',
+      'fetchSamplingParams',
+      'saveSamplingParams',
+      'resetAllData',
+      'fetchBioPrompt',
+      'updateBioPrompt',
+      'resetBioPrompt',
+      'fetchConfigOverview',
+      'updatePrompt',
+    ]) {
+      expect(removed in api, `不应再暴露 ${removed}`).toBe(false)
+    }
   })
 })
 
 describe('错误透传', () => {
-  it('请求失败原样 reject（面板自己提示）', async () => {
-    mocks.get.mockRejectedValueOnce(new Error('settings 500'))
+  it('请求失败原样 reject（由组件负责中文提示）', async () => {
+    mocks.get.mockRejectedValueOnce(new Error('config 500'))
     const api = useAiSettingsApi()
 
-    await expect(api.fetchSettings()).rejects.toThrow('settings 500')
+    await expect(api.fetchConfig('qwen3-vl:8b-instruct')).rejects.toThrow('config 500')
   })
 })

@@ -72,13 +72,11 @@ async def _noop_update_env(updates: dict) -> None:
 def fake_ollama(monkeypatch, tmp_path):
     """模拟 Ollama 与持久化副作用，隔离真实配置文件。"""
     import app.routers.ai_models as models_mod
-    import app.routers.ai_settings as settings_mod
     from app.config import settings
     from app.services import model_config
 
     monkeypatch.setattr(models_mod.httpx, "AsyncClient", FakeAsyncClient)
     monkeypatch.setattr(models_mod, "_update_env_file", _noop_update_env)
-    monkeypatch.setattr(settings_mod, "_update_env_file", _noop_update_env)
     # model_configs.json 重定向到临时目录
     monkeypatch.setattr(model_config, "_CONFIG_FILE", tmp_path / "model_configs.json")
     # 固定嵌入模型配置：避免本地 .env 的 OLLAMA_EMBEDDING_MODEL（如带 :latest 后缀）
@@ -133,30 +131,46 @@ def test_set_embedding_model_not_installed(client):
     assert r.status_code == 404
 
 
-def test_settings_timeout_reset_flow(client):
-    """超时按模型覆盖 → 清除自定义配置 → 回退全局默认值。"""
+def test_config_timeout_reset_flow(client):
+    """参数覆盖按模型保存 → 清除覆盖 → 回退全局默认值（GET/PUT /api/ai/config）。"""
     from app.config import settings
 
-    data = client.get("/api/ai/settings").json()
-    assert data["defaults"]["analysis_timeout"] == settings.ai_analysis_timeout
+    custom_timeout = 120 if settings.ai_analysis_timeout != 120 else 121
+    data = client.get("/api/ai/config").json()
+    assert data["active_model"] == "qwen3-vl:8b-instruct"
+    assert data["model"] == "qwen3-vl:8b-instruct"
+    assert data["defaults"]["timeout"] == settings.ai_analysis_timeout
+    assert data["overrides"] == {}
+    assert data["values"]["timeout"] == settings.ai_analysis_timeout
 
-    r = client.put("/api/ai/settings", params={"analysis_timeout": 120})
-    assert r.status_code == 200
-    assert client.get("/api/ai/settings").json()["analysis_timeout"] == 120
+    r = client.put("/api/ai/config", json={"timeout": custom_timeout})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["model"] == "qwen3-vl:8b-instruct"
+    assert body["overrides"] == {"timeout": custom_timeout}
+    assert body["values"]["timeout"] == custom_timeout
+    assert client.get("/api/ai/config").json()["values"]["timeout"] == custom_timeout
 
     r = client.delete("/api/ai/model-config")
-    assert r.status_code == 200
-    assert client.get("/api/ai/settings").json()["analysis_timeout"] == settings.ai_analysis_timeout
+    assert r.status_code == 200, r.text
+    assert r.json()["overrides"] == {}
+    assert client.get("/api/ai/config").json()["values"]["timeout"] == settings.ai_analysis_timeout
 
 
-def test_sampling_params_includes_defaults(client):
-    """采样参数响应携带后端全局默认值（前端「恢复默认」的数据源）。"""
+def test_config_defaults_expose_all_analysis_params(client):
+    """全局默认值来自 .env（7 个参数，think 默认 false）。"""
     from app.config import settings
 
-    data = client.get("/api/ai/sampling-params").json()
-    assert data["defaults"]["num_predict"] == settings.ai_num_predict
-    assert data["defaults"]["num_ctx"] == settings.ai_num_ctx
-    assert data["defaults"]["temperature"] == settings.ai_temperature
+    data = client.get("/api/ai/config").json()
+    assert data["defaults"] == {
+        "timeout": settings.ai_analysis_timeout,
+        "temperature": settings.ai_temperature,
+        "top_p": settings.ai_top_p,
+        "top_k": settings.ai_top_k,
+        "num_predict": settings.ai_num_predict,
+        "num_ctx": settings.ai_num_ctx,
+        "think": False,
+    }
 
 
 def test_model_stats_avg_tags_snapshot_only(client, upload):

@@ -136,6 +136,62 @@ class TestSetPrompt:
         assert mp._PROMPT_FILE.exists()
 
 
+class TestIsCustomPrompt:
+    """``is_model_prompt_custom``：与 ``get_model_prompt`` 的回退口径一致。"""
+
+    def test_missing_file_is_not_custom(self):
+        assert mp.is_model_prompt_custom("m") is False
+
+    def test_saved_prompt_is_custom(self):
+        _write(mp._PROMPT_FILE, {"m": "自定义 Prompt"})
+        assert mp.is_model_prompt_custom("m") is True
+        assert mp.is_model_prompt_custom("other") is False
+
+    def test_empty_string_is_not_custom(self):
+        """空串等于没配（get_model_prompt 会回退默认），不算自定义。"""
+        _write(mp._PROMPT_FILE, {"m": ""})
+        assert mp.is_model_prompt_custom("m") is False
+
+
+class TestResetPrompt:
+    """``reset_model_prompt``：删除自定义 Prompt、回退默认、幂等、不动其它模型。"""
+
+    async def test_reset_removes_override_and_keeps_other_models(self, monkeypatch):
+        monkeypatch.setattr(mp.settings, "ai_analysis_prompt", "全局默认 Prompt")
+        _write(mp._PROMPT_FILE, {"m": "自定义 Prompt", "other": "别的模型"})
+
+        await mp.reset_model_prompt("m")
+
+        saved = json.loads(mp._PROMPT_FILE.read_text(encoding="utf-8"))
+        assert saved == {"other": "别的模型"}
+        assert mp.get_model_prompt("m") == "全局默认 Prompt"
+        assert mp.is_model_prompt_custom("m") is False
+
+    async def test_reset_is_idempotent_and_does_not_create_file(self):
+        assert not mp._PROMPT_FILE.exists()
+        await mp.reset_model_prompt("m")
+        await mp.reset_model_prompt("m")
+        assert not mp._PROMPT_FILE.exists()
+
+    async def test_reset_missing_model_keeps_file_untouched(self):
+        _write(mp._PROMPT_FILE, {"other": "别的模型"})
+        before = mp._PROMPT_FILE.read_text(encoding="utf-8")
+
+        await mp.reset_model_prompt("m")
+
+        assert mp._PROMPT_FILE.read_text(encoding="utf-8") == before
+
+    async def test_reset_invalidates_cache(self):
+        _write(mp._PROMPT_FILE, {"m": "自定义 Prompt"})
+        assert mp.get_model_prompt("m") == "自定义 Prompt"
+
+        await mp.reset_model_prompt("m")
+
+        # 写入后缓存必须失效：否则同一 mtime 粒度内还会读到旧自定义 Prompt
+        assert mp.is_model_prompt_custom("m") is False
+        assert mp.get_model_prompt("m") == mp.settings.ai_analysis_prompt
+
+
 class TestCopyPrompt:
     async def test_copies_source_to_destination(self):
         _write(mp._PROMPT_FILE, {"src": "源 Prompt"})
@@ -144,6 +200,7 @@ class TestCopyPrompt:
         saved = json.loads(mp._PROMPT_FILE.read_text(encoding="utf-8"))
         assert saved["dst"] == "源 Prompt"
         assert saved["src"] == "源 Prompt"  # 源保留
+        assert mp.get_model_prompt("dst") == "源 Prompt"
 
     async def test_missing_source_writes_nothing(self):
         _write(mp._PROMPT_FILE, {"src": "源 Prompt"})
@@ -151,6 +208,23 @@ class TestCopyPrompt:
         await mp.copy_model_prompt("不存在的模型", "dst")
 
         assert mp._PROMPT_FILE.read_text(encoding="utf-8") == before
+
+
+class TestWriteCacheInvalidation:
+    """写入后读到的必须是最新 Prompt（缓存按 mtime 失效，快速连写也不能读旧值）。"""
+
+    async def test_set_then_get_returns_new_prompt(self):
+        await mp.set_model_prompt("m", "第一版")
+        assert mp.get_model_prompt("m") == "第一版"
+        assert mp.is_model_prompt_custom("m") is True
+
+    async def test_rapid_sequential_writes_are_not_lost(self):
+        await mp.set_model_prompt("m", "第一版")
+        await mp.set_model_prompt("m", "第二版")
+
+        saved = json.loads(mp._PROMPT_FILE.read_text(encoding="utf-8"))
+        assert saved["m"] == "第二版"
+        assert mp.get_model_prompt("m") == "第二版"
 
 
 class TestPromptVersions:

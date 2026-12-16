@@ -491,6 +491,176 @@ async def test_test_analyze_reports_broken_webp(client):
     assert "WebP" in str(exc.value.detail)
 
 
+# ── 单图试跑：按所选模型执行（2026-12-15 参数调优重构） ──
+
+
+def _patch_model_sources(monkeypatch, tmp_path, models: dict[str, tuple[str, dict]]):
+    """把 prompt_configs / model_configs 指到临时文件，写入各模型已保存配置。"""
+    from app.services import model_config, model_prompt
+
+    prompt_file = tmp_path / "prompt_configs.json"
+    config_file = tmp_path / "model_configs.json"
+    prompt_file.write_text(
+        json.dumps(
+            {name: prompt for name, (prompt, _cfg) in models.items()},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    config_file.write_text(
+        json.dumps({name: cfg for name, (_prompt, cfg) in models.items()}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(model_prompt, "_PROMPT_FILE", prompt_file)
+    monkeypatch.setattr(model_prompt, "_cache", {"mtime": None, "data": None})
+    monkeypatch.setattr(model_config, "_CONFIG_FILE", config_file)
+    monkeypatch.setattr(model_config, "_cache", {"mtime": None, "data": None})
+
+
+def _recording_client(captured: dict):
+    """返回记录请求体与构造参数的 httpx.AsyncClient 替身。"""
+
+    class _Client:
+        def __init__(self, **kwargs):
+            captured["client_kwargs"] = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None):
+            captured["url"] = url
+            captured["payload"] = json
+
+            class _Resp:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"message": {"content": '{"features": ["所选模型"]}'}}
+
+            return _Resp()
+
+    return _Client
+
+
+_OTHER_MODEL_CFG = {
+    "timeout": 123,
+    "temperature": 0.3,
+    "top_p": 0.8,
+    "top_k": 20,
+    "num_predict": 2048,
+    "num_ctx": 8192,
+    "think": False,
+}
+
+
+async def test_test_analyze_uses_selected_model_saved_prompt_and_config(
+    client, monkeypatch, tmp_path
+):
+    """`model` 参数：用该模型已保存的 Prompt 与参数执行，done 帧回显实际模型。"""
+    _patch_model_sources(
+        monkeypatch, tmp_path, {"other-model": ("其他模型已保存 Prompt", _OTHER_MODEL_CFG)}
+    )
+    captured: dict = {}
+    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _recording_client(captured))
+
+    response = await ai_dashboard.test_analyze(
+        inspiration_id=None, custom_prompt=None, file=_upload(), model="other-model"
+    )
+    events = await _consume(response)
+
+    payload = captured["payload"]
+    assert payload["model"] == "other-model"
+    assert payload["messages"][0]["content"] == "其他模型已保存 Prompt"
+    assert payload["options"] == {
+        "temperature": 0.3,
+        "top_p": 0.8,
+        "top_k": 20,
+        "num_predict": 2048,
+        "num_ctx": 8192,
+    }
+    assert captured["client_kwargs"] == {"timeout": 123}
+    assert events[-1]["type"] == "done"
+    assert events[-1]["model"] == "other-model"
+    assert events[-1]["parsed"]["features"] == ["所选模型"]
+
+
+async def test_test_analyze_custom_prompt_keeps_selected_model(client, monkeypatch, tmp_path):
+    """临时 `custom_prompt` 只覆盖 Prompt 文本；模型与参数仍取所选模型。"""
+    _patch_model_sources(
+        monkeypatch, tmp_path, {"other-model": ("已保存 Prompt", _OTHER_MODEL_CFG)}
+    )
+    captured: dict = {}
+    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _recording_client(captured))
+
+    response = await ai_dashboard.test_analyze(
+        inspiration_id=None,
+        custom_prompt="临时 Prompt",
+        file=_upload(),
+        model="other-model",
+    )
+    events = await _consume(response)
+
+    assert captured["payload"]["model"] == "other-model"
+    assert captured["payload"]["messages"][0]["content"] == "临时 Prompt"
+    assert captured["payload"]["options"]["temperature"] == 0.3
+    assert events[-1]["model"] == "other-model"
+
+
+async def test_test_analyze_defaults_to_active_model(client, monkeypatch, tmp_path):
+    """不传 `model` 时用当前激活模型（读它自己的已保存 Prompt 与参数）。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ollama_vision_model", "active-model")
+    _patch_model_sources(
+        monkeypatch, tmp_path, {"active-model": ("激活模型 Prompt", _OTHER_MODEL_CFG)}
+    )
+    captured: dict = {}
+    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _recording_client(captured))
+
+    response = await ai_dashboard.test_analyze(
+        inspiration_id=None, custom_prompt=None, file=_upload()
+    )
+    events = await _consume(response)
+
+    assert captured["payload"]["model"] == "active-model"
+    assert captured["payload"]["messages"][0]["content"] == "激活模型 Prompt"
+    assert events[-1]["model"] == "active-model"
+
+
+async def test_test_analyze_unknown_model_404(client, monkeypatch):
+    """未知模型 404 中文提示，且不会发起 Ollama 分析请求。"""
+    from app.routers import ai_shared
+
+    monkeypatch.setattr(ai_shared, "get_all_model_configs", lambda: {})
+    monkeypatch.setattr(ai_shared, "get_all_model_prompts", lambda: {})
+
+    async def _offline() -> tuple[bool, list[str]]:
+        return False, []
+
+    monkeypatch.setattr(ai_shared, "_fetch_installed_models", _offline)
+    called = False
+
+    class _Client:
+        def __init__(self, **_kwargs):
+            nonlocal called
+            called = True
+
+    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _Client)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await ai_dashboard.test_analyze(
+            inspiration_id=None, custom_prompt=None, file=_upload(), model="ghost"
+        )
+
+    assert exc_info.value.status_code == 404
+    assert "ghost" in str(exc_info.value.detail)
+    assert called is False
+
+
 async def test_event_stream_unexpected_error_becomes_error_frame(client, monkeypatch):
     """流内未知异常也要变成 error 帧（SSE 已经 200 了，无法再改状态码）。"""
 

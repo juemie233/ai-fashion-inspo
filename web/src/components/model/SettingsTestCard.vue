@@ -1,8 +1,8 @@
 <script setup lang="ts">
-/** 参数调优 → 「单图即时测试」卡片：用当前 prompt/参数试跑单张图，不保存记录。
+/** 参数调优 → 「试跑」子页：用所选模型已保存的 Prompt/参数试跑单张图，不保存记录。
  *
- * 从 SettingsPanel 原样抽出（提取式重构，行为不变）。这块自成一体：状态、请求、
- * 流式解析与「离开页面中断请求」的清理全部随卡片走，父组件不再持有任何测试态。
+ * 状态、请求、流式解析与「离开页面中断请求」的清理全部随卡片走；父容器只传当前
+ * 编辑模型与未保存状态。第一批试跑仍使用已保存配置（草稿试跑在第二批）。
  */
 
 import { ref, onUnmounted } from 'vue'
@@ -11,16 +11,29 @@ import apiClient from '@/api/client'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { formatMs } from '@/utils/format'
 
+const props = withDefaults(
+  defineProps<{
+    /** 本次试跑使用的模型；不传时由后端回退当前激活模型（兼容旧用法） */
+    model?: string
+    /** 当前是否有未保存修改：仅用于提示「试跑不会使用未保存修改」 */
+    hasUnsaved?: boolean
+  }>(),
+  { model: '', hasUnsaved: false },
+)
+
 const testInspirationId = ref('')
 const testFile = ref<File | null>(null)
 const testLoading = ref(false)
 const testRawResponse = ref('')
-const testParsed = ref<Record<string, any> | null>(null)
+const testParsed = ref<Record<string, unknown> | null>(null)
 const testElapsedMs = ref(0)
 const testModel = ref('')
 const testCustomPrompt = ref('')
 
 let testAbortController: AbortController | null = null
+
+/** 当前试跑模型展示文案：未指定时明确说明由后端回退当前生效模型 */
+const targetModelLabel = () => props.model || '当前生效模型'
 
 /** 上传图片后清空素材 ID（二者互斥，优先使用上传图片） */
 function onTestFileChange(_fileList: unknown, fileItem: { file?: File | null }) {
@@ -30,6 +43,15 @@ function onTestFileChange(_fileList: unknown, fileItem: { file?: File | null }) 
 
 function clearTestFile() {
   testFile.value = null
+}
+
+/** 构造测试请求 query：始终带 model（若指定）；临时 Prompt 非空时一并带上 */
+function buildQuery(extra: Record<string, string> = {}): string {
+  const params = new URLSearchParams(extra)
+  if (props.model) params.set('model', props.model)
+  if (testCustomPrompt.value.trim()) params.set('custom_prompt', testCustomPrompt.value.trim())
+  const query = params.toString()
+  return query ? `?${query}` : ''
 }
 
 async function testAnalyze() {
@@ -47,28 +69,30 @@ async function testAnalyze() {
     // 优先使用上传图片（multipart），否则回退到素材 ID
     let response: Response
     if (testFile.value) {
-      const query = testCustomPrompt.value.trim()
-        ? `?custom_prompt=${encodeURIComponent(testCustomPrompt.value.trim())}`
-        : ''
       const form = new FormData()
       form.append('file', testFile.value)
-      response = await fetch(`${baseUrl}/ai/test-analyze${query}`, {
+      response = await fetch(`${baseUrl}/ai/test-analyze${buildQuery()}`, {
         method: 'POST',
         body: form,
         signal: testAbortController.signal,
       })
     } else {
-      const params = new URLSearchParams({ inspiration_id: testInspirationId.value.trim() })
-      if (testCustomPrompt.value.trim()) params.set('custom_prompt', testCustomPrompt.value.trim())
-      response = await fetch(`${baseUrl}/ai/test-analyze?${params}`, {
+      const query = buildQuery({ inspiration_id: testInspirationId.value.trim() })
+      response = await fetch(`${baseUrl}/ai/test-analyze${query}`, {
         method: 'POST',
         signal: testAbortController.signal,
       })
     }
 
     if (!response.ok) {
-      const err = await response.json()
-      throw new Error(err.detail || '测试请求失败')
+      let detail = '测试请求失败'
+      try {
+        const err = await response.json()
+        detail = err.detail || detail
+      } catch {
+        /* 非 JSON 错误体：保留兜底文案 */
+      }
+      throw new Error(detail)
     }
 
     const reader = response.body?.getReader()
@@ -90,33 +114,48 @@ async function testAnalyze() {
               testRawResponse.value = data.raw_response || ''
               testParsed.value = data.parsed || {}
               testElapsedMs.value = data.elapsed_ms || 0
-              testModel.value = data.model || ''
+              // 后端 done.model 返回实际执行的模型；老后端缺失时回退到所选模型
+              testModel.value = data.model || props.model || ''
               Message.success(`测试完成 (${data.elapsed_ms}ms)`)
             } else if (data.type === 'error') {
               Message.error(data.message || '测试失败')
             }
-          } catch {}
+          } catch {
+            /* 忽略不完整的 SSE 行 */
+          }
         }
       }
     }
   } catch (e) {
+    // 卸载/离开时的主动中断不提示错误
+    if ((e as { name?: string })?.name === 'AbortError') return
     Message.error(getApiErrorMessage(e, '测试请求中断'))
   } finally {
     testLoading.value = false
   }
 }
 
-// 离开页面时中断进行中的测试请求（原先由父组件的 onUnmounted 负责）
+// 离开页面时中断进行中的测试请求
 onUnmounted(() => {
   if (testAbortController) testAbortController.abort()
 })
 </script>
 
 <template>
-  <a-card title="单图即时测试" size="small">
-    <p style="font-size: 12px; color: var(--ink-3); margin-bottom: 12px">
-      使用当前 prompt 和参数对单张图片进行测试分析，不保存记录，不影响正式数据。
+  <a-card title="试跑（单图即时测试）" size="small">
+    <p style="font-size: 12px; color: var(--ink-3); margin-bottom: 8px">
+      使用当前模型已保存的 Prompt
+      与参数对单张图片进行测试分析，不保存记录，不影响正式数据。当前试跑模型：{{
+        targetModelLabel()
+      }}。
     </p>
+    <a-alert v-if="hasUnsaved" type="warning" style="margin-bottom: 12px">
+      当前有未保存的修改：试跑只使用该模型已保存的 Prompt
+      与参数，未保存的修改不会用于试跑（草稿试跑将在后续版本支持）。
+    </a-alert>
+    <a-alert v-if="!model" type="info" style="margin-bottom: 12px">
+      未指定试跑模型，将使用当前生效模型；可在上方作用域条选择其他编辑模型后再试跑。
+    </a-alert>
     <a-space align="center" style="margin-bottom: 12px" :wrap="false">
       <a-upload :show-file-list="false" accept="image/*" @change="onTestFileChange">
         <a-button size="small" type="secondary">上传图片</a-button>
@@ -146,7 +185,7 @@ onUnmounted(() => {
     <a-textarea
       v-model="testCustomPrompt"
       :auto-size="{ minRows: 2, maxRows: 6 }"
-      placeholder="可选：临时覆盖 prompt（留空则使用上方保存的 prompt）"
+      placeholder="可选：临时覆盖 Prompt（仅本次试跑；留空则使用该模型已保存的 Prompt）"
       size="small"
       style="font-family: monospace; font-size: 12px; margin-bottom: 12px"
     />

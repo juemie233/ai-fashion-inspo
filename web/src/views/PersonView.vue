@@ -9,12 +9,15 @@ import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { PersonKind } from '@/stores/persons'
 import PersonListSection from '@/components/person/PersonListSection.vue'
+import PersonBioPromptModal from '@/components/person/PersonBioPromptModal.vue'
 
 const route = useRoute()
 const router = useRouter()
 
 /** 当前 Tab：初始从 URL 恢复（刷新/详情返回后保持），缺省穿搭博主 */
 const activeKind = ref<PersonKind>(route.query.kind === 'model' ? 'model' : 'blogger')
+/** 「AI 简介模板」弹窗开关（全局人物简介生成 Prompt，博主/模特共用） */
+const bioPromptVisible = ref(false)
 
 // Tab 切换时同步 URL（保留其他列表上下文参数）
 watch(activeKind, (kind) => {
@@ -33,6 +36,13 @@ watch(activeKind, (kind) => {
         </a-typography-text>
       </div>
       <div class="page-actions">
+        <a-button
+          type="secondary"
+          title="编辑全局人物简介生成模板，所有博主与模特共用"
+          @click="bioPromptVisible = true"
+        >
+          AI 简介模板（全局）
+        </a-button>
         <!-- 优先评分只在穿搭博主 tab 出现：模特没有「作品评分」业务 -->
         <a-button
           v-if="activeKind === 'blogger'"
@@ -53,6 +63,8 @@ watch(activeKind, (kind) => {
         <PersonListSection v-if="activeKind === 'model'" kind="model" />
       </a-tab-pane>
     </a-tabs>
+
+    <PersonBioPromptModal v-model:visible="bioPromptVisible" />
   </div>
 </template>
 

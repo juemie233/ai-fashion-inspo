@@ -5,19 +5,34 @@
 
 设计目的：思考型模型（如 qwen3-vl:8b-thinking）推理慢、token 消耗大，
 需要更大的超时与 num_predict；普通模型（如 qwen3-vl:8b-instruct）则用更紧凑的值。
+
+2026-12-15「参数调优重构」起：与全局默认相等的字段不再写入覆盖（保存即清理），
+模型没有任何覆盖键时从 ``model_configs.json`` 删除该模型条目，避免残留
+「看起来有覆盖、实际等于默认」的脏数据。
 """
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from app.config import settings
-import logging
 
 logger = logging.getLogger(__name__)
 
 _CONFIG_FILE = Path(__file__).resolve().parent.parent.parent / "model_configs.json"
+
+# 参数覆盖的规范字段顺序（接口返回、总览 config_fields 均按此顺序展示）
+CONFIG_FIELDS: tuple[str, ...] = (
+    "timeout",
+    "temperature",
+    "top_p",
+    "top_k",
+    "num_predict",
+    "num_ctx",
+    "think",
+)
 
 # 串行化读-改-写，避免并发更新互相覆盖
 _write_lock = asyncio.Lock()
@@ -31,14 +46,23 @@ def _defaults() -> dict[str, Any]:
     """全局默认配置（来自 .env / config.py）。"""
     return {
         "timeout": settings.ai_analysis_timeout,
-        "num_predict": settings.ai_num_predict,
-        # 上下文窗口：必须显式传给 Ollama，默认 4096 会截断视觉模型输出
-        "num_ctx": settings.ai_num_ctx,
         "temperature": settings.ai_temperature,
         "top_p": settings.ai_top_p,
         "top_k": settings.ai_top_k,
+        "num_predict": settings.ai_num_predict,
+        # 上下文窗口：必须显式传给 Ollama，默认 4096 会截断视觉模型输出
+        "num_ctx": settings.ai_num_ctx,
         "think": False,
     }
+
+
+def get_default_config() -> dict[str, Any]:
+    """返回全局默认配置（仅来自 .env / config.py，只读）。
+
+    与 ``_defaults()`` 同源；对外接口（``GET /api/ai/config`` 等）用本函数，
+    避免 router 直接依赖私有函数。
+    """
+    return _defaults()
 
 
 def _load() -> dict[str, dict[str, Any]]:
@@ -55,13 +79,36 @@ def _load() -> dict[str, dict[str, Any]]:
     if _cache["mtime"] == mtime and _cache["data"] is not None:
         return _cache["data"]
     try:
-        data = json.loads(_CONFIG_FILE.read_text(encoding="utf-8"))
-        data = data if isinstance(data, dict) else {}
-    except Exception:
+        raw = json.loads(_CONFIG_FILE.read_text(encoding="utf-8"))
+        data = raw if isinstance(raw, dict) else {}
+    except Exception as exc:
+        logger.debug("_load: 忽略异常（预期降级）：%s", exc)
         data = {}
+    # 只保留「模型名 → 覆盖字典」的合法条目，坏条目不参与后续合并（避免 update 抛异常）
+    data = {
+        str(name): dict(cfg)
+        for name, cfg in data.items()
+        if isinstance(name, str) and isinstance(cfg, dict)
+    }
     _cache["mtime"] = mtime
     _cache["data"] = data
     return data
+
+
+def _invalidate_cache() -> None:
+    """清空读缓存：任何写入后调用，保证下一次读取拿到磁盘上的最新内容。"""
+    _cache["mtime"] = None
+    _cache["data"] = None
+
+
+def _prune_defaults(model_cfg: dict[str, Any]) -> dict[str, Any]:
+    """剔除与全局默认相等的覆盖键，只保留真正偏离默认的覆盖。"""
+    defaults = _defaults()
+    return {
+        key: value
+        for key, value in model_cfg.items()
+        if key not in defaults or value != defaults[key]
+    }
 
 
 def get_model_config(model_name: str) -> dict[str, Any]:
@@ -76,6 +123,10 @@ async def update_model_config(
 ) -> dict[str, Any]:
     """更新指定模型的配置并持久化，返回更新后的完整配置。
 
+    自动剔除与全局默认相等的字段：显式写入默认值等于撤销该键覆盖（前端
+    「恢复默认」保存即清理）；合并后若模型没有任何覆盖键，则从配置文件中
+    删除该模型条目。
+
     参数:
         model_name: 模型名（作为配置键）
         updates: 要更新的字段（值为 None 的字段会被忽略）
@@ -84,9 +135,14 @@ async def update_model_config(
         更新后的完整配置字典
     """
     async with _write_lock:
-        data = _load()
-        model_cfg = data.setdefault(model_name, {})
+        data = {name: dict(cfg) for name, cfg in _load().items()}
+        model_cfg = data.get(model_name, {})
         model_cfg.update({k: v for k, v in updates.items() if v is not None})
+        pruned = _prune_defaults(model_cfg)
+        if pruned:
+            data[model_name] = pruned
+        else:
+            data.pop(model_name, None)
 
         def _write() -> None:
             _CONFIG_FILE.write_text(
@@ -94,6 +150,7 @@ async def update_model_config(
             )
 
         await asyncio.to_thread(_write)
+        _invalidate_cache()
     return get_model_config(model_name)
 
 
@@ -107,7 +164,7 @@ async def reset_model_config(model_name: str) -> dict[str, Any]:
         全局默认配置字典
     """
     async with _write_lock:
-        data = _load()
+        data = {name: dict(cfg) for name, cfg in _load().items()}
         if model_name in data:
             del data[model_name]
 
@@ -117,6 +174,7 @@ async def reset_model_config(model_name: str) -> dict[str, Any]:
                 )
 
             await asyncio.to_thread(_write)
+            _invalidate_cache()
     return get_model_config(model_name)
 
 
@@ -128,7 +186,7 @@ def get_all_model_configs() -> dict[str, dict[str, Any]]:
 async def copy_model_config(source: str, destination: str) -> None:
     """将源模型的参数覆盖复制到目标模型（无覆盖则忽略）。"""
     async with _write_lock:
-        data = _load()
+        data = {name: dict(cfg) for name, cfg in _load().items()}
         if source in data:
             data[destination] = dict(data[source])
 
@@ -138,3 +196,4 @@ async def copy_model_config(source: str, destination: str) -> None:
                 )
 
             await asyncio.to_thread(_write)
+            _invalidate_cache()

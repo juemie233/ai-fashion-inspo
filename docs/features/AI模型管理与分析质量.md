@@ -1,7 +1,8 @@
 # AI 模型管理与分析质量（`/models` 页）
 
-> **状态**：现行（2026-11-15 按代码盘点）。真源：`web/src/views/ModelManageView.vue`（62 行编排）、
-> `web/src/components/model/`（15 个组件）、`web/src/stores/aiModels.ts`、`backend/app/routers/ai_models.py`。
+> **状态**：现行（2026-12-16 按代码盘点；参数调优已按 [参数调优重构](参数调优重构.md) 第一批改造）。真源：
+> `web/src/views/ModelManageView.vue`、`web/src/components/model/`、`web/src/stores/aiModels.ts`、
+> `backend/app/routers/ai_models.py`、`backend/app/routers/ai_settings.py`。
 > 打标/审核的**业务语义**见 [AI分析与标签治理](AI分析与标签治理.md)；本地出图模型见
 > [ComfyUI环境与出图模型](ComfyUI环境与出图模型.md)。本文讲**这个页面能做哪些操作、参数改哪里生效**。
 
@@ -14,7 +15,7 @@
 | 模型管理 | `ModelListPanel`(719) | 有哪些模型、装没装、显存够不够、怎么下载/更新/切换 |
 | 质量审核 | `ReviewPanel`(522) | 被拒的素材长什么样、要不要翻案、要不要清掉 |
 | 标签分析 | `AnalysisPanel`(239) + `AnalysisQueueOverview`(334) + `AnalysisHistoryCard`(772) + 3 个弹窗 + `MultiModelAnalyzeCard`(173) | 批量分析跑得怎么样、单条结果如何、多模型/多批次怎么比 |
-| 参数调优 | `SettingsPanel`(722) + `SettingsTestCard`(185) | 置信度、超时、Prompt、采样参数怎么改、改完怎么验 |
+| 参数调优 | `SettingsPanel`(350) + `SettingsParamsTab` / `SettingsPromptTab` / `SettingsModelsTab` + `SettingsTestCard` | 选任意模型改参数/Prompt、跑单图、看/复制模型配置；全局默认与覆盖边界在哪 |
 | 分析质量 | `QualityPanel`(316) + `QualityLearnerCard`(120) + `QualityInsightsPanel`(193) | 打标质量指标、负样本初筛器的训练/状态/回滚 |
 
 ## 2. 模型管理
@@ -55,14 +56,26 @@
 
 分析任务本身跑在 worker 上（任务类型 `batch_analyze` / `multi_analyze`；应用/回滚为 `apply_analysis`），本页负责触发、查看以及把推荐组合应用到素材。
 
-## 5. 参数调优（改哪里、何时生效）
+## 5. 分析配置与调优（改哪里、何时生效）
 
-| 分组 | 参数 | 生效方式 |
+> 详细设计与接口见 [参数调优重构](参数调优重构.md)。第一批已完成「业务修正 + 信息架构」；
+> 第二批（Prompt 版本 hash/diff + 草稿试跑）待做。
+
+**作用域**：全局默认（`.env` / 代码默认，只读）→ 模型覆盖（`model_configs.json` / `prompt_configs.json`）。
+调参页可编辑任意可用模型（已安装视觉模型 ∪ 已配置模型 ∪ 当前激活模型），**不切换激活模型**；
+激活切换仍在「模型管理」。
+
+| 子页 | 内容 | 生效方式 |
 | --- | --- | --- |
-| 基础参数 | 活跃模型、置信度阈值、分析超时（10~300 s）、Ollama 地址 | 保存即写 `backend/model_configs.json`，下一次分析生效 |
-| 分析 Prompt | 打标 prompt 全文（前端可编辑） | 同上；改完建议用「测试卡片」跑一张再批量 |
-| 人物简介 Prompt | 博主简介生成用的 prompt | 同上 |
-| 采样参数 | Temperature / Top P / Top K / Max Tokens | 同上 |
+| 参数与采样 | 超时 10~300 s、Temperature、Top P、Top K、Max Tokens、上下文窗口、思考模式 | 单请求 `PUT /ai/config` 原子保存；下一次分析生效；与默认相等的字段自动取消覆盖 |
+| 分析 Prompt | 打标 Prompt 全文、是否继承默认 Prompt、当前/默认版本 hash、保存/撤销/恢复默认 Prompt、版本历史（保存版本/回滚；第二批升级 hash/备注/diff） | 保存后下一次分析生效；试跑需先保存（第二批支持草稿） |
+| 试跑 | 单图即时测试（按所选模型**已保存**的 Prompt/参数；不落库） | 试跑只读已保存配置；有未保存修改会提示 |
+| 模型配置 | 只读全局默认、全部可用模型总览、清除参数/Prompt 覆盖、跨模型复制 | 清除/复制立即写文件；有未保存修改时确认文案会警告草稿丢失 |
+
+- **置信度阈值已删除**：`AI_LOW_CONFIDENCE_THRESHOLD` 全仓无消费者，且标签置信度主要由解析器固定给 0.8/0.85；界面、接口、配置与文档已移除。
+- **人物简介 Prompt** 已迁到人物管理页头「AI 简介模板」按钮；**重置所有数据** 已迁到 `/admin?tab=maintenance`「数据维护」。
+- **旧接口移除**：`/ai/settings`、`/ai/sampling-params` 由 `/ai/config` 与 `/ai/model-config/*` 取代；旧外部脚本需同步调整。
+- **旧 `model_configs.json` 中等于全局默认的遗留键**：界面不显示为覆盖；保存参数或清除覆盖后自动清理（待该模型任一次保存）。
 
 > **`backend/model_configs.json` 已入库，但运行时会被后端重写**：提交前先 `git diff backend/model_configs.json`，
 > 只提交**有意修改的默认值**；界面操作产生的 diff 用 `git checkout -- backend/model_configs.json` 丢掉
@@ -78,7 +91,7 @@
 
 ## 7. 常见坑
 
-1. **改了采样参数没生效**：模型未重载；`POST /unload-model` 后再跑，或等 Ollama 自然过期。
+1. **改了采样参数没生效**：确认保存的是当前编辑模型（作用域条）且是下一次分析；仍怀疑 Ollama 缓存/显存占用时，`POST /unload-model` 后再跑。
 2. **下载队列卡在 0%**：Ollama 在拉大模型时磁盘/带宽占满；SSE 断开不会中断后端下载，刷新页面可续看。
 3. **分析超时**：单条 10~300 s 上限，视频/大图会顶到上限；不是模型坏了，先降并发（`ANALYZE_CONCURRENCY`）。
 4. **翻案后列表没变**：质量审核页有分页与筛选，翻案只改单条状态，取消筛选再看。
@@ -87,6 +100,7 @@
 ## 8. 相关文档
 
 - [AI分析与标签治理](AI分析与标签治理.md) — 打标链路、质量审核判定、负样本初筛、标签体系
+- [参数调优重构](参数调优重构.md) — 分析配置工作台、全局默认+模型覆盖、接口迁移与第二批计划
 - [素材生命周期与垃圾桶](素材生命周期与垃圾桶.md) — 被拒素材进垃圾桶的语义与负样本排除
 - [ComfyUI环境与出图模型](ComfyUI环境与出图模型.md) — 本地出图用的模型与显存取舍
 - [配置项参考](../overview/配置项参考.md) — `AI_*` / `OLLAMA_*` / `QUALITY_*` 全部默认值

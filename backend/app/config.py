@@ -115,7 +115,6 @@ class Settings(BaseSettings):
     # 一律不自动删图（任务 payload 的 auto_delete_no_content 必须显式为 True 才生效）。
     # 想保留这些素材（例如留着做负样本）时设 false。
     auto_delete_no_content_images: bool = True
-    ai_low_confidence_threshold: float = 0.6
     ai_temperature: float = 0.7
     ai_top_p: float = 0.9
     ai_top_k: int = 40
@@ -439,10 +438,6 @@ class ConfigConstants:
     @property
     def ai_num_ctx(self):
         return getattr(self.settings, 'ai_num_ctx', 16384)
-
-    @property
-    def ai_low_confidence_threshold(self):
-        return getattr(self.settings, 'ai_low_confidence_threshold', 0.6)
 
     @property
     def ai_generated_confidence_threshold(self):

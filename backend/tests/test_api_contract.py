@@ -57,6 +57,12 @@ WATCHED: list[tuple[str, str]] = [
     ("get", "/api/ai/compare/task/{task_id}/apply-preview"),
     ("post", "/api/ai/compare/task/{task_id}/apply"),
     ("post", "/api/ai/compare/apply-batches/{batch_id}/rollback"),
+    # 参数调优重构第一批（2026-12-15）：SettingsPanel 消费统一配置与按模型 Prompt。
+    # 旧 /api/ai/settings、/api/ai/sampling-params 已移除，由 /api/ai/config 取代；
+    # DELETE /api/ai/prompt 为新增的「恢复默认 Prompt」接口。
+    ("get", "/api/ai/config"),
+    ("put", "/api/ai/config"),
+    ("delete", "/api/ai/prompt"),
 ]
 
 # 前端在消费、但后端**没有 response_model**（返回自由 dict）的接口。

@@ -1,4 +1,11 @@
 {
+  "DELETE /api/ai/prompt": [
+    "is_custom",
+    "message",
+    "model",
+    "prompt",
+    "prompt_version"
+  ],
   "GET /api/admin/douyin-folder-tags": [
     "folder_name",
     "local_collection_id",
@@ -42,6 +49,14 @@
     "skipped_no_log_count",
     "skipped_no_tags_count",
     "task_id"
+  ],
+  "GET /api/ai/config": [
+    "active_model",
+    "defaults",
+    "model",
+    "ollama_base_url",
+    "overrides",
+    "values"
   ],
   "GET /api/bloggers": [
     "items",
@@ -264,5 +279,12 @@
     "query_json",
     "semi_manual",
     "updated_at"
+  ],
+  "PUT /api/ai/config": [
+    "defaults",
+    "message",
+    "model",
+    "overrides",
+    "values"
   ]
 }

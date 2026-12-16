@@ -1,16 +1,51 @@
-"""AI 子路由。"""
+"""AI 子路由：分析配置、按模型 Prompt 与版本、模型配置总览、人物简介 Prompt。
+
+2026-12-15「参数调优重构」第一批（``docs/features/参数调优重构.md`` §5）：
+- 删除旧 ``GET/PUT /api/ai/settings``、``GET/PUT /api/ai/sampling-params`` 与
+  置信度阈值（``AI_LOW_CONFIDENCE_THRESHOLD`` 全仓无消费者，已移除）；
+- 新增 ``GET/PUT /api/ai/config``：全局默认（只读）+ 模型覆盖，单请求原子保存；
+- 模型配置接口支持任意可用模型（缺省当前激活模型），新增按模型清除；
+- Prompt 接口全部按模型读写，新增 ``DELETE /api/ai/prompt`` 回退默认 Prompt；
+- 人物简介 Prompt 接口保持不变（前端迁移到人物管理页仅改调用位置）。
+"""
 
 import json
 import logging
+from datetime import datetime
 from pathlib import Path
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
 
 from app.config import settings
-from app.routers.ai_shared import _update_env_file
+from app.routers.ai_shared import (
+    collect_available_models,
+    normalize_model_name,
+    resolve_model as _resolve_model,
+)
+from app.schemas.ai_settings import (
+    AIConfigResponse,
+    AIConfigUpdate,
+    AIConfigUpdateResponse,
+    ModelConfigCopyRequest,
+    ModelConfigCopyResponse,
+    ModelConfigDeleteResponse,
+    ModelConfigOverviewResponse,
+    PromptInfoResponse,
+    PromptResetResponse,
+    PromptRollbackRequest,
+    PromptRollbackResponse,
+    PromptSaveVersionResponse,
+    PromptUpdateRequest,
+    PromptUpdateResponse,
+    PromptVersionsResponse,
+)
+from app.services.ai_service.analyze import _prompt_version
 from app.services.model_config import (
+    CONFIG_FIELDS,
     copy_model_config,
     get_all_model_configs,
+    get_default_config,
     get_model_config,
     reset_model_config,
     update_model_config,
@@ -19,6 +54,8 @@ from app.services.model_prompt import (
     copy_model_prompt,
     get_all_model_prompts,
     get_model_prompt,
+    is_model_prompt_custom,
+    reset_model_prompt,
     set_model_prompt,
 )
 from app.services.person_bio_prompt import (
@@ -31,6 +68,9 @@ from app.services.person_bio_prompt import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# 可选 query 参数 model：缺省取当前激活模型（Annotated 写法让直接调用 handler 时也能省参）
+ModelQuery = Annotated[str | None, Query(description="目标模型；缺省为当前激活模型")]
+
 
 # ============ Prompt 版本管理 ============
 
@@ -39,13 +79,19 @@ _prompt_versions_file = Path(__file__).parent.parent.parent / "prompt_versions.j
 
 
 def _load_prompt_versions(model_name: str) -> list[dict]:
-    """加载指定模型的 prompt 版本历史。"""
+    """加载指定模型的 prompt 版本历史。
+
+    兼容旧版顶层直接是列表的平铺格式（老用户的历史不能凭空消失）；服务层
+    ``model_prompt.get_prompt_versions`` 出于「不跨模型套用版本」的严格口径
+    忽略平铺格式，AI 设置页这里保留兼容读取，两者分工不同。
+    """
     if not _prompt_versions_file.exists():
         return []
     try:
         data = json.loads(_prompt_versions_file.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return data.get(model_name, [])
+            versions = data.get(model_name, [])
+            return versions if isinstance(versions, list) else []
         return data if isinstance(data, list) else []  # 兼容旧的平铺格式
     except Exception as exc:
         logger.debug("_load_prompt_versions: 忽略异常（预期降级）：%s", exc)
@@ -60,7 +106,8 @@ def _save_prompt_versions(model_name: str, versions: list[dict]) -> None:
             data = json.loads(_prompt_versions_file.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 data = {}
-        except Exception:
+        except Exception as exc:
+            logger.debug("_save_prompt_versions: 忽略异常（预期降级）：%s", exc)
             data = {}
     data[model_name] = versions[-50:]
     _prompt_versions_file.write_text(
@@ -69,239 +116,288 @@ def _save_prompt_versions(model_name: str, versions: list[dict]) -> None:
     )
 
 
-def _active_model() -> str:
-    return settings.ollama_vision_model
+# ============ 配置读取辅助 ============
 
 
-@router.get("/prompt/versions")
-async def prompt_versions() -> dict:
-    """获取当前模型的 prompt 版本历史列表。"""
-    versions = _load_prompt_versions(_active_model())
-    current = get_model_prompt(_active_model())
+def _ordered_overrides(raw: dict[str, Any]) -> dict[str, Any]:
+    """按规范字段顺序整理模型的覆盖项（未知键追加在后，输出稳定）。"""
+    ordered = {field: raw[field] for field in CONFIG_FIELDS if field in raw}
+    ordered.update({key: value for key, value in raw.items() if key not in ordered})
+    return ordered
+
+
+def _model_overrides(model_name: str) -> dict[str, Any]:
+    """返回模型在 ``model_configs.json`` 中的原始覆盖项（无覆盖为空字典）。"""
+    raw = get_all_model_configs().get(model_name) or {}
+    return _ordered_overrides(raw)
+
+
+# ============ 分析配置（全局默认 + 模型覆盖） ============
+
+
+@router.get("/config", response_model=AIConfigResponse)
+async def get_ai_config(model: ModelQuery = None) -> dict[str, Any]:
+    """获取指定模型的生效参数、全局默认值与模型覆盖项。
+
+    ``defaults`` 来自 ``.env`` / 代码默认（只读）；``values`` = 默认 + 覆盖；
+    ``overrides`` 仅返回该模型在 ``model_configs.json`` 中的覆盖键。
+    """
+    target = await _resolve_model(model)
+    return {
+        "active_model": settings.ollama_vision_model,
+        "model": target,
+        "ollama_base_url": settings.ollama_base_url,
+        "defaults": get_default_config(),
+        "values": get_model_config(target),
+        "overrides": _model_overrides(target),
+    }
+
+
+@router.put("/config", response_model=AIConfigUpdateResponse)
+async def update_ai_config(payload: AIConfigUpdate) -> dict[str, Any]:
+    """保存指定模型的参数（一次写入 ``model_configs.json``，写锁串行化）。
+
+    与全局默认相等的字段不写入覆盖（已有覆盖也会被清理）；模型无任何覆盖键时
+    从 ``model_configs.json`` 删除该模型条目。``model`` 缺省为当前激活模型；
+    未知模型 404；未提供任何参数 400。
+    """
+    target = await _resolve_model(payload.model)
+    updates = payload.provided_updates()
+    if not updates:
+        raise HTTPException(status_code=400, detail="请至少提供一个参数")
+
+    await update_model_config(target, updates)
+    overrides = _model_overrides(target)
+    message = (
+        f"模型 '{target}' 的参数已保存"
+        if overrides
+        else f"模型 '{target}' 的参数已保存（当前无覆盖项，使用全局默认值）"
+    )
+    return {
+        "message": message,
+        "model": target,
+        "values": get_model_config(target),
+        "overrides": overrides,
+        "defaults": get_default_config(),
+    }
+
+
+# ============ 按模型 Prompt ============
+
+
+@router.get("/prompt", response_model=PromptInfoResponse)
+async def get_prompt(model: ModelQuery = None) -> dict[str, Any]:
+    """获取指定模型生效的分析 Prompt、是否自定义与内容版本哈希。"""
+    target = await _resolve_model(model)
+    prompt = get_model_prompt(target)
+    default_prompt = settings.ai_analysis_prompt
+    return {
+        "prompt": prompt,
+        "length": len(prompt),
+        "model": target,
+        "is_custom": is_model_prompt_custom(target),
+        "prompt_version": _prompt_version(prompt),
+        "default_prompt_version": _prompt_version(default_prompt),
+    }
+
+
+@router.put("/prompt", response_model=PromptUpdateResponse)
+async def update_prompt(
+    payload: PromptUpdateRequest,
+    model: ModelQuery = None,
+) -> dict[str, Any]:
+    """更新指定模型的 AI 分析 Prompt（按模型持久化到 prompt_configs.json）。"""
+    target = await _resolve_model(model)
+    prompt = payload.prompt
+    if not prompt or not prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt 不能为空")
+    await set_model_prompt(target, prompt)
+    return {
+        "message": f"Prompt 已更新（模型 {target}，{len(prompt)} 字符）",
+        "model": target,
+        "is_custom": is_model_prompt_custom(target),
+        "prompt_version": _prompt_version(prompt),
+    }
+
+
+@router.delete("/prompt", response_model=PromptResetResponse)
+async def reset_prompt(model: ModelQuery = None) -> dict[str, Any]:
+    """删除指定模型的自定义 Prompt，回退全局默认 Prompt（幂等）。"""
+    target = await _resolve_model(model)
+    await reset_model_prompt(target)
+    prompt = get_model_prompt(target)
+    return {
+        "message": f"已清除模型 '{target}' 的自定义 Prompt，恢复默认 Prompt",
+        "model": target,
+        "prompt": prompt,
+        "is_custom": False,
+        "prompt_version": _prompt_version(prompt),
+    }
+
+
+# ============ Prompt 版本历史 ============
+
+
+@router.get("/prompt/versions", response_model=PromptVersionsResponse)
+async def prompt_versions(model: ModelQuery = None) -> dict[str, Any]:
+    """获取指定模型的 prompt 版本历史列表（最新在前）。"""
+    target = await _resolve_model(model)
+    versions = _load_prompt_versions(target)
+    current = get_model_prompt(target)
     return {
         "versions": versions[::-1],  # 最新的在前
         "current": current[:100] + "...",
+        "model": target,
+        "current_prompt_version": _prompt_version(current),
     }
 
 
-@router.post("/prompt/rollback")
-async def rollback_prompt(payload: dict) -> dict[str, str]:
-    """回滚当前模型的 prompt 到指定版本。请求体: {"index": 0} 其中 index 0 = 最新版本"""
-    versions = _load_prompt_versions(_active_model())
-    idx = payload.get("index", 0)
+@router.post("/prompt/rollback", response_model=PromptRollbackResponse)
+async def rollback_prompt(payload: PromptRollbackRequest) -> dict[str, Any]:
+    """回滚指定模型的 prompt 到指定版本。
+
+    请求体 ``{"index": 0, "model": "..."}``：``index`` 0 = 最新版本（从 0 开始
+    的新→旧序号）；``model`` 缺省为当前激活模型。
+    """
+    target = await _resolve_model(payload.model)
+    versions = _load_prompt_versions(target)
+    idx = payload.index
     real_idx = len(versions) - 1 - idx
     if real_idx < 0 or real_idx >= len(versions):
         raise HTTPException(status_code=400, detail="无效的版本索引")
-    prompt_text = versions[real_idx]["prompt"]
-    await set_model_prompt(_active_model(), prompt_text)
+    version = versions[real_idx]
+    if not isinstance(version, dict) or not isinstance(version.get("prompt"), str):
+        raise HTTPException(status_code=400, detail="版本记录损坏，无法回滚")
+    prompt_text = version["prompt"]
+    await set_model_prompt(target, prompt_text)
     return {
         "message": f"已回滚到版本 #{idx + 1}",
         "prompt": prompt_text,
+        "model": target,
+        "current_prompt_version": _prompt_version(get_model_prompt(target)),
     }
 
 
-@router.post("/prompt/save-version")
-async def save_prompt_version() -> dict[str, str | int]:
-    """将当前模型的 prompt 保存为一个版本（用于回滚和对比）。"""
-    versions = _load_prompt_versions(_active_model())
-    from datetime import datetime
-    prompt_text = get_model_prompt(_active_model())
+@router.post("/prompt/save-version", response_model=PromptSaveVersionResponse)
+async def save_prompt_version(model: ModelQuery = None) -> dict[str, Any]:
+    """将指定模型当前生效的 prompt 保存为一个版本（用于回滚和对比）。"""
+    target = await _resolve_model(model)
+    versions = _load_prompt_versions(target)
+    prompt_text = get_model_prompt(target)
     versions.append({
         "prompt": prompt_text,
         "saved_at": datetime.now().isoformat(),
         "length": len(prompt_text),
     })
-    _save_prompt_versions(_active_model(), versions)
-    return {"message": f"已保存版本 #{len(versions)}", "total_versions": len(versions)}
-
-
-# ============ Prompt 管理 ============
-
-
-@router.get("/prompt")
-async def get_prompt() -> dict[str, str | int]:
-    """获取当前模型 AI 分析使用的 prompt 文本。"""
-    prompt = get_model_prompt(_active_model())
+    _save_prompt_versions(target, versions)
     return {
-        "prompt": prompt,
-        "length": len(prompt),
-        "model": _active_model(),
+        "message": f"已保存版本 #{len(versions)}",
+        "total_versions": len(versions),
+        "model": target,
     }
 
 
-@router.put("/prompt")
-async def update_prompt(
-    body: dict,
-) -> dict[str, str]:
-    """更新当前模型的 AI 分析 prompt（按模型持久化到 prompt_configs.json）。"""
-    prompt = body.get("prompt", "")
-    if not prompt:
-        raise HTTPException(status_code=400, detail="请提供 prompt 文本")
-    await set_model_prompt(_active_model(), prompt)
-    return {
-        "message": f"Prompt 已更新（模型 {_active_model()}，{len(prompt)} 字符）",
-    }
+# ============ 模型配置（总览 / 清除 / 复制） ============
 
 
+@router.delete("/model-config", response_model=ModelConfigDeleteResponse)
+async def reset_model_config_endpoint(model: ModelQuery = None) -> dict[str, Any]:
+    """清除指定模型的参数覆盖（不影响 Prompt），回退全局默认值；无覆盖时幂等。
 
-# ============ 参数调优 ============
-
-
-@router.get("/settings")
-async def get_ai_settings() -> dict:
-    """获取当前 AI 参数配置（超时按当前模型独立），附全局默认值供前端「恢复默认」。"""
-    model_cfg = get_model_config(settings.ollama_vision_model)
-    return {
-        "active_model": settings.ollama_vision_model,
-        "confidence_threshold": settings.ai_low_confidence_threshold,
-        "analysis_timeout": model_cfg["timeout"],
-        "ollama_base_url": settings.ollama_base_url,
-        "defaults": {
-            "confidence_threshold": settings.ai_low_confidence_threshold,
-            "analysis_timeout": settings.ai_analysis_timeout,
-        },
-    }
-
-
-@router.put("/settings")
-async def update_ai_settings(
-    confidence_threshold: float | None = Query(None, ge=0, le=1),
-    analysis_timeout: int | None = Query(None, ge=10, le=300),
-) -> dict:
-    """更新 AI 参数。
-
-    超时按当前活跃模型独立保存到 model_configs.json；置信度阈值为全局设置
-    （写入 .env）。配置始终持久化，无需前端「持久化」开关。
+    用于「该模型参数改乱后想恢复默认」的场景；与「恢复默认」保存后自动清理
+    覆盖不同，本接口直接删除该模型在 ``model_configs.json`` 中的条目。
     """
-    if confidence_threshold is not None:
-        settings.ai_low_confidence_threshold = confidence_threshold
-        await _update_env_file({"AI_LOW_CONFIDENCE_THRESHOLD": str(confidence_threshold)})
-
-    timeout = get_model_config(settings.ollama_vision_model)["timeout"]
-    if analysis_timeout is not None:
-        cfg = await update_model_config(
-            settings.ollama_vision_model, {"timeout": analysis_timeout}
-        )
-        timeout = cfg["timeout"]
-
+    target = await _resolve_model(model)
+    values = await reset_model_config(target)
     return {
-        "message": "参数已更新",
-        "confidence_threshold": settings.ai_low_confidence_threshold,
-        "analysis_timeout": timeout,
+        "message": f"已清除模型 '{target}' 的参数覆盖，恢复全局默认值",
+        "model": target,
+        "values": values,
+        "overrides": _model_overrides(target),
     }
 
 
-@router.get("/sampling-params")
-async def get_sampling_params() -> dict:
-    """获取当前模型的 AI 采样参数（temperature, top_p, top_k, num_predict, num_ctx, think）。
+@router.get("/model-config/overview", response_model=ModelConfigOverviewResponse)
+async def model_config_overview() -> dict[str, Any]:
+    """返回全部可用模型的参数/Prompt 定制总览（激活优先 + 名称排序）。
 
-    响应附 ``defaults``（.env 全局默认值），供前端「恢复默认值」与「清除覆盖」使用。
+    ``overrides`` 为该模型在 ``model_configs.json`` 中的原始覆盖键值对象；
+    ``has_config`` = 覆盖非空；``config_fields`` 按规范字段顺序列出覆盖键。
+    Ollama 不可用时不抛错：``ollama_connected=false``、全部 ``installed=false``，
+    已有配置 / Prompt / 激活模型仍会列出。
     """
-    cfg = get_model_config(settings.ollama_vision_model)
-    return {
-        "temperature": cfg["temperature"],
-        "top_p": cfg["top_p"],
-        "top_k": cfg["top_k"],
-        "num_predict": cfg["num_predict"],
-        "num_ctx": cfg["num_ctx"],
-        "think": cfg["think"],
-        "defaults": {
-            "temperature": settings.ai_temperature,
-            "top_p": settings.ai_top_p,
-            "top_k": settings.ai_top_k,
-            "num_predict": settings.ai_num_predict,
-            "num_ctx": settings.ai_num_ctx,
-            "think": False,
-        },
-    }
-
-
-@router.put("/sampling-params")
-async def update_sampling_params(
-    temperature: float | None = Query(None, ge=0, le=2),
-    top_p: float | None = Query(None, ge=0, le=1),
-    top_k: int | None = Query(None, ge=1, le=100),
-    num_predict: int | None = Query(None, ge=64, le=8192),
-    num_ctx: int | None = Query(None, ge=1024, le=131072, description="上下文窗口大小（视觉模型图片 token 消耗大）"),
-    think: bool | None = Query(None, description="是否开启思考模式（思考模型适用）"),
-) -> dict:
-    """更新当前模型的 AI 采样参数（按模型独立持久化）。"""
-    updates = {}
-    if temperature is not None:
-        updates["temperature"] = temperature
-    if top_p is not None:
-        updates["top_p"] = top_p
-    if top_k is not None:
-        updates["top_k"] = top_k
-    if num_predict is not None:
-        updates["num_predict"] = num_predict
-    if num_ctx is not None:
-        updates["num_ctx"] = num_ctx
-    if think is not None:
-        updates["think"] = think
-
-    cfg = get_model_config(settings.ollama_vision_model)
-    if updates:
-        cfg = await update_model_config(settings.ollama_vision_model, updates)
-
-    return {
-        "message": "采样参数已更新（按模型持久化）",
-        "temperature": cfg["temperature"],
-        "top_p": cfg["top_p"],
-        "top_k": cfg["top_k"],
-        "num_predict": cfg["num_predict"],
-        "num_ctx": cfg["num_ctx"],
-        "think": cfg["think"],
-    }
-
-
-@router.delete("/model-config")
-async def reset_model_config_endpoint() -> dict:
-    """清除当前活跃模型的自定义配置（model_configs.json 中的覆盖项）。
-
-    回退到 .env 全局默认值。用于「该模型改乱后想恢复默认」的场景，
-    与「恢复默认值按钮只改表单」不同，本接口直接删除持久化覆盖。
-    """
-    cfg = await reset_model_config(settings.ollama_vision_model)
-    return {
-        "message": f"已清除模型 '{settings.ollama_vision_model}' 的自定义配置，恢复全局默认值",
-        "config": cfg,
-    }
-
-
-@router.get("/model-config/overview")
-async def model_config_overview() -> dict:
-    """返回每模型的参数/Prompt 自定义配置总览（哪些模型有覆盖、覆盖哪些字段）。"""
+    available = await collect_available_models()
     configs = get_all_model_configs()
     prompts = get_all_model_prompts()
-    model_names = sorted(set(configs.keys()) | set(prompts.keys()))
+    active = settings.ollama_vision_model
+    installed_norms = {normalize_model_name(name) for name in available.installed}
+
+    models: list[dict[str, Any]] = []
+    for name in available.names:
+        overrides = _ordered_overrides(configs.get(name) or {})
+        raw_prompt = prompts.get(name) or ""
+        models.append({
+            "name": name,
+            "is_active": name == active,
+            "installed": normalize_model_name(name) in installed_norms,
+            "has_config": bool(overrides),
+            "config_fields": list(overrides.keys()),
+            "overrides": overrides,
+            "has_prompt": bool(raw_prompt),
+            "prompt_length": len(raw_prompt) if raw_prompt else 0,
+        })
     return {
-        "models": [
-            {
-                "name": name,
-                "has_config": name in configs,
-                "config_fields": sorted(configs.get(name, {}).keys()),
-                "has_prompt": name in prompts,
-                "prompt_length": len(prompts.get(name, "")),
-            }
-            for name in model_names
-        ]
+        "ollama_connected": available.ollama_connected,
+        "defaults": get_default_config(),
+        "models": models,
     }
 
 
-@router.post("/model-config/copy")
-async def copy_model_config_endpoint(payload: dict) -> dict[str, str]:
-    """把某模型的参数与 Prompt 复制到另一模型。请求体: {"source": ..., "destination": ...}"""
-    source = payload.get("source", "")
-    destination = payload.get("destination", "")
+@router.post("/model-config/copy", response_model=ModelConfigCopyResponse)
+async def copy_model_config_endpoint(payload: ModelConfigCopyRequest) -> dict[str, Any]:
+    """把某模型的参数覆盖与 Prompt 复制到另一模型。
+
+    请求体 ``{"source": ..., "destination": ...}``：两者必须为可用模型且不同；
+    源必须至少有一项参数或 Prompt 覆盖，否则 400；复制为整份覆盖目标现有值
+    （源没有 Prompt 覆盖时不动目标 Prompt）。
+    """
+    source = payload.source.strip()
+    destination = payload.destination.strip()
     if not source or not destination:
         raise HTTPException(status_code=400, detail="请提供 source 与 destination")
     if source == destination:
         raise HTTPException(status_code=400, detail="源模型与目标模型不能相同")
 
-    await copy_model_config(source, destination)
-    await copy_model_prompt(source, destination)
-    return {"message": f"已将 '{source}' 的配置复制到 '{destination}'"}
+    source = await _resolve_model(source)
+    destination = await _resolve_model(destination)
+
+    configs = get_all_model_configs()
+    prompts = get_all_model_prompts()
+    has_config = bool(configs.get(source))
+    has_prompt = bool(prompts.get(source))
+    if not has_config and not has_prompt:
+        raise HTTPException(
+            status_code=400,
+            detail=f"源模型 '{source}' 没有可复制的参数或 Prompt 覆盖",
+        )
+
+    if has_config:
+        await copy_model_config(source, destination)
+    if has_prompt:
+        await copy_model_prompt(source, destination)
+
+    copied_parts = []
+    if has_config:
+        copied_parts.append("参数覆盖")
+    if has_prompt:
+        copied_parts.append("Prompt")
+    return {
+        "message": f"已将 '{source}' 的{'与'.join(copied_parts)}复制到 '{destination}'",
+        "source": source,
+        "destination": destination,
+        "copied_config": has_config,
+        "copied_prompt": has_prompt,
+    }
 
 
 # ============ 人物简介生成 Prompt ============
