@@ -35,23 +35,29 @@ export function usePersonRandomBrowse(
   const history = ref<PersonInspiration[]>([])
   /** 满足当前筛选的素材总数（弹窗里显示「从 N 张里随机」） */
   const total = ref(0)
+  /** 切人/关闭后作废在途请求，避免旧人物的随机图写进新人物弹窗。 */
+  let requestSeq = 0
 
   const historyCount = computed(() => history.value.length)
 
   /** 换一张：把当前这张压进历史，再随机抽下一张 */
   async function next(): Promise<void> {
     if (loading.value) return
+    const seq = ++requestSeq
+    const requestPersonId = personId()
     loading.value = true
     try {
-      const data = await api().fetchRandom(personId(), 1, filters())
+      const data = await api().fetchRandom(requestPersonId, 1, filters())
+      if (seq !== requestSeq || personId() !== requestPersonId) return
       total.value = data.total ?? 0
       // 历史只在成功拿到下一张后才增长：失败时若已入栈，「上一张」会退回到同一张图
       if (item.value) history.value = [...history.value, item.value]
       item.value = data.items?.[0] ?? null
     } catch (e) {
+      if (seq !== requestSeq || personId() !== requestPersonId) return
       Message.error(getApiErrorMessage(e, '随机抽取失败'))
     } finally {
-      loading.value = false
+      if (seq === requestSeq) loading.value = false
     }
   }
 
@@ -75,6 +81,8 @@ export function usePersonRandomBrowse(
 
   /** 换人物时清空：否则会先看到上一位的图再被替换 */
   function reset(): void {
+    requestSeq += 1
+    loading.value = false
     item.value = null
     history.value = []
     total.value = 0

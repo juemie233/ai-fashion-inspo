@@ -35,6 +35,8 @@ export function useBloggerFaceRegister({ personId, api, onChanged }: Options) {
   const selectedFaceInspIds = ref<Set<string>>(new Set())
   let statusSeq = 0
   let inspSeq = 0
+  let registerSeq = 0
+  let unregisterSeq = 0
 
   /** 加载该博主已关联素材（分页，供人脸注册选择） */
   async function loadFaceInspirations(page: number = 1) {
@@ -99,9 +101,12 @@ export function useBloggerFaceRegister({ personId, api, onChanged }: Options) {
       Message.warning('照片与素材合计最多 5 张')
       return
     }
+    const seq = ++registerSeq
+    const requestPersonId = personId.value
     faceUploading.value = true
     try {
-      const r = await api.value.registerFace(personId.value, files, selectedIds)
+      const r = await api.value.registerFace(requestPersonId, files, selectedIds)
+      if (seq !== registerSeq || personId.value !== requestPersonId) return
       const skipped = (r.photo_results ?? []).filter((p) => p.status === 'skipped')
       const sourceLabel = (p: { source?: string }) => (p.source === 'inspiration' ? '素材' : '照片')
       let detail = ''
@@ -131,17 +136,21 @@ export function useBloggerFaceRegister({ personId, api, onChanged }: Options) {
       await loadFaceStatus()
       await onChanged?.()
     } catch (e) {
+      if (seq !== registerSeq || personId.value !== requestPersonId) return
       Message.error(getApiErrorMessage(e, '人脸注册失败'))
     } finally {
-      faceUploading.value = false
+      if (seq === registerSeq) faceUploading.value = false
     }
   }
 
   /** 注销人脸：删除特征、回退全部人脸匹配记录、解除全部素材归属（博主账号保留） */
   async function handleUnregisterFace() {
+    const seq = ++unregisterSeq
+    const requestPersonId = personId.value
     faceUnregistering.value = true
     try {
-      const r = await api.value.unregisterFace(personId.value)
+      const r = await api.value.unregisterFace(requestPersonId)
+      if (seq !== unregisterSeq || personId.value !== requestPersonId) return
       Message.success(
         `已注销人脸：回退人脸匹配 ${r.face_detections_cleared} 条、解除素材归属 ${r.inspirations_unlinked} 条`,
       )
@@ -150,16 +159,21 @@ export function useBloggerFaceRegister({ personId, api, onChanged }: Options) {
       await loadFaceStatus()
       await onChanged?.()
     } catch (e) {
+      if (seq !== unregisterSeq || personId.value !== requestPersonId) return
       Message.error(getApiErrorMessage(e, '注销人脸失败'))
     } finally {
-      faceUnregistering.value = false
+      if (seq === unregisterSeq) faceUnregistering.value = false
     }
   }
 
   /** 人物切换时重置人脸注册的素材选择状态 */
   function reset() {
+    registerSeq += 1
+    unregisterSeq += 1
     faceTab.value = 'upload'
     faceFileList.value = []
+    faceUploading.value = false
+    faceUnregistering.value = false
     faceStatus.value = null
     inspSeq += 1
     faceInspLoading.value = false

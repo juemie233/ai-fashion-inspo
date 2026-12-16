@@ -46,6 +46,8 @@ class _PersonFields(BaseModel):
     profile_url: str | None = None
     avatar_path: str | None = None
     bio: str | None = None
+    # 按人人脸匹配阈值（None = 跟随全局）；新建时也应生效，不能只在 PATCH 生效
+    face_match_threshold: float | None = Field(None, ge=0.0, le=1.0)
 
     _validate_name = field_validator("name")(_strip_name)
 
@@ -172,9 +174,14 @@ class BloggerListOut(BaseModel):
 class ModelCreate(_PersonFields):
     """创建职业模特"""
 
+    # 模特头像当前没有设置入口；明确为不可写，避免与博主头像文件/预期不一致。
+    avatar_path: None = Field(None, description="模特暂不支持写入头像路径")
+
 
 class ModelUpdate(_PersonUpdateFields):
     """更新职业模特"""
+
+    avatar_path: None = Field(None, description="模特暂不支持写入头像路径")
 
 
 class ModelOut(_PersonOutFields):
@@ -182,6 +189,9 @@ class ModelOut(_PersonOutFields):
 
     name: str
     platform: str = "other"
+    # 素材评分聚合：与博主输出同一口径，便于前端统一展示/排序
+    rating_average: float | None = None
+    rated_count: int = 0
     platform_user_id: str | None = None
     xhs_id: str | None = None
     ip_location: str | None = None

@@ -132,6 +132,7 @@ def test_other_destructive_endpoints(client, monkeypatch):
 
     # 博主批量删除/头像/人脸、素材人脸框、标签别名：均会物理删除数据或文件
     assert client.post("/api/bloggers/batch/delete", json={"ids": [1]}).status_code == 401
+    assert client.post("/api/models/batch/delete", json={"ids": [1]}).status_code == 401
     assert client.post("/api/bloggers/avatars/clear", json={}).status_code == 401
     assert client.delete("/api/bloggers/1/avatar").status_code == 401
     assert client.delete("/api/bloggers/1/face").status_code == 401

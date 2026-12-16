@@ -9,6 +9,7 @@ import { computed, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import {
   bloggersApi,
+  modelsApi,
   type AvatarCoverage,
   type DuplicateNameGroup,
   type PersonBatchSkip,
@@ -91,7 +92,8 @@ export function usePersonBatch(kind: PersonBatchKind, afterMutate: () => void | 
     if (ids.length === 0) return
     busy.value = true
     try {
-      const result = await bloggersApi.batchDelete(ids)
+      const api = kind === 'blogger' ? bloggersApi : modelsApi
+      const result = await api.batchDelete(ids)
       if (result.blocked.length === 0) {
         Message.success(`已删除 ${result.deleted} 位`)
       } else {

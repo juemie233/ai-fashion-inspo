@@ -46,13 +46,13 @@ async function flush() {
   for (let i = 0; i < 6; i += 1) await Promise.resolve()
 }
 
-function setup(initialId = 1) {
+function setup(initialId = 1, onChanged?: () => void) {
   const personId = ref(initialId)
   const api = computed(() => ({
     fetchFaceStatus: mocks.fetchFaceStatus,
     registerFace: mocks.registerFace,
   })) as unknown as FaceApi
-  const reg = useModelFaceRegister({ personId, api })
+  const reg = useModelFaceRegister({ personId, api, onChanged })
   return { reg, personId }
 }
 
@@ -167,6 +167,16 @@ describe('useModelFaceRegister', () => {
     expect(mocks.message.success).toHaveBeenCalledWith(
       '已从照片组注册人脸（使用 4 张高质量照片，2 条照片跳过警告）',
     )
+  })
+
+  it('注册成功通知父级刷新详情头部状态', async () => {
+    const onChanged = vi.fn()
+    const { reg } = setup(3, onChanged)
+    await flush()
+
+    await reg.handleRegisterModelFace()
+
+    expect(onChanged).toHaveBeenCalledTimes(1)
   })
 
   it('photos_used 缺失时提示按 0 张展示（不出现 undefined）', async () => {

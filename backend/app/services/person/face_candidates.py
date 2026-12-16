@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.face import InspirationFaceDetection
 from app.models.inspiration import Inspiration
-from app.models.person import InspirationBlogger
+from app.models.person import InspirationBlogger, InspirationModel
 from app.services.face_cluster import EDGE_THRESHOLD, FACE_DIM, _run_clustering
 
 logger = logging.getLogger(__name__)
@@ -61,15 +61,17 @@ async def list_face_candidates(
     db: AsyncSession,
     blogger_id: int,
     *,
+    person_type: str = "blogger",
     min_det_score: float = MIN_DET_SCORE,
     min_cluster_size: int = MIN_CLUSTER_SIZE,
     max_clusters: int = MAX_CLUSTERS,
 ) -> dict:
-    """列出某博主的注册候选：已匹配素材（一键注册）+ 未匹配候选脸簇。
+    """列出某人物（博主/模特）的注册候选：已匹配素材 + 未匹配候选脸簇。
 
     Args:
         db: 数据库会话。
         blogger_id: 博主 ID。
+        person_type: ``blogger`` 或 ``model``；决定读取哪张素材关联表与匹配列。
 
     Returns:
         ``{"matched": [...], "clusters": [...], "candidate_faces": N}``：
@@ -83,6 +85,17 @@ async def list_face_candidates(
     参数 ``min_det_score`` / ``min_cluster_size`` / ``max_clusters`` 供批量注册计划
     调整口径（默认与人物详情页一致）。
     """
+    if person_type == "blogger":
+        link_model = InspirationBlogger
+        link_id_col = InspirationBlogger.blogger_id
+        matched_col = InspirationFaceDetection.matched_blogger_id
+    elif person_type == "model":
+        link_model = InspirationModel
+        link_id_col = InspirationModel.model_id
+        matched_col = InspirationFaceDetection.matched_model_id
+    else:
+        raise ValueError("person_type 必须为 blogger 或 model")
+
     # 注意：这里必须是**子查询**（IN (SELECT ...)），不能 .scalar_subquery()——
     # 标量子查询会退化成 `IN (单个值)`，一条候选都查不出来（踩过：全返回 0）。
     single_face_subq = (
@@ -105,7 +118,7 @@ async def list_face_candidates(
                 Inspiration.id == InspirationFaceDetection.inspiration_id,
             )
             .where(
-                InspirationFaceDetection.matched_blogger_id == blogger_id,
+                matched_col == blogger_id,
                 # 只用「人工确认过」或「历史单素材检测结果（match_status 为 NULL）」：
                 # ⚠ 不能写 .in_((None, "confirmed"))——SQL 里 `IN (NULL, ...)` 对 NULL
                 # 行恒为 UNKNOWN，历史数据（全库 1 条）会被静默漏掉。
@@ -146,15 +159,15 @@ async def list_face_candidates(
                 Inspiration.media_type,
             )
             .join(
-                InspirationBlogger,
-                InspirationBlogger.inspiration_id == InspirationFaceDetection.inspiration_id,
+                link_model,
+                link_model.inspiration_id == InspirationFaceDetection.inspiration_id,
             )
             .join(
                 Inspiration,
                 Inspiration.id == InspirationFaceDetection.inspiration_id,
             )
             .where(
-                InspirationBlogger.blogger_id == blogger_id,
+                link_id_col == blogger_id,
                 InspirationFaceDetection.matched_blogger_id.is_(None),
                 # 模特匹配结果同样不是「未匹配」；否则模特候选会混进博主候选簇
                 InspirationFaceDetection.matched_model_id.is_(None),

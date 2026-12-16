@@ -38,7 +38,20 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
   const enrichBusy = ref(false)
   /** 补全任务状态（轮询展示） */
   const enrichTask = ref<EnrichTaskState | null>(null)
-  let enrichPollTimer: number | null = null
+  let enrichPollTimer: ReturnType<typeof setTimeout> | null = null
+  let enrichPollSeq = 0
+  let pollResolver: (() => void) | null = null
+
+  /** 停止轮询并唤醒正在等待间隔的 Promise，避免关闭弹窗/卸载后继续请求。 */
+  function stopPolling() {
+    enrichPollSeq += 1
+    if (enrichPollTimer !== null) {
+      clearTimeout(enrichPollTimer)
+      enrichPollTimer = null
+    }
+    pollResolver?.()
+    pollResolver = null
+  }
 
   /** 打开补全弹窗：拉取缺失博主列表并默认全选 */
   async function openEnrichModal() {
@@ -64,11 +77,20 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
 
   /** 轮询补全任务直到终态（2s 间隔） */
   async function pollEnrichTask(taskId: number) {
-    while (true) {
+    const seq = ++enrichPollSeq
+    while (seq === enrichPollSeq) {
       const { data } = await apiClient.get<EnrichTaskState>(`/tasks/${taskId}`)
+      if (seq !== enrichPollSeq) return
       enrichTask.value = data
       if (!['pending', 'running'].includes(data.status)) return
-      await new Promise((r) => setTimeout(r, 2000))
+      await new Promise<void>((resolve) => {
+        pollResolver = resolve
+        enrichPollTimer = setTimeout(() => {
+          enrichPollTimer = null
+          pollResolver = null
+          resolve()
+        }, 2000)
+      })
     }
   }
 
@@ -79,14 +101,27 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
       Message.warning('请至少勾选一位博主')
       return
     }
+    stopPolling()
     enrichBusy.value = true
     enrichTask.value = null
+    let taskId: number | null = null
     try {
       const data = await enrichMissingProfiles(ids)
       Message.success(data.message)
-      await pollEnrichTask(data.task_id)
+      taskId = data.task_id
     } catch (e) {
       Message.error(getApiErrorMessage(e, '创建补全任务失败'))
+      enrichBusy.value = false
+      return
+    }
+    if (taskId === null) {
+      enrichBusy.value = false
+      return
+    }
+    try {
+      await pollEnrichTask(taskId)
+    } catch (e) {
+      Message.error(getApiErrorMessage(e, '获取补全任务状态失败'))
     } finally {
       enrichBusy.value = false
     }
@@ -105,14 +140,27 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
       Message.info('没有失败的博主')
       return
     }
+    stopPolling()
     enrichBusy.value = true
     enrichTask.value = null
+    let taskId: number | null = null
     try {
       const data = await enrichMissingProfiles(failedIds)
       Message.success(data.message)
-      await pollEnrichTask(data.task_id)
+      taskId = data.task_id
     } catch (e) {
       Message.error(getApiErrorMessage(e, '创建重试任务失败'))
+      enrichBusy.value = false
+      return
+    }
+    if (taskId === null) {
+      enrichBusy.value = false
+      return
+    }
+    try {
+      await pollEnrichTask(taskId)
+    } catch (e) {
+      Message.error(getApiErrorMessage(e, '获取补全任务状态失败'))
     } finally {
       enrichBusy.value = false
     }
@@ -120,6 +168,7 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
 
   /** 关闭弹窗 */
   function closeEnrich() {
+    stopPolling()
     enrichTask.value = null
     onFinished?.()
   }
@@ -207,10 +256,7 @@ export function useBloggerEnrich({ onFinished }: Options = {}) {
   }
 
   onUnmounted(() => {
-    if (enrichPollTimer !== null) {
-      window.clearInterval(enrichPollTimer)
-      enrichPollTimer = null
-    }
+    stopPolling()
   })
 
   // 返回 reactive 对象：供组件模板整体使用（嵌套 ref 自动解包，赋值自动写回 .value）

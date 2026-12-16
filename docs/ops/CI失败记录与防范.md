@@ -62,6 +62,26 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-16｜本地门禁：人物管理审查修复后前端 ViewSmoke mock 缺少 resetExtras
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<47 个改动文件>`（人物管理代码审查修复批次；无远端 run 链接）。
+- **失败 job/step**：前端 vitest（全量门禁内）；`src/views/__tests__/ViewSmoke.test.ts > 视图挂载冒烟 > PersonDetailView 加载态挂载不白屏`。
+- **报错原文**：`TypeError: resetExtras is not a function`（`PersonDetailView.vue` 的 `watch` 调用新返回字段；视图测试 mock 未包含该字段）。
+- **根因**：`usePersonDetailExtras` 新增 `resetExtras` 后，`ViewSmoke.test.ts` 对 composable 的完整 mock 没有同步添加新字段；定向 composable 测试全部通过，全量视图冒烟才暴露。
+- **修复**：在 `web/src/views/__tests__/ViewSmoke.test.ts` 的 `usePersonDetailExtras` mock 中补 `resetExtras: vi.fn()`。
+- **验证**：复跑门禁通过（后端 5,363 passed、前端 276 文件/2,798 条、后端 ruff/mypy、文档生成物与漂移均通过；门禁执行 11/16，按范围跳过 mobile/subprojects）。
+- **防复发**：给 composable 增加返回字段时，用全仓库搜索同步所有视图级 mock；不能只跑新增/定向单测，提交前至少跑一次默认裁剪门禁。
+
+### 2026-12-16｜本地门禁：博主详情改聚合接口后直接单测 mock 未同步
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<本批改动>`（人物管理代码审查修复批次；无远端 run 链接）。
+- **失败 job/step**：后端 pytest；`tests/test_unit_bloggers_router_admin.py::TestDetailEndpoints::test_get_blogger_merges_style_profile`。
+- **报错原文**：`AttributeError: 'NoneType' object has no attribute 'execute'`（路由已改用 `inspiration_stats`，单测只 mock 了旧的 `count_inspirations`，且 `_to_dict` mock 仍只接受两个参数）。
+- **根因**：为修复人物详情缺少 `last_inspiration_at`/评分聚合，路由契约从 `count_inspirations` 切换为 `inspiration_stats`；直接调用路由的单元测试没有随契约同步更新。
+- **修复**：更新 `test_unit_bloggers_router_admin.py`，mock `inspiration_stats` 与新的 `_to_dict` 参数签名。
+- **验证**：该用例通过；随后门禁复跑后端 5,363 passed。
+- **防复发**：修改 service 方法签名/路由取数方式时，同步更新直接调用路由的 mock 与断言；把「详情聚合字段」纳入接口回归测试，提交前跑全量后端 pytest。
+
 ### 2026-12-16｜run #49799313728｜backend：文档漂移链接到 gitignore 的本地私有容量评估文档
 
 - **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/49799313728 ；失败 job：`后端（lint / 迁移 / pytest 全量）`，失败 step：`文档漂移（手写文档引用的路径 / 端点）`（第 11 步）；head `0658892`。

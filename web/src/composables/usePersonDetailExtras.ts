@@ -9,6 +9,7 @@ import { Message } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import {
   bloggersApi,
+  modelsApi,
   type PersonFaceCandidates,
   type PersonFaceCluster,
   type PersonInsights,
@@ -40,27 +41,56 @@ export function usePersonDetailExtras(
   const faceCandidatesVisible = ref(false)
   const faceRegistering = ref(false)
   const faceCandidatesError = ref('')
+  let insightsSeq = 0
+  let similarSeq = 0
+  let faceCandidatesSeq = 0
+  let faceCandidatesPersonId: number | null = null
 
   /** 洞察与相似度是「锦上添花」：失败静默降级，不打断详情页 */
   async function loadInsightsAndSimilar(): Promise<void> {
+    const requestPersonId = personId()
+    const requestKind = kind()
+    const client = requestKind === 'model' ? modelsApi : bloggersApi
+    const insightsRequest = ++insightsSeq
+    const similarRequest = ++similarSeq
     insightsLoading.value = true
-    similarLoading.value = true
+    similarLoading.value = requestKind === 'blogger'
     try {
-      insights.value = await bloggersApi.fetchInsights(personId())
+      const data = await client.fetchInsights(requestPersonId)
+      if (insightsRequest !== insightsSeq || personId() !== requestPersonId) return
+      if (kind() !== requestKind) return
+      insights.value = data
     } catch {
-      insights.value = null
+      if (insightsRequest === insightsSeq && personId() === requestPersonId) {
+        insights.value = null
+      }
     } finally {
-      insightsLoading.value = false
+      if (insightsRequest === insightsSeq) insightsLoading.value = false
+    }
+    if (requestKind !== 'blogger') {
+      similar.value = []
+      duplicates.value = []
+      similarLoading.value = false
+      return
     }
     try {
-      const data = await bloggersApi.fetchSimilar(personId())
+      const data = await bloggersApi.fetchSimilar(requestPersonId)
+      if (
+        similarRequest !== similarSeq ||
+        personId() !== requestPersonId ||
+        kind() !== requestKind
+      ) {
+        return
+      }
       similar.value = data.similar ?? []
       duplicates.value = (data.duplicates ?? []) as typeof duplicates.value
     } catch {
-      similar.value = []
-      duplicates.value = []
+      if (similarRequest === similarSeq && personId() === requestPersonId) {
+        similar.value = []
+        duplicates.value = []
+      }
     } finally {
-      similarLoading.value = false
+      if (similarRequest === similarSeq) similarLoading.value = false
     }
   }
 
@@ -69,7 +99,9 @@ export function usePersonDetailExtras(
     if (kind() !== 'blogger') return false
     enriching.value = true
     try {
-      const result = await bloggersApi.enrichProfile(personId())
+      const requestPersonId = personId()
+      const result = await bloggersApi.enrichProfile(requestPersonId)
+      if (personId() !== requestPersonId) return false
       if (result.status === 'updated') {
         const fields = (result.updated_fields ?? []).join('、')
         Message.success(fields ? `资料已补齐：${fields}` : '资料已补齐')
@@ -89,17 +121,25 @@ export function usePersonDetailExtras(
   /** 打开人脸候选弹窗（首次打开才拉数据；已取消可再拉一次） */
   async function openFaceCandidates(): Promise<void> {
     faceCandidatesVisible.value = true
-    if (faceCandidates.value) return
+    const requestPersonId = personId()
+    if (faceCandidates.value && faceCandidatesPersonId === requestPersonId) return
+    const seq = ++faceCandidatesSeq
+    faceCandidatesPersonId = requestPersonId
+    faceCandidates.value = null
     faceCandidatesLoading.value = true
     faceCandidatesError.value = ''
     try {
-      faceCandidates.value = await bloggersApi.fetchFaceCandidates(personId())
+      const client = kind() === 'model' ? modelsApi : bloggersApi
+      const data = await client.fetchFaceCandidates(requestPersonId)
+      if (seq !== faceCandidatesSeq || personId() !== requestPersonId) return
+      faceCandidates.value = data
     } catch (e) {
+      if (seq !== faceCandidatesSeq || personId() !== requestPersonId) return
       faceCandidatesError.value = getApiErrorMessage(e, '加载人脸候选失败')
       Message.error(faceCandidatesError.value)
       faceCandidates.value = null
     } finally {
-      faceCandidatesLoading.value = false
+      if (seq === faceCandidatesSeq) faceCandidatesLoading.value = false
     }
   }
 
@@ -108,6 +148,7 @@ export function usePersonDetailExtras(
    * 后端取这些素材里的主脸做平均池化，覆盖旧特征。
    */
   async function registerFaceFromIds(ids: string[]): Promise<boolean> {
+    if (kind() !== 'blogger') return false
     if (!ids.length) {
       Message.warning('请先勾选要用来注册的素材')
       return false
@@ -117,8 +158,10 @@ export function usePersonDetailExtras(
       return false
     }
     faceRegistering.value = true
+    const requestPersonId = personId()
     try {
-      await bloggersApi.registerFace(personId(), [], ids)
+      await bloggersApi.registerFace(requestPersonId, [], ids)
+      if (personId() !== requestPersonId) return false
       Message.success('人脸已注册（用选中的素材特征）')
       faceCandidatesVisible.value = false
       faceCandidates.value = null
@@ -130,6 +173,24 @@ export function usePersonDetailExtras(
     } finally {
       faceRegistering.value = false
     }
+  }
+
+  /** 切人/切类型时清空附属信息与在途请求，避免旧人物的缓存覆盖新页面。 */
+  function resetExtras(): void {
+    insightsSeq += 1
+    similarSeq += 1
+    faceCandidatesSeq += 1
+    insights.value = null
+    insightsLoading.value = false
+    similar.value = []
+    duplicates.value = []
+    similarLoading.value = false
+    faceCandidates.value = null
+    faceCandidatesPersonId = null
+    faceCandidatesError.value = ''
+    faceCandidatesLoading.value = false
+    faceCandidatesVisible.value = false
+    faceRegistering.value = false
   }
 
   /** 单个候选簇 → 该簇里置信度最高的 3 张（后端已排好序） */
@@ -153,6 +214,7 @@ export function usePersonDetailExtras(
     faceRegistering,
     hasFaceCandidates,
     loadInsightsAndSimilar,
+    resetExtras,
     enrichProfile,
     openFaceCandidates,
     registerFaceFromIds,

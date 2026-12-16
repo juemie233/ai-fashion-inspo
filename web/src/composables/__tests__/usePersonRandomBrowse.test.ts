@@ -107,6 +107,31 @@ describe('usePersonRandomBrowse', () => {
     expect(fetchRandom).toHaveBeenCalledTimes(1)
   })
 
+  it('请求在途时 reset：旧人物的结果不写回新页面', async () => {
+    const { api, fetchRandom } = makeApi()
+    const pending: { resolve?: (v: unknown) => void } = {}
+    fetchRandom.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pending.resolve = resolve
+        }),
+    )
+    const browse = usePersonRandomBrowse(
+      () => api,
+      () => 7,
+      () => ({}),
+    )
+
+    const opening = browse.open()
+    browse.reset()
+    pending.resolve?.({ items: [item('old-person')], total: 1 })
+    await opening
+
+    expect(browse.item.value).toBeNull()
+    expect(browse.total.value).toBe(0)
+    expect(browse.loading.value).toBe(false)
+  })
+
   it('接口失败给提示且不塞空图', async () => {
     const { api, fetchRandom } = makeApi()
     const error = vi.spyOn(Message, 'error').mockImplementation((() => {}) as never)

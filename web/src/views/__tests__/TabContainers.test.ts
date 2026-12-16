@@ -195,8 +195,8 @@ describe('PersonView：博主 / 模特双 Tab', () => {
     expect(vm.activeKind).toBe('blogger')
   })
 
-  it('切 Tab 时把 kind 写进 URL，并保留其它 query', async () => {
-    mocks.routeQuery = { q: '张三', page: '2' }
+  it('切 Tab 时清掉旧 Tab 的筛选 query，只保留新 kind', async () => {
+    mocks.routeQuery = { q: '张三', page: '2', sort: 'rating', source: 'auto_collect' }
     const wrapper = mountPerson()
     await flushPromises()
 
@@ -206,7 +206,7 @@ describe('PersonView：博主 / 模特双 Tab', () => {
 
     expect(mocks.routerReplace).toHaveBeenCalledWith({
       path: '/persons',
-      query: expect.objectContaining({ kind: 'model', q: '张三', page: '2' }),
+      query: { kind: 'model' },
     })
   })
 

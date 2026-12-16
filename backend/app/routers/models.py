@@ -45,13 +45,25 @@ from app.services.person_service import (
 router = APIRouter(prefix="/api/models", tags=["models"])
 
 
+def _parse_ids(body: dict | None, *, required: bool = True) -> list[int]:
+    """从请求体解析整数 id 列表（与博主批量接口同一校验口径）。"""
+    ids = (body or {}).get("ids")
+    if ids is None:
+        if required:
+            raise HTTPException(status_code=422, detail="ids 必须是整数数组")
+        return []
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+        raise HTTPException(status_code=422, detail="ids 必须是整数数组")
+    return ids
+
+
 @router.get("", response_model=ModelListOut)
 async def list_models(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
     search: str | None = Query(None, description="名称模糊搜索"),
     platform: str | None = Query(None, description="平台筛选"),
-    sort: str = Query("newest", pattern="^(newest|name|count)$"),
+    sort: str = Query("newest", pattern="^(newest|name|count|rating|rating_asc)$"),
     # 素材数排序方向（sort=count 时生效；asc 便于找「素材最少」的人物）
     order: str = Query("desc", pattern="^(asc|desc)$"),
     # 两级排序（2026-11-19）：sort/order 为主排序，sort2/order2 为次排序；
@@ -105,8 +117,8 @@ async def create_model(data: ModelCreate, db: AsyncSession = Depends(get_db)) ->
         xhs_id=data.xhs_id,
         ip_location=data.ip_location,
         profile_url=data.profile_url,
-        avatar_path=data.avatar_path,
         bio=data.bio,
+        face_match_threshold=data.face_match_threshold,
     )
 
 
@@ -117,6 +129,12 @@ async def model_ip_stats(
 ) -> dict:
     """按 IP 属地分组统计模特数量（空属地归入「未知」），与博主统计对称。"""
     return await model_service.ip_location_stats(db, limit=limit)
+
+
+@router.get("/stats")
+async def model_stats(db: AsyncSession = Depends(get_db)) -> dict:
+    """模特数量统计：总数 + 各平台分布（与博主统计同口径）。"""
+    return await model_service.platform_stats(db)
 
 
 @router.get("/top", response_model=list[ModelOut])
@@ -137,14 +155,27 @@ async def suggest_models(
     return await model_service.suggest(db, name)
 
 
+@router.post("/batch/delete", status_code=status.HTTP_200_OK)
+async def batch_delete_models_api(body: dict, db: AsyncSession = Depends(get_db)) -> dict:
+    """批量删除职业模特（逐条校验关联素材，有关联的进入 blocked 并给出原因）。"""
+    ids = _parse_ids(body)
+    from app.services.person.batch import batch_delete_models
+
+    return await batch_delete_models(db, ids)
+
+
 @router.get("/{model_id}", response_model=ModelDetailOut)
 async def get_model(model_id: int, db: AsyncSession = Depends(get_db)) -> dict:
     """获取模特详情（含素材数与风格画像）。"""
     model = await model_service.get(db, model_id)
 
-    count = await model_service.count_inspirations(db, model_id)
+    count, last_at, rating_sum, rated_count = await model_service.inspiration_stats(
+        db, model_id
+    )
     profile = await model_service.style_profile(db, model_id)
-    base = model_service._to_dict(model, count)
+    base = model_service._to_dict(
+        model, count, last_at, rating_sum, rated_count
+    )
     return {**base, "style_profile": profile}
 
 
@@ -153,7 +184,10 @@ async def update_model(
     model_id: int, data: ModelUpdate, db: AsyncSession = Depends(get_db)
 ) -> dict:
     """更新模特信息（部分更新；显式传 null 的字段会被清空）。"""
-    return await model_service.update(db, model_id, data.model_dump(exclude_unset=True))
+    payload = data.model_dump(exclude_unset=True)
+    # 模特头像写入能力未开放：旧客户端即使带该字段也不写入 avatar_path。
+    payload.pop("avatar_path", None)
+    return await model_service.update(db, model_id, payload)
 
 
 @router.delete("/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -168,13 +202,119 @@ async def model_inspirations(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
     sort: str = Query("newest", pattern="^(newest|oldest|confidence)$"),
+    media_type: str | None = Query(None, pattern="^(image|video)$"),
+    quality_status: str | None = Query(None, pattern="^(approved|pending|rejected)$"),
+    tag_name: str | None = Query(None, description="只看带该标签的素材"),
+    rating_min: int | None = Query(None, ge=1, le=5),
+    favorite: bool = Query(False, description="只看已收藏"),
+    face_matched: bool = Query(False, description="只看人脸已匹配到该人物的素材"),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """获取该模特的素材列表（分页 + 排序，排除软删除素材）。"""
-    result = await model_service.list_inspirations(db, model_id, page, size, sort)
+    """获取该模特的素材列表（分页 + 排序 + 筛选，排除软删除素材）。"""
+    result = await model_service.list_inspirations(
+        db,
+        model_id,
+        page,
+        size,
+        sort,
+        media_type=media_type,
+        quality_status=quality_status,
+        tag_name=tag_name,
+        rating_min=rating_min,
+        favorite=favorite,
+        face_matched=face_matched,
+    )
     if not result:
         raise HTTPException(status_code=404, detail="模特未找到")
     return result
+
+
+@router.get("/{model_id}/random")
+async def model_random_inspirations(
+    model_id: int,
+    size: int = Query(1, ge=1, le=30),
+    media_type: str | None = Query(None, pattern="^(image|video)$"),
+    quality_status: str | None = Query(None, pattern="^(approved|pending|rejected)$"),
+    tag_name: str | None = None,
+    rating_min: int | None = Query(None, ge=1, le=5),
+    unrated: bool = Query(False, description="仅未评分素材（rating 为空或 0）"),
+    favorite: bool = Query(False),
+    face_matched: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """随机取该模特的若干素材（筛选口径与 /inspirations 完全一致）。"""
+    result = await model_service.random_inspirations(
+        db,
+        model_id,
+        size=size,
+        media_type=media_type,
+        quality_status=quality_status,
+        tag_name=tag_name,
+        rating_min=rating_min,
+        unrated=unrated,
+        favorite=favorite,
+        face_matched=face_matched,
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail="模特未找到")
+    return result
+
+
+@router.get("/{model_id}/works")
+async def model_works(
+    model_id: int,
+    page: int = Query(1, ge=1),
+    size: int = Query(12, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """按「作品」分组分页（与博主作品视图同口径，无作品 ID 的素材自成一组）。"""
+    result = await model_service.list_works(db, model_id, page, size)
+    if not result:
+        raise HTTPException(status_code=404, detail="模特未找到")
+    return result
+
+
+@router.get("/{model_id}/insights")
+async def model_insights(model_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+    """人物洞察：近 12 个月新增、质量构成、媒体构成、首末素材时间。"""
+    from app.services.person.insights import person_insights
+
+    model = await model_service.get(db, model_id)
+    return await person_insights(
+        db, model_service.link_model, model_service._link_id_col(), model.id
+    )
+
+
+@router.get("/{model_id}/similar")
+async def model_similar(
+    model_id: int,
+    limit: int = Query(6, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """风格相近的模特（同类型人物标签余弦相似度）。"""
+    from app.services.person.insights import similar_persons
+
+    model = await model_service.get(db, model_id)
+    similar = await similar_persons(
+        db,
+        model_service.model,
+        model_service.link_model,
+        model_service._link_id_col(),
+        model.id,
+        limit=limit,
+    )
+    return {"similar": similar, "duplicates": []}
+
+
+@router.get("/{model_id}/face-candidates")
+async def model_face_candidates(
+    model_id: int, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """模特的注册候选（已匹配素材 + 未匹配候选脸簇）。"""
+    from app.services.person.face_candidates import list_face_candidates
+
+    await model_service.get(db, model_id)
+    return await list_face_candidates(db, model_id, person_type="model")
 
 
 @router.post("/{model_id}/generate-bio")

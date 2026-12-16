@@ -108,6 +108,10 @@ async def generate_person_bio(inputs: PersonBioInputs) -> str:
         raise BioGenerationError(
             f"Prompt 模板包含未知占位符 {e}，请在「AI 设置」中修正模板"
         ) from e
+    except (ValueError, IndexError) as e:
+        raise BioGenerationError(
+            f"Prompt 模板格式错误（{e}），请在「AI 设置」中修正模板"
+        ) from e
 
     model_name = settings.ollama_vision_model
     model_cfg = get_model_config(model_name)

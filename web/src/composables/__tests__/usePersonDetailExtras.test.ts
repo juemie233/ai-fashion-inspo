@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   enrichProfile: vi.fn(),
   fetchFaceCandidates: vi.fn(),
   registerFace: vi.fn(),
+  modelFetchInsights: vi.fn(),
 }))
 
 vi.mock('@/api/persons', () => ({
@@ -25,6 +26,9 @@ vi.mock('@/api/persons', () => ({
     enrichProfile: mocks.enrichProfile,
     fetchFaceCandidates: mocks.fetchFaceCandidates,
     registerFace: mocks.registerFace,
+  },
+  modelsApi: {
+    fetchInsights: mocks.modelFetchInsights,
   },
 }))
 
@@ -146,5 +150,34 @@ describe('usePersonDetailExtras', () => {
     expect(extras.faceCandidatesVisible.value).toBe(false)
     expect(extras.faceCandidates.value).toBeNull()
     expect(onProfileUpdated).toHaveBeenCalledTimes(1)
+  })
+
+  it('模特洞察走模特 API，不请求博主相似接口', async () => {
+    mocks.modelFetchInsights.mockResolvedValue({ total: 3, monthly: [] })
+    const extras = makeExtras('model')
+
+    await extras.loadInsightsAndSimilar()
+
+    expect(mocks.modelFetchInsights).toHaveBeenCalledWith(7)
+    expect(mocks.fetchInsights).not.toHaveBeenCalled()
+    expect(mocks.fetchSimilar).not.toHaveBeenCalled()
+    expect(extras.insights.value).toEqual({ total: 3, monthly: [] })
+    expect(extras.insightsLoading.value).toBe(false)
+  })
+
+  it('resetExtras 清空缓存与在途请求状态', () => {
+    const extras = makeExtras()
+    extras.faceCandidates.value = { matched: [], clusters: [], candidate_faces: 0, face_dim: 512 }
+    extras.faceCandidatesError.value = '旧错误'
+    extras.similar.value = [{ id: 1 }] as never
+    extras.duplicates.value = [{ key: 'a', items: [] }]
+
+    extras.resetExtras()
+
+    expect(extras.faceCandidates.value).toBeNull()
+    expect(extras.faceCandidatesError.value).toBe('')
+    expect(extras.similar.value).toEqual([])
+    expect(extras.duplicates.value).toEqual([])
+    expect(extras.faceCandidatesVisible.value).toBe(false)
   })
 })

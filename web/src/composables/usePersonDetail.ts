@@ -52,6 +52,11 @@ export function usePersonDetail() {
   const total = ref(0)
   const page = ref(1)
   const itemsLoading = ref(false)
+  /** 请求代际：切人/重复加载时丢弃过期响应，避免旧人物数据覆盖新人物。 */
+  let detailSeq = 0
+  let inspirationSeq = 0
+  let worksSeq = 0
+  let photoSetsSeq = 0
   /** 灯箱是否打开（全屏浏览该人物全部图片素材） */
   const lightboxOpen = ref(false)
 
@@ -76,7 +81,7 @@ export function usePersonDetail() {
       file_path: item.file_path,
       thumbnail_path: item.thumbnail_path,
       media_type: item.media_type,
-      is_favorite: false,
+      is_favorite: Boolean(item.is_favorite),
       is_pornographic: Boolean(item.is_pornographic),
       created_at: item.created_at || '',
       tags: [],
@@ -92,36 +97,52 @@ export function usePersonDetail() {
   )
 
   async function loadInspirations() {
+    const seq = ++inspirationSeq
+    const requestPersonId = personId.value
+    const requestPage = page.value
+    const requestSort = sort.value
+    const requestFilters = { ...filters.value }
     itemsLoading.value = true
     try {
       const data = await api.value.fetchInspirations(
-        personId.value,
-        page.value,
+        requestPersonId,
+        requestPage,
         PAGE_SIZE,
-        sort.value,
-        filters.value,
+        requestSort,
+        requestFilters,
       )
+      if (seq !== inspirationSeq || personId.value !== requestPersonId) return
       items.value = data.items ?? []
       total.value = data.total ?? 0
     } catch {
+      if (seq !== inspirationSeq || personId.value !== requestPersonId) return
+      items.value = []
+      total.value = 0
       Message.error('加载人物素材失败')
     } finally {
-      itemsLoading.value = false
+      if (seq === inspirationSeq) itemsLoading.value = false
     }
   }
 
   /** 作品视图数据（首次切到作品视图时才拉，避免详情页多一次请求） */
   async function loadWorks() {
+    const seq = ++worksSeq
+    const requestPersonId = personId.value
     worksLoading.value = true
     try {
-      const data = await api.value.fetchWorks(personId.value, worksPage.value, worksSize)
+      const data = await api.value.fetchWorks(requestPersonId, worksPage.value, worksSize)
+      if (seq !== worksSeq || personId.value !== requestPersonId) return
       works.value = data.works ?? []
       worksTotal.value = data.total ?? 0
       worksTotalItems.value = data.total_items ?? 0
     } catch {
+      if (seq !== worksSeq || personId.value !== requestPersonId) return
+      works.value = []
+      worksTotal.value = 0
+      worksTotalItems.value = 0
       Message.error('加载作品失败')
     } finally {
-      worksLoading.value = false
+      if (seq === worksSeq) worksLoading.value = false
     }
   }
 
@@ -156,8 +177,11 @@ export function usePersonDetail() {
 
   /** 仅刷新详情（更新头部「N 条素材」统计），不碰 loading 遮罩 */
   async function refreshDetailStats() {
+    const requestPersonId = personId.value
     try {
-      detail.value = await api.value.fetchDetail(personId.value)
+      const data = await api.value.fetchDetail(requestPersonId)
+      if (personId.value !== requestPersonId) return
+      detail.value = data
     } catch {
       // 统计刷新失败不阻塞
     }
@@ -293,21 +317,29 @@ export function usePersonDetail() {
   const photoLightboxName = ref('')
 
   async function loadPhotoSets() {
+    const seq = ++photoSetsSeq
+    const requestPersonId = personId.value
     photoSetsLoading.value = true
     try {
-      const data = await fetchModelPhotoSets(personId.value, 1, 50)
+      const data = await fetchModelPhotoSets(requestPersonId, 1, 50)
+      if (seq !== photoSetsSeq || personId.value !== requestPersonId) return
       photoSets.value = data.items ?? []
     } catch {
+      if (seq !== photoSetsSeq || personId.value !== requestPersonId) return
       // 照片组加载失败不阻塞详情页其余内容
+      photoSets.value = []
     } finally {
-      photoSetsLoading.value = false
+      if (seq === photoSetsSeq) photoSetsLoading.value = false
     }
   }
 
   /** 点击照片组：加载组内照片并打开灯箱浏览 */
   async function openPhotoSet(set: ModelPhotoSet) {
+    if (kind.value !== 'model') return
+    const requestPersonId = personId.value
     try {
-      const data = await fetchModelPhotoSet(personId.value, set.id, 1, 200)
+      const data = await fetchModelPhotoSet(requestPersonId, set.id, 1, 200)
+      if (kind.value !== 'model' || personId.value !== requestPersonId) return
       photoLightboxPaths.value = (data.photos ?? []).map((p) => p.file_path)
       photoLightboxName.value = set.name
       photoLightboxOpen.value = true
@@ -318,6 +350,7 @@ export function usePersonDetail() {
 
   /** 删除照片组（二次确认） */
   async function handleDeletePhotoSet(set: ModelPhotoSet) {
+    if (kind.value !== 'model') return
     try {
       await deleteModelPhotoSet(personId.value, set.id)
       Message.success(`已删除照片组「${set.name}」`)
@@ -340,7 +373,18 @@ export function usePersonDetail() {
   function backToList() {
     const q = route.query
     const query: Record<string, string> = {}
-    for (const key of ['kind', 'page', 'q', 'platform', 'sort'] as const) {
+    for (const key of [
+      'kind',
+      'page',
+      'q',
+      'platform',
+      'source',
+      'sort',
+      'order',
+      'sort2',
+      'order2',
+      'rating_min',
+    ] as const) {
       const v = q[key]
       if (typeof v === 'string' && v) query[key] = v
     }
@@ -371,17 +415,28 @@ export function usePersonDetail() {
       router.replace('/persons')
       return
     }
+    const seq = ++detailSeq
+    const requestPersonId = id
+    const requestKind = kind.value
     loading.value = true
+    detail.value = null
     try {
-      detail.value = await api.value.fetchDetail(id)
+      const data = await api.value.fetchDetail(requestPersonId)
+      if (seq !== detailSeq || personId.value !== requestPersonId) return
+      if (kind.value !== requestKind) return
+      detail.value = data
     } catch {
+      if (seq !== detailSeq || personId.value !== requestPersonId) return
+      detail.value = null
       Message.error('加载人物详情失败')
       return
     } finally {
-      loading.value = false
+      if (seq === detailSeq) loading.value = false
     }
+    if (seq !== detailSeq || personId.value !== requestPersonId) return
     await loadInspirations()
-    await loadPhotoSets()
+    if (seq !== detailSeq || personId.value !== requestPersonId) return
+    if (kind.value === 'model') await loadPhotoSets()
     // 人脸注册状态与素材选择由对应子组件按 personId 变化自行加载/重置
   }
 
@@ -390,7 +445,7 @@ export function usePersonDetail() {
   })
 
   // 路由参数变化（未来人物间跳转 / 复用同一路由记录）时重新加载
-  watch(personId, () => {
+  watch([personId, kind], () => {
     page.value = 1
     // 换人物必须清掉筛选/排序/作品视图：否则下一位会带着上一位的条件打开，
     // 看到「空列表」却不知道是筛选造成的（列表页换人也遵循同一约定）
@@ -399,6 +454,12 @@ export function usePersonDetail() {
     viewMode.value = 'list'
     works.value = []
     worksPage.value = 1
+    worksTotal.value = 0
+    worksTotalItems.value = 0
+    detail.value = null
+    items.value = []
+    total.value = 0
+    photoSets.value = []
     trashModalOpen.value = false
     trashTargetId.value = null
     loadDetail()

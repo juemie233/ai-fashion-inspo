@@ -17,6 +17,8 @@
 
 import asyncio
 import json
+import os
+import threading
 from pathlib import Path
 import logging
 
@@ -26,6 +28,8 @@ _PROMPT_FILE = Path(__file__).resolve().parent.parent.parent / "person_bio_promp
 
 # 串行化读-改-写，避免并发更新互相覆盖
 _write_lock = asyncio.Lock()
+# 同步文件锁：让异步写入线程与同步读取/恢复默认之间也互斥。
+_file_lock = threading.Lock()
 
 # 默认模板：60~120 字，客观、克制、可直接展示在人物详情页。
 # 不允许编造粉丝数/身高/年龄等未提供的数据；不使用表情、# 话题标签、
@@ -48,13 +52,14 @@ DEFAULT_PERSON_BIO_PROMPT = """你是一名时尚穿搭内容编辑。请根据�
 
 def _read_persisted() -> str | None:
     """读取已持久化的 Prompt；文件不存在/损坏/为空时返回 None。"""
-    if not _PROMPT_FILE.exists():
-        return None
-    try:
-        data = json.loads(_PROMPT_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.debug("_read_persisted: 忽略异常（预期降级）：%s", exc)
-        return None
+    with _file_lock:
+        if not _PROMPT_FILE.exists():
+            return None
+        try:
+            data = json.loads(_PROMPT_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.debug("_read_persisted: 忽略异常（预期降级）：%s", exc)
+            return None
     if not isinstance(data, dict):
         return None
     prompt = data.get("prompt")
@@ -79,18 +84,22 @@ async def set_person_bio_prompt(prompt: str) -> None:
 
     async with _write_lock:
         def _write() -> None:
-            _PROMPT_FILE.write_text(
-                json.dumps({"prompt": prompt}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            payload = json.dumps({"prompt": prompt}, ensure_ascii=False, indent=2)
+            with _file_lock:
+                tmp = _PROMPT_FILE.with_name(f".{_PROMPT_FILE.name}.{os.getpid()}.tmp")
+                try:
+                    tmp.write_text(payload, encoding="utf-8")
+                    tmp.replace(_PROMPT_FILE)
+                finally:
+                    tmp.unlink(missing_ok=True)
 
         await asyncio.to_thread(_write)
 
 
 def reset_person_bio_prompt() -> None:
     """删除持久化文件，回退到默认模板（用于「恢复默认」按钮）。"""
-    try:
-        _PROMPT_FILE.unlink()
-    except FileNotFoundError as exc:
-        logger.debug("reset_person_bio_prompt: 忽略异常（预期降级）：%s", exc)
-        pass
+    with _file_lock:
+        try:
+            _PROMPT_FILE.unlink()
+        except FileNotFoundError as exc:
+            logger.debug("reset_person_bio_prompt: 忽略异常（预期降级）：%s", exc)

@@ -28,6 +28,7 @@ from app.models.person import (
 from app.models.tag import InspirationTag, Tag
 from app.services.audit_service import record_audit_log
 from app.services.file_service import delete_files_counting
+from app.utils.time import format_utc
 
 logger = logging.getLogger(__name__)
 
@@ -561,6 +562,7 @@ class PersonServiceBase:
         profile_url: str | None = None,
         avatar_path: str | None = None,
         bio: str | None = None,
+        face_match_threshold: float | None = None,
     ) -> dict:
         """创建主体，返回响应字典。"""
         assert self.model is not None
@@ -576,6 +578,7 @@ class PersonServiceBase:
             profile_url=profile_url,
             avatar_path=avatar_path,
             bio=bio,
+            face_match_threshold=face_match_threshold,
             source="manual",
         )
         db.add(person)
@@ -679,6 +682,12 @@ class PersonServiceBase:
                 confidence=None,
             )
         )
+        if isinstance(person, Blogger) and person.person_group_id is not None:
+            from app.services.person.person_groups import (
+                cleanup_group_on_blogger_delete,
+            )
+
+            await cleanup_group_on_blogger_delete(db, person)
         await db.delete(person)
         await db.commit()
 
@@ -727,6 +736,44 @@ class PersonServiceBase:
         )
         return result.scalar() or 0
 
+    async def inspiration_stats(
+        self, db: AsyncSession, person_id: int
+    ) -> tuple[int, datetime | None, int, int]:
+        """详情页聚合：有效素材数、最近入库时间、评分分子/已评数。
+
+        与列表页的素材统计/评分聚合保持同一口径，避免详情头部与列表显示不一致。
+        """
+        assert self.link_model is not None
+        link_model = self.link_model
+        link_id = self._link_id_col()
+        row = (
+            await db.execute(
+                select(
+                    func.count(link_model.inspiration_id),
+                    func.max(Inspiration.created_at),
+                    func.coalesce(
+                        func.sum(case((Inspiration.rating > 0, Inspiration.rating), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(case((Inspiration.rating > 0, 1), else_=0)),
+                        0,
+                    ),
+                )
+                .join(Inspiration, Inspiration.id == link_model.inspiration_id)
+                .where(
+                    link_id == person_id,
+                    Inspiration.deleted_at.is_(None),
+                )
+            )
+        ).one()
+        return (
+            int(row[0] or 0),
+            row[1],
+            int(row[2] or 0),
+            int(row[3] or 0),
+        )
+
     def _inspiration_filter_clauses(self, filters: dict):
         """把素材筛选条件翻译成 SQL 条件列表（人设无关，博主/模特共用）。"""
         from app.models.face import InspirationFaceDetection
@@ -767,6 +814,7 @@ class PersonServiceBase:
                 or_(
                     InspirationFaceDetection.match_status.is_(None),
                     InspirationFaceDetection.match_status == "confirmed",
+                    InspirationFaceDetection.match_status == "manual",
                 ),
                 InspirationFaceDetection.match_excluded.is_not(True),
             )
@@ -845,7 +893,10 @@ class PersonServiceBase:
                 if sort == "confidence"
                 else Inspiration.created_at.asc()
                 if sort == "oldest"
-                else Inspiration.created_at.desc()
+                else Inspiration.created_at.desc(),
+                Inspiration.id.desc()
+                if sort != "oldest"
+                else Inspiration.id.asc(),
             )
             .offset((page - 1) * size)
             .limit(size)
@@ -859,7 +910,7 @@ class PersonServiceBase:
                 "thumbnail_path": row[2],
                 "media_type": row[3],
                 "confidence": round(row[5], 2) if row[5] else 0,
-                "created_at": str(row[4]) if row[4] else None,
+                "created_at": format_utc(row[4]),
                 "quality_status": row[6],
                 "rating": row[7],
                 "is_favorite": bool(row[8]),
@@ -969,7 +1020,7 @@ class PersonServiceBase:
                     "thumbnail_path": row[2],
                     "media_type": row[3],
                     "confidence": round(row[5], 2) if row[5] else 0,
-                    "created_at": str(row[4]) if row[4] else None,
+                    "created_at": format_utc(row[4]),
                     "quality_status": row[6],
                     "rating": row[7],
                     "is_favorite": bool(row[8]),
@@ -1043,7 +1094,7 @@ class PersonServiceBase:
                     "count": 1,
                     "cover": preview,
                     "media_type": media_type,
-                    "created_at": str(created_at) if created_at else None,
+                    "created_at": format_utc(created_at),
                     "items": [preview],
                 }
             else:

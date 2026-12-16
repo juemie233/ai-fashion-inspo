@@ -19,10 +19,19 @@ const activeKind = ref<PersonKind>(route.query.kind === 'model' ? 'model' : 'blo
 /** 「AI 简介模板」弹窗开关（全局人物简介生成 Prompt，博主/模特共用） */
 const bioPromptVisible = ref(false)
 
-// Tab 切换时同步 URL（保留其他列表上下文参数）
+// Tab 切换时同步 URL：博主/模特的筛选与排序能力不同，不能把另一 Tab 的
+// sort/source/rating_min 等参数带过去（例如 sort=rating 在模特接口会 422）。
 watch(activeKind, (kind) => {
-  router.replace({ path: '/persons', query: { ...route.query, kind } })
+  router.replace({ path: '/persons', query: { kind } })
 })
+
+// 浏览器前进/后退或直接改 query 时同步当前 Tab
+watch(
+  () => route.query.kind,
+  (kind) => {
+    activeKind.value = kind === 'model' ? 'model' : 'blogger'
+  },
+)
 </script>
 
 <template>

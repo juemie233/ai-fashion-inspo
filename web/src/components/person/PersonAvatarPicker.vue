@@ -42,6 +42,7 @@ const page = ref(1)
 const loading = ref(false)
 const submitting = ref(false)
 const selectedInspId = ref<string>('')
+let loadSeq = 0
 /** 本地上传待提交的文件（选完文件后需点「设为头像」确认） */
 const pickedFile = ref<File | null>(null)
 const pickedPreview = ref('')
@@ -51,16 +52,20 @@ const canSubmit = computed(() =>
 )
 
 async function loadMaterials(targetPage = 1) {
+  const seq = ++loadSeq
+  const requestPersonId = props.personId
   loading.value = true
   try {
-    const data = await bloggersApi.fetchInspirations(props.personId, targetPage, PAGE_SIZE)
+    const data = await bloggersApi.fetchInspirations(requestPersonId, targetPage, PAGE_SIZE)
+    if (seq !== loadSeq || props.personId !== requestPersonId) return
     items.value = data.items
     total.value = data.total
     page.value = targetPage
   } catch (e) {
+    if (seq !== loadSeq || props.personId !== requestPersonId) return
     Message.error(getApiErrorMessage(e, '加载 TA 的素材失败'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

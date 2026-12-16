@@ -720,6 +720,8 @@ async def set_detection_person(
     - 指定时写对应字段并清另一类型字段（互斥）；
     - 手动指定写 match_status='manual'（素材详情页直接展示，重扫/全库匹配不覆盖；
       仍允许用户再次修改/解除）；解除时回退为 None；
+    - 手动指定同时补建素材归属关联（与扫描审核确认同口径），保证人物素材列表与
+      人脸匹配筛选看到同一份关系；解除检测匹配不自动撤销用户已有的素材归属；
     - 已确认（锁定）记录禁止修改与解除（返回 409），解锁无入口。
     """
     det = await db.get(InspirationFaceDetection, detection_id)
@@ -746,6 +748,8 @@ async def set_detection_person(
         else:
             det.matched_model_id = person_id
             det.matched_blogger_id = None
+        # 人工重新指定说明用户已确认这张脸属于新人物，撤销此前的“不匹配”标记
+        det.match_excluded = False
     else:
         det.matched_blogger_id = None
         det.matched_model_id = None
@@ -753,6 +757,13 @@ async def set_detection_person(
     # 手动指定/解除是人工决定：标记为 manual，重扫/全库匹配不得覆盖（与
     # confirmed 的扫描审核锁定区分；manual 仍允许用户在详情页再次修改/解除）。
     det.match_status = "manual" if person_id is not None else None
+    if person_id is not None and inspiration_id is not None:
+        # 与 face_scan 确认一致：人脸归属也应进入人物素材关联，避免出现
+        # “检测已匹配但人物素材列表看不到”的分裂状态。
+        from app.services.person.services import blogger_service, model_service
+
+        service = blogger_service if person_type == "blogger" else model_service
+        await service.link(db, inspiration_id, person_id)
     await db.commit()
     return {
         "updated": True,

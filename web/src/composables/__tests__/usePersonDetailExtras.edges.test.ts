@@ -29,6 +29,13 @@ vi.mock('@/api/persons', () => ({
     fetchFaceCandidates: mocks.fetchFaceCandidates,
     registerFace: mocks.registerFace,
   },
+  modelsApi: {
+    fetchInsights: mocks.fetchInsights,
+    fetchSimilar: mocks.fetchSimilar,
+    fetchFaceCandidates: mocks.fetchFaceCandidates,
+    registerFace: mocks.registerFace,
+    enrichProfile: mocks.enrichProfile,
+  },
 }))
 
 vi.mock('@arco-design/web-vue', async () => {

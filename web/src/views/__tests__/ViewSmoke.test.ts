@@ -153,6 +153,7 @@ vi.mock('@/composables/usePersonDetailExtras', () => {
       faceRegistering: r(false),
       hasFaceCandidates: r(false),
       loadInsightsAndSimilar: vi.fn(),
+      resetExtras: vi.fn(),
       enrichProfile: vi.fn(),
       openFaceCandidates: vi.fn(),
       registerFaceFromIds: vi.fn(),

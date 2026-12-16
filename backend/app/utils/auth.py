@@ -156,6 +156,7 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     # 博主批量删除 / 头像批量清理 / 单人头像与生物特征删除：
     # 这些操作会物理删除博主行、头像文件或人脸特征，必须与单条删除同等鉴权。
     ("POST", "/api/bloggers/batch/delete"),
+    ("POST", "/api/models/batch/delete"),
     ("POST", "/api/bloggers/avatars/clear"),
     ("DELETE", "/api/bloggers/{blogger_id}/avatar"),
     ("DELETE", "/api/bloggers/{blogger_id}/face"),

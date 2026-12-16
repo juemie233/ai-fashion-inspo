@@ -179,6 +179,7 @@ const {
   faceRegistering,
   hasFaceCandidates,
   loadInsightsAndSimilar,
+  resetExtras,
   enrichProfile,
   openFaceCandidates,
   registerFaceFromIds,
@@ -285,10 +286,12 @@ watch(
 
 // 洞察/相似/人脸候选都属于「附属信息」：进页面并行拉，失败只少一块区域
 watch(
-  personId,
+  [personId, kind],
   () => {
     resetRandom()
-    if (kind.value === 'blogger') void loadInsightsAndSimilar()
+    resetExtras()
+    // 模特也有洞察数据；相似/同名只在博主详情展示（内部按 kind 跳过）
+    void loadInsightsAndSimilar()
   },
   { immediate: true },
 )
@@ -339,7 +342,12 @@ watch(
         />
 
         <!-- 人脸特征注册（模特：从照片组；博主：上传照片/素材选择） -->
-        <PersonModelFaceRegister v-if="kind === 'model'" :person-id="personId" :api="modelsApi" />
+        <PersonModelFaceRegister
+          v-if="kind === 'model'"
+          :person-id="personId"
+          :api="modelsApi"
+          @changed="onFaceChanged"
+        />
         <PersonBloggerFaceRegister
           v-if="kind === 'blogger'"
           :person-id="personId"

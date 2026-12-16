@@ -14,6 +14,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.inspiration import Inspiration
 from app.models.person import Blogger, PersonGroup
 from app.services.audit_service import record_audit_log
 from app.services.person.base import PersonConflictError, PersonNotFoundError
@@ -35,33 +36,104 @@ async def _get_blogger(db: AsyncSession, blogger_id: int) -> Blogger:
     return blogger
 
 
-async def _auto_primary_blogger_id(db: AsyncSession, group: PersonGroup) -> int:
+async def _auto_primary_blogger_id(
+    db: AsyncSession, group: PersonGroup, *, exclude_blogger_id: int | None = None
+) -> int:
     """组内主账号自动确定：素材数最多者；同数取 id 较小者（先建）。
 
     仅当未手动指定 primary_blogger_id 时调用。
     """
     from app.models.person import InspirationBlogger
 
-    stmt = (
-        select(Blogger.id, func.count(InspirationBlogger.inspiration_id).label("cnt"))
-        .outerjoin(
-            InspirationBlogger, InspirationBlogger.blogger_id == Blogger.id
+    # 与列表折叠使用同一口径：只统计未删除素材，避免把垃圾桶素材算成主账号优势。
+    active_count = (
+        select(
+            InspirationBlogger.blogger_id.label("bid"),
+            func.count(InspirationBlogger.inspiration_id).label("cnt"),
         )
+        .join(Inspiration, Inspiration.id == InspirationBlogger.inspiration_id)
+        .where(Inspiration.deleted_at.is_(None))
+        .group_by(InspirationBlogger.blogger_id)
+        .subquery()
+    )
+    stmt = (
+        select(Blogger.id, func.coalesce(active_count.c.cnt, 0).label("cnt"))
+        .outerjoin(active_count, active_count.c.bid == Blogger.id)
         .where(Blogger.person_group_id == group.id)
         .group_by(Blogger.id)
-        .order_by(func.count(InspirationBlogger.inspiration_id).desc(), Blogger.id.asc())
+        .order_by(func.coalesce(active_count.c.cnt, 0).desc(), Blogger.id.asc())
     )
+    if exclude_blogger_id is not None:
+        stmt = stmt.where(Blogger.id != exclude_blogger_id)
     row = (await db.execute(stmt)).first()
     if row is None:
         raise PersonConflictError("人物组内没有博主，无法确定主账号")
     return int(row[0])
 
 
-async def _effective_primary(db: AsyncSession, group: PersonGroup) -> int:
+async def _effective_primary(
+    db: AsyncSession, group: PersonGroup, *, exclude_blogger_id: int | None = None
+) -> int:
     """返回组当前生效的主账号 ID（手动指定优先，否则自动取素材数最多）。"""
-    if group.primary_blogger_id is not None:
-        return group.primary_blogger_id
-    return await _auto_primary_blogger_id(db, group)
+    if (
+        group.primary_blogger_id is not None
+        and group.primary_blogger_id != exclude_blogger_id
+    ):
+        exists = await db.scalar(
+            select(Blogger.id).where(
+                Blogger.id == group.primary_blogger_id,
+                Blogger.person_group_id == group.id,
+            )
+        )
+        if exists is not None:
+            return group.primary_blogger_id
+        # 历史数据里主账号可能已被移到别的组；清掉过期引用，改走自动主账号。
+        group.primary_blogger_id = None
+    return await _auto_primary_blogger_id(
+        db, group, exclude_blogger_id=exclude_blogger_id
+    )
+
+
+async def _cleanup_group_after_member_removed(
+    db: AsyncSession, group_id: int, removed_blogger_id: int
+) -> bool:
+    """成员离开/删除后清理组：仅剩 0~1 人时解散，否则修复主账号与组名。
+
+    返回是否删除了组。调用方负责提交事务。
+    """
+    group = await db.get(PersonGroup, group_id)
+    if group is None:
+        return False
+    remaining = (
+        await db.execute(
+            select(Blogger).where(
+                Blogger.person_group_id == group_id,
+                Blogger.id != removed_blogger_id,
+            )
+        )
+    ).scalars().all()
+    if len(remaining) <= 1:
+        for member in remaining:
+            member.person_group_id = None
+        await db.delete(group)
+        return True
+    if group.primary_blogger_id == removed_blogger_id:
+        group.primary_blogger_id = None
+    primary_id = await _effective_primary(
+        db, group, exclude_blogger_id=removed_blogger_id
+    )
+    primary = await _get_blogger(db, primary_id)
+    group.name = primary.name
+    return False
+
+
+async def cleanup_group_on_blogger_delete(db: AsyncSession, blogger: Blogger) -> None:
+    """博主删除前清理人物组状态（不提交，交由删除人物的事务统一提交）。"""
+    group_id = getattr(blogger, "person_group_id", None)
+    if group_id is None:
+        return
+    await _cleanup_group_after_member_removed(db, group_id, blogger.id)
+    blogger.person_group_id = None
 
 
 async def link_bloggers(
@@ -85,6 +157,7 @@ async def link_bloggers(
         raise PersonConflictError("不能把博主绑定到自身")
 
     blogger = await _get_blogger(db, blogger_id)
+    old_group_id = blogger.person_group_id
 
     if group_id is not None:
         group = await _get_group(db, group_id)
@@ -106,6 +179,9 @@ async def link_bloggers(
             target.person_group_id = group.id
 
     blogger.person_group_id = group.id
+    if old_group_id is not None and old_group_id != group.id:
+        await db.flush()
+        await _cleanup_group_after_member_removed(db, old_group_id, blogger.id)
     # 组名默认取当前主账号名（主账号可能因并入变化，在提交前刷新）
     primary_id = await _effective_primary(db, group)
     primary = await _get_blogger(db, primary_id)
@@ -144,25 +220,12 @@ async def unlink_blogger(db: AsyncSession, blogger_id: int) -> dict:
 
     group = await _get_group(db, blogger.person_group_id)
     blogger.person_group_id = None
-    # 组内剩余账号数
-    remaining = (
-        await db.execute(
-            select(Blogger.id).where(Blogger.person_group_id == group.id)
-        )
-    ).scalars().all()
-    removed_group_id: int | None = None
-    if len(remaining) <= 1:
-        # 组内只剩自己（或已空）：删组，剩余账号回退独立
-        removed_group_id = group.id
-        await db.delete(group)
-    else:
-        # 手动主账号若正是被解绑者：清空，恢复自动
-        if group.primary_blogger_id == blogger_id:
-            group.primary_blogger_id = None
-        # 组名随主账号刷新
-        primary_id = await _effective_primary(db, group)
-        primary = await _get_blogger(db, primary_id)
-        group.name = primary.name
+    await db.flush()
+    removed_group_id: int | None = (
+        group.id
+        if await _cleanup_group_after_member_removed(db, group.id, blogger_id)
+        else None
+    )
 
     await db.commit()
     await record_audit_log(

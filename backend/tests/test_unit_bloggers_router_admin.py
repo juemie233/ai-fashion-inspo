@@ -240,17 +240,19 @@ class TestDetailEndpoints:
         async def _get(_db, _id):
             return SimpleNamespace(id=1, name="甲")
 
-        async def _count(_db, _id):
-            return 42
+        async def _stats(_db, _id):
+            return (42, None, 0, 0)
 
         async def _profile(_db, _id):
             return {"tags": ["法式"]}
 
         monkeypatch.setattr(blogger_service, "get", _get)
-        monkeypatch.setattr(blogger_service, "count_inspirations", _count)
+        monkeypatch.setattr(blogger_service, "inspiration_stats", _stats)
         monkeypatch.setattr(blogger_service, "style_profile", _profile)
         monkeypatch.setattr(
-            blogger_service, "_to_dict", lambda blogger, count: {"id": blogger.id, "count": count}
+            blogger_service,
+            "_to_dict",
+            lambda blogger, count, *args: {"id": blogger.id, "count": count},
         )
 
         result = await bloggers_router.get_blogger(1, db=None)

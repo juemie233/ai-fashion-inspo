@@ -14,6 +14,7 @@ import { usePersonBatch } from '../usePersonBatch'
 const mocks = vi.hoisted(() => ({
   batchPromote: vi.fn(),
   batchDelete: vi.fn(),
+  modelBatchDelete: vi.fn(),
   clearAvatars: vi.fn(),
   avatarCoverage: vi.fn(),
   duplicateNames: vi.fn(),
@@ -28,6 +29,9 @@ vi.mock('@/api/persons', () => ({
     avatarCoverage: mocks.avatarCoverage,
     duplicateNames: mocks.duplicateNames,
     linkGroup: mocks.linkGroup,
+  },
+  modelsApi: {
+    batchDelete: mocks.modelBatchDelete,
   },
 }))
 
@@ -129,6 +133,21 @@ describe('usePersonBatch', () => {
     const batch = usePersonBatch('model', vi.fn())
     await batch.loadCoverage()
     expect(mocks.avatarCoverage).not.toHaveBeenCalled()
+  })
+
+  it('模特批量删除调用模特接口，不误删博主', async () => {
+    mocks.modelBatchDelete.mockResolvedValue({
+      deleted: 2,
+      blocked: [{ id: 8, name: '有素材模特', reason: '该模特下仍有 1 个素材关联，无法删除' }],
+    })
+    const batch = usePersonBatch('model', vi.fn())
+    batch.onSelectionChange([8, 9, 10])
+
+    await batch.batchDelete()
+
+    expect(mocks.modelBatchDelete).toHaveBeenCalledWith([8, 9, 10])
+    expect(mocks.batchDelete).not.toHaveBeenCalled()
+    expect(batch.selectedCount.value).toBe(0)
   })
 
   it('同名合并：以素材最多者为组主，其余逐个并入，成功后从列表移除该组', async () => {

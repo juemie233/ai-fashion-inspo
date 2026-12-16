@@ -154,6 +154,7 @@ async def create_blogger(data: BloggerCreate, db: AsyncSession = Depends(get_db)
         profile_url=data.profile_url,
         avatar_path=data.avatar_path,
         bio=data.bio,
+        face_match_threshold=data.face_match_threshold,
     )
 
 
@@ -540,9 +541,13 @@ async def get_blogger(blogger_id: int, db: AsyncSession = Depends(get_db)) -> di
     """获取博主详情（含素材数与风格画像）。"""
     blogger = await blogger_service.get(db, blogger_id)
 
-    count = await blogger_service.count_inspirations(db, blogger_id)
+    count, last_at, rating_sum, rated_count = await blogger_service.inspiration_stats(
+        db, blogger_id
+    )
     profile = await blogger_service.style_profile(db, blogger_id)
-    base = blogger_service._to_dict(blogger, count)
+    base = blogger_service._to_dict(
+        blogger, count, last_at, rating_sum, rated_count
+    )
     return {**base, "style_profile": profile}
 
 
@@ -679,7 +684,26 @@ async def set_blogger_avatar_api(
         raise HTTPException(status_code=400, detail="请二选一：从素材里选一张，或上传一张照片")
 
     if file is not None:
-        data = await file.read()
+        from app.services.file_service import resolve_size_limit
+
+        size_limit = resolve_size_limit(file.content_type)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > size_limit:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"文件超过大小限制"
+                        f"（{size_limit // (1024 * 1024)}MB，按媒体类型配置）"
+                    ),
+                )
+            chunks.append(chunk)
+        data = b"".join(chunks)
         if not data:
             raise HTTPException(status_code=400, detail="上传的文件为空")
         return await set_blogger_avatar(db, blogger_id, data, source="upload")
@@ -972,7 +996,28 @@ async def bind_uploaded_face_api(
     """
     import asyncio
 
+    from sqlalchemy import select
+
+    from app.models.inspiration import NOT_DELETED, Inspiration
+    from app.models.person import InspirationBlogger
+
     from app.services.blogger_face import run_upload_face_bind
+
+    # 只允许绑定已经归属该博主的素材，避免任意粉丝/第三方素材被锁定成该博主。
+    blogger = await blogger_service.get(db, blogger_id)
+    owned = await db.scalar(
+        select(Inspiration.id)
+        .join(InspirationBlogger, InspirationBlogger.inspiration_id == Inspiration.id)
+        .where(
+            Inspiration.id == inspiration_id,
+            InspirationBlogger.blogger_id == blogger.id,
+            NOT_DELETED,
+        )
+    )
+    if owned is None:
+        raise HTTPException(
+            status_code=400, detail="该素材不存在、已删除或不属于该博主"
+        )
 
     # 素材归属绑定由上传链路单独完成；此处仅触发人脸绑定后台任务
     asyncio.create_task(run_upload_face_bind(inspiration_id, blogger_id))

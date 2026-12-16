@@ -256,6 +256,23 @@ describe('useBloggerEnrich', () => {
       expect(mocks.onFinished).toHaveBeenCalled()
     })
 
+    it('运行中关闭弹窗会停止轮询，不再请求任务状态', async () => {
+      const api = setup()
+      await api.openEnrichModal()
+      mocks.get.mockResolvedValue({ data: taskState('running') })
+
+      const running = api.startEnrich()
+      await flush()
+      expect(mocks.get).toHaveBeenCalledTimes(1)
+
+      api.closeEnrich()
+      await vi.advanceTimersByTimeAsync(4000)
+      await running
+
+      expect(mocks.get).toHaveBeenCalledTimes(1)
+      expect(api.enrichBusy).toBe(false)
+    })
+
     it('loadSkipList 成功写入，失败静默', async () => {
       const api = setup()
       await api.loadSkipList()

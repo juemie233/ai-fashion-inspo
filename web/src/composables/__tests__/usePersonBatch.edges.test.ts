@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   batchPromote: vi.fn(),
   batchDelete: vi.fn(),
+  modelBatchDelete: vi.fn(),
   clearAvatars: vi.fn(),
   avatarCoverage: vi.fn(),
   duplicateNames: vi.fn(),
@@ -30,6 +31,9 @@ vi.mock('@/api/persons', () => ({
     avatarCoverage: mocks.avatarCoverage,
     duplicateNames: mocks.duplicateNames,
     linkGroup: mocks.linkGroup,
+  },
+  modelsApi: {
+    batchDelete: mocks.modelBatchDelete,
   },
 }))
 

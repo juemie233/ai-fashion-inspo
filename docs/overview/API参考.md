@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-16，共 27 个模块 / 365 个端点）。
+> **状态**：自动生成（2026-12-16，共 27 个模块 / 372 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -28,7 +28,7 @@
 | [generate](#generate) | `/api/generate` | 17 |
 | [health](#health) | `/api/health` | 1 |
 | [inspirations](#inspirations) | `/api/inspirations` | 31 |
-| [models](#models) | `/api/models` | 19 |
+| [models](#models) | `/api/models` | 26 |
 | [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
 | [scraper](#scraper) | `/api/scraper` | 47 |
@@ -409,12 +409,19 @@
 | `GET` | `/api/models` | `list_models` | 分页获取模特列表，支持名称搜索、平台筛选。 |
 | `POST` | `/api/models` | `create_model` | 创建职业模特。 |
 | `GET` | `/api/models/ip-stats` | `model_ip_stats` | 按 IP 属地分组统计模特数量（空属地归入「未知」），与博主统计对称。 |
+| `GET` | `/api/models/stats` | `model_stats` | 模特数量统计：总数 + 各平台分布（与博主统计同口径）。 |
 | `GET` | `/api/models/top` | `top_models` | 按素材数倒序返回热门模特排行。 |
 | `GET` | `/api/models/suggestions` | `suggest_models` | 按名称模糊匹配模特（用于前端选择去重）。 |
+| `POST` | `/api/models/batch/delete` | `batch_delete_models_api` | 批量删除职业模特（逐条校验关联素材，有关联的进入 blocked 并给出原因）。 |
 | `GET` | `/api/models/{model_id}` | `get_model` | 获取模特详情（含素材数与风格画像）。 |
 | `PATCH` | `/api/models/{model_id}` | `update_model` | 更新模特信息（部分更新；显式传 null 的字段会被清空）。 |
 | `DELETE` | `/api/models/{model_id}` | `delete_model` | 删除模特：仅当该模特无关联素材时允许删除，否则返回 400。 |
-| `GET` | `/api/models/{model_id}/inspirations` | `model_inspirations` | 获取该模特的素材列表（分页 + 排序，排除软删除素材）。 |
+| `GET` | `/api/models/{model_id}/inspirations` | `model_inspirations` | 获取该模特的素材列表（分页 + 排序 + 筛选，排除软删除素材）。 |
+| `GET` | `/api/models/{model_id}/random` | `model_random_inspirations` | 随机取该模特的若干素材（筛选口径与 /inspirations 完全一致）。 |
+| `GET` | `/api/models/{model_id}/works` | `model_works` | 按「作品」分组分页（与博主作品视图同口径，无作品 ID 的素材自成一组）。 |
+| `GET` | `/api/models/{model_id}/insights` | `model_insights` | 人物洞察：近 12 个月新增、质量构成、媒体构成、首末素材时间。 |
+| `GET` | `/api/models/{model_id}/similar` | `model_similar` | 风格相近的模特（同类型人物标签余弦相似度）。 |
+| `GET` | `/api/models/{model_id}/face-candidates` | `model_face_candidates` | 模特的注册候选（已匹配素材 + 未匹配候选脸簇）。 |
 | `POST` | `/api/models/{model_id}/generate-bio` | `generate_model_bio` | 根据该模特的标签画像调用本地大模型生成一段简介（不自动入库，由前端确认后保存）。 |
 | `GET` | `/api/models/{model_id}/photo-sets` | `list_photo_sets` | 分页获取模特照片组（含照片数与封面）。 |
 | `POST` | `/api/models/{model_id}/photo-sets` | `create_photo_set` | 创建模特照片组（组名缺省回退「未命名照片组」）。 |

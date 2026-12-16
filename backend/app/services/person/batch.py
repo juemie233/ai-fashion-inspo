@@ -21,11 +21,16 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.inspiration import NOT_DELETED, Inspiration
-from app.models.person import Blogger, InspirationBlogger
+from app.models.person import Blogger, InspirationBlogger, Model
 from app.services.audit_service import record_audit_log
 from app.services.person.avatar import delete_avatar_file
-from app.services.person.base import PersonHasInspirationsError, PersonNotFoundError
-from app.services.person.services import blogger_service
+from app.services.person.base import (
+    PersonHasInspirationsError,
+    PersonNotFoundError,
+    PersonServiceBase,
+)
+from app.services.person.services import blogger_service, model_service
+from app.utils.time import format_utc
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +101,36 @@ async def batch_promote(db: AsyncSession, blogger_ids: list[int]) -> dict:
     return {"promoted": promoted, "skipped": skipped}
 
 
+async def _batch_delete_persons(
+    db: AsyncSession,
+    person_ids: list[int],
+    *,
+    person_model: type[Blogger] | type[Model],
+    service: PersonServiceBase,
+    label: str,
+) -> dict:
+    """按主体类型批量删除（逐条走单条删除校验，避免绕过关联素材保护）。"""
+    deleted = 0
+    blocked: list[dict] = []
+    for person_id in person_ids:
+        person = await db.get(person_model, person_id)
+        name = person.name if person is not None else f"# {person_id}"
+        try:
+            await service.delete(db, person_id)
+            deleted += 1
+        except PersonHasInspirationsError as exc:
+            await db.rollback()
+            blocked.append({"id": person_id, "name": name, "reason": str(exc)})
+        except PersonNotFoundError:
+            await db.rollback()
+            blocked.append({"id": person_id, "name": name, "reason": f"{label}不存在"})
+        except Exception as exc:  # noqa: BLE001 —— 单条失败不阻塞整批
+            await db.rollback()
+            logger.warning(f"批量删除{label} #{person_id} 失败：{exc}")
+            blocked.append({"id": person_id, "name": name, "reason": f"删除失败：{exc}"})
+    return {"deleted": deleted, "blocked": blocked}
+
+
 async def batch_delete(db: AsyncSession, blogger_ids: list[int]) -> dict:
     """批量删除博主（**逐条走单条删除的校验**：有素材关联的一律拒绝）。
 
@@ -106,25 +141,24 @@ async def batch_delete(db: AsyncSession, blogger_ids: list[int]) -> dict:
     Returns:
         ``{"deleted": 成功数, "blocked": [{"id", "name", "reason"}]}``。
     """
-    deleted = 0
-    blocked: list[dict] = []
-    for blogger_id in blogger_ids:
-        blogger = await db.get(Blogger, blogger_id)
-        name = blogger.name if blogger is not None else f"# {blogger_id}"
-        try:
-            await blogger_service.delete(db, blogger_id)
-            deleted += 1
-        except PersonHasInspirationsError as exc:
-            await db.rollback()
-            blocked.append({"id": blogger_id, "name": name, "reason": str(exc)})
-        except PersonNotFoundError:
-            await db.rollback()
-            blocked.append({"id": blogger_id, "name": name, "reason": "博主不存在"})
-        except Exception as exc:  # noqa: BLE001 —— 单条失败不阻塞整批
-            await db.rollback()
-            logger.warning(f"批量删除博主 #{blogger_id} 失败：{exc}")
-            blocked.append({"id": blogger_id, "name": name, "reason": f"删除失败：{exc}"})
-    return {"deleted": deleted, "blocked": blocked}
+    return await _batch_delete_persons(
+        db,
+        blogger_ids,
+        person_model=Blogger,
+        service=blogger_service,
+        label="博主",
+    )
+
+
+async def batch_delete_models(db: AsyncSession, model_ids: list[int]) -> dict:
+    """批量删除职业模特（逐条走单条删除校验；有素材关联的一律拒绝）。"""
+    return await _batch_delete_persons(
+        db,
+        model_ids,
+        person_model=Model,
+        service=model_service,
+        label="模特",
+    )
 
 
 async def avatar_coverage(db: AsyncSession) -> dict:
@@ -255,7 +289,7 @@ async def duplicate_name_groups(db: AsyncSession) -> list[dict]:
                 "source": source,
                 "person_group_id": group_id,
                 "profile_url": profile_url,
-                "created_at": created_at,
+                "created_at": format_utc(created_at),
                 "inspiration_count": int(cnt or 0),
             }
         )
@@ -278,6 +312,7 @@ __all__ = [
     "AUTO_BLOGGER_SOURCE",
     "avatar_coverage",
     "batch_delete",
+    "batch_delete_models",
     "batch_promote",
     "clear_avatars",
     "duplicate_name_groups",

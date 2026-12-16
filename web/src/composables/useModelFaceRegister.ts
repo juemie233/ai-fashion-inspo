@@ -8,9 +8,11 @@ import { modelsApi, type ModelFaceStatus } from '@/api/persons'
 interface Options {
   personId: Ref<number>
   api: ComputedRef<typeof modelsApi>
+  /** 注册成功后通知父级刷新人物详情/头部状态 */
+  onChanged?: () => void
 }
 
-export function useModelFaceRegister({ personId, api }: Options) {
+export function useModelFaceRegister({ personId, api, onChanged }: Options) {
   const modelFaceStatus = ref<ModelFaceStatus | null>(null)
   const modelFaceBusy = ref(false)
   let statusSeq = 0
@@ -48,6 +50,7 @@ export function useModelFaceRegister({ personId, api }: Options) {
       }
       const warningText = r.warnings?.length ? `，${r.warnings.length} 条照片跳过警告` : ''
       Message.success(`已从照片组注册人脸（使用 ${r.photos_used ?? 0} 张高质量照片${warningText}）`)
+      onChanged?.()
     } catch (e) {
       // 旧模特的失败也属于过期响应：不能在新模特的页面上弹旧错误
       if (seq !== registerSeq || personId.value !== requestPersonId) return

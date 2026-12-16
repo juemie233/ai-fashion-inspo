@@ -10,10 +10,12 @@ const props = defineProps<{
   personId: number
   api: typeof modelsApi
 }>()
+const emit = defineEmits<{ (e: 'changed'): void }>()
 
 const { modelFaceStatus, modelFaceBusy, handleRegisterModelFace } = useModelFaceRegister({
   personId: computed(() => props.personId),
   api: computed(() => props.api),
+  onChanged: () => emit('changed'),
 })
 
 // 子服务离线时事前提示并禁用注册（与扫描页共用同一次探测）

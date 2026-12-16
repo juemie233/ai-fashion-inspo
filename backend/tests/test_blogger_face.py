@@ -839,9 +839,11 @@ async def test_upload_bind_face_low_confidence_not_locked(client, upload, create
     assert dets[0]["match_status"] is None
 
 
-def test_bind_face_endpoint_accepts(client, create_blogger, monkeypatch):
+def test_bind_face_endpoint_accepts(client, create_blogger, upload, monkeypatch):
     """接口触发：POST /bloggers/{id}/bind-face/{inspiration_id} 返回 200（后台异步）。"""
     blogger = create_blogger(name="接口博主")
+    insp_id = upload().json()["id"]
+    client.post(f"/api/inspirations/{insp_id}/bloggers", json={"person_ids": [blogger["id"]]})
     # 路由内 from app.services.blogger_face import run_upload_face_bind；
     # patch 模块属性，避免后台真实调用人脸服务
     async def _noop(insp_id: str, bid: int) -> None:
@@ -850,7 +852,7 @@ def test_bind_face_endpoint_accepts(client, create_blogger, monkeypatch):
     monkeypatch.setattr(
         "app.services.blogger_face.run_upload_face_bind", _noop
     )
-    r = client.post(f"/api/bloggers/{blogger['id']}/bind-face/not-a-real-insp")
+    r = client.post(f"/api/bloggers/{blogger['id']}/bind-face/{insp_id}")
     assert r.status_code == 200, r.text
     assert r.json()["message"] == "已提交人脸绑定任务（后台异步执行）"
 

@@ -7,7 +7,7 @@
  * 人物组（方案 B，仅博主）：同组折叠为一条主记录（多平台徽标），
  * 展开行显示组内其余账号；展开/绑定操作在 usePersonList 中实现。 */
 
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Person } from '@shared/types/person'
 import { usePersonList } from '@/composables/usePersonList'
 import { useBloggerImport } from '@/composables/useBloggerImport'
@@ -104,6 +104,22 @@ const {
 onMounted(() => {
   void loadCoverage()
 })
+
+// 翻页/筛选/排序后列表内容已变，清空选择，避免批量操作作用到不可见的旧选中项。
+watch(
+  () => [
+    store.page,
+    store.search,
+    store.platform,
+    store.source,
+    store.sort,
+    store.order,
+    store.sort2,
+    store.order2,
+    store.ratingMin,
+  ],
+  () => clearSelection(),
+)
 
 onBeforeUnmount(stopAvatarFill)
 

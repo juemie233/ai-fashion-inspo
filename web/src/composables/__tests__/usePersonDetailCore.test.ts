@@ -225,26 +225,59 @@ describe('usePersonDetail（核心）', () => {
       expect(mocks.fetchDetail).not.toHaveBeenCalled()
     })
 
-    it('成功：拉详情后并发拉素材与照片组', async () => {
+    it('成功：博主详情拉素材，不误请求模特照片组接口', async () => {
       const api = setup()
 
       await api.loadDetail()
 
       expect(api.detail.value?.name).toBe('测试博主')
       expect(mocks.fetchInspirations).toHaveBeenCalled()
-      expect(mocks.fetchModelPhotoSets).toHaveBeenCalled()
+      expect(mocks.fetchModelPhotoSets).not.toHaveBeenCalled()
       expect(api.loading.value).toBe(false)
+    })
+
+    it('成功：模特详情会加载照片组', async () => {
+      mocks.state.query = { kind: 'model' }
+      const api = setup()
+
+      await api.loadDetail()
+
+      expect(api.detail.value?.name).toBe('测试博主')
+      expect(mocks.fetchInspirations).toHaveBeenCalled()
+      expect(mocks.fetchModelPhotoSets).toHaveBeenCalledWith(7, 1, 50)
     })
 
     it('详情失败提示且 loading 复位，不再拉列表', async () => {
       mocks.fetchDetail.mockRejectedValue(new Error('404'))
       const api = setup()
+      api.detail.value = detailPayload() as never
 
       await api.loadDetail()
 
       expect(mocks.message.error).toHaveBeenCalledWith('加载人物详情失败')
       expect(api.loading.value).toBe(false)
+      expect(api.detail.value).toBeNull()
       expect(mocks.fetchInspirations).not.toHaveBeenCalled()
+    })
+
+    it('连续加载时旧详情响应不覆盖较新的详情', async () => {
+      const pending: { resolve?: (value: unknown) => void } = {}
+      mocks.fetchDetail
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              pending.resolve = resolve
+            }),
+        )
+        .mockResolvedValueOnce(detailPayload({ name: '新详情' }))
+      const api = setup()
+
+      const oldRequest = api.loadDetail()
+      await api.loadDetail()
+      pending.resolve?.(detailPayload({ name: '旧详情' }))
+      await oldRequest
+
+      expect(api.detail.value?.name).toBe('新详情')
     })
   })
 
@@ -397,6 +430,7 @@ describe('usePersonDetail（核心）', () => {
     })
 
     it('点组打开灯箱；加载失败提示', async () => {
+      mocks.state.query = { kind: 'model' }
       mocks.fetchModelPhotoSet.mockResolvedValue({
         photos: [{ file_path: 'person_photos/a.jpg' }],
       })
@@ -413,6 +447,7 @@ describe('usePersonDetail（核心）', () => {
     })
 
     it('删除照片组：成功提示并刷新；失败提示', async () => {
+      mocks.state.query = { kind: 'model' }
       const api = setup()
       await api.handleDeletePhotoSet({ id: 2, name: '夏日' } as never)
       expect(mocks.deleteModelPhotoSet).toHaveBeenCalledWith(7, 2)
@@ -452,6 +487,40 @@ describe('usePersonDetail（核心）', () => {
 
       api.goSearchByTag('法式')
       expect(mocks.router.push).toHaveBeenCalledWith({ path: '/search', query: { q: '法式' } })
+    })
+
+    it('返回列表保留来源/两级排序/评分筛选等完整上下文', () => {
+      mocks.state.query = {
+        kind: 'blogger',
+        page: '2',
+        q: '法式',
+        platform: '小红书',
+        source: 'auto_collect',
+        sort: 'count',
+        order: 'asc',
+        sort2: 'rating',
+        order2: 'desc',
+        rating_min: '4',
+      }
+      const api = setup()
+
+      api.backToList()
+
+      expect(mocks.router.push).toHaveBeenCalledWith({
+        path: '/persons',
+        query: {
+          kind: 'blogger',
+          page: '2',
+          q: '法式',
+          platform: '小红书',
+          source: 'auto_collect',
+          sort: 'count',
+          order: 'asc',
+          sort2: 'rating',
+          order2: 'desc',
+          rating_min: '4',
+        },
+      })
     })
 
     it('删除人物：成功提示并回列表；失败提示', async () => {

@@ -9,6 +9,7 @@ import { createPersonApi } from './personBase'
 
 import type { AxiosProgressEvent } from 'axios'
 import type {
+  BatchDeleteResult,
   ModelPhoto,
   ModelPhotoSet,
   ModelPhotoSetDetail,
@@ -18,6 +19,12 @@ import type {
 
 export const modelsApi = {
   ...createPersonApi('models'),
+
+  /** 批量删除职业模特（有素材关联的会被挡下，进 blocked 并给出原因） */
+  async batchDelete(ids: number[]): Promise<BatchDeleteResult> {
+    const { data } = await apiClient.post<BatchDeleteResult>('/models/batch/delete', { ids })
+    return data
+  },
 
   /** 从写真照片组注册/重新注册模特人脸特征（Top-K 平均池化，默认 5 张） */
   async registerFace(id: number, topK: number = 5): Promise<ModelFaceRegisterResult> {

@@ -272,7 +272,9 @@ async def list_missing_profile_bloggers(
                 Blogger.platform == "xiaohongshu",
                 or_(
                     Blogger.profile_url.is_(None),
+                    Blogger.profile_url == "",
                     Blogger.platform_user_id.is_(None),
+                    Blogger.platform_user_id == "",
                 ),
             ),
             and_(

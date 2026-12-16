@@ -275,4 +275,25 @@ describe('useBloggerFaceRegister 竞态补缺', () => {
       expect(mocks.message.error).not.toHaveBeenCalled()
     })
   })
+
+  describe('注册/注销请求竞态', () => {
+    it('注册请求在途切人：旧结果不写回新人物、不弹旧提示', async () => {
+      const pending = deferred<{ message: string; photos_used: number }>()
+      mocks.registerFace.mockReturnValueOnce(pending.promise)
+      const { reg, personId } = setup(1)
+      await flush()
+      reg.selectedFaceInspIds.value = new Set(['a1'])
+
+      const request = reg.handleRegisterFace()
+      personId.value = 2
+      await nextTick()
+      pending.resolve({ message: 'ok', photos_used: 1 })
+      await request
+
+      expect(mocks.message.success).not.toHaveBeenCalled()
+      expect(reg.faceUploading.value).toBe(false)
+      expect(reg.selectedFaceInspIds.value.size).toBe(0)
+      expect(mocks.fetchFaceStatus).toHaveBeenLastCalledWith(2)
+    })
+  })
 })

@@ -243,7 +243,7 @@ interface BatchPromoteResult {
 }
 
 /** 批量删除结果（有素材关联的会进 blocked 并给出原因；仅本模块使用） */
-interface BatchDeleteResult {
+export interface BatchDeleteResult {
   deleted: number
   blocked: PersonBatchSkip[]
 }

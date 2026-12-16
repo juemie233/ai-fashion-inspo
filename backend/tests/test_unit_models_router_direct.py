@@ -87,7 +87,17 @@ async def _model_inspirations(
     model_id: int, page: int = 1, size: int = 20, sort: str = "newest"
 ):
     return await _call(
-        models_router.model_inspirations, model_id, page=page, size=size, sort=sort
+        models_router.model_inspirations,
+        model_id,
+        page=page,
+        size=size,
+        sort=sort,
+        media_type=None,
+        quality_status=None,
+        tag_name=None,
+        rating_min=None,
+        favorite=False,
+        face_matched=False,
     )
 
 

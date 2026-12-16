@@ -5,7 +5,7 @@
  * 1. 未在组：输入目标博主名搜索 → 选中 → 「绑定为同一人」；
  * 2. 已在组：展示组内全部账号 + 「设为默认展示」（切主）+ 「移出本组」（解绑）。 */
 
-import { onMounted, ref } from 'vue'
+import { ref, watch } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { bloggersApi, type PersonGroupInfo } from '@/api/persons'
@@ -22,6 +22,7 @@ const emit = defineEmits<{
 /** 组信息（person_group_id 非空时加载） */
 const groupInfo = ref<PersonGroupInfo | null>(null)
 const loadingGroup = ref(false)
+let loadSeq = 0
 
 // ── 绑定：搜索目标博主 ──
 const bindVisible = ref(false)
@@ -35,16 +36,22 @@ const inGroup = () => props.person.person_group_id != null
 async function loadGroupInfo() {
   const gid = props.person.person_group_id
   if (gid == null) {
+    loadSeq += 1
     groupInfo.value = null
     return
   }
+  const seq = ++loadSeq
   loadingGroup.value = true
   try {
-    groupInfo.value = await bloggersApi.fetchGroupInfo(gid)
+    const data = await bloggersApi.fetchGroupInfo(gid)
+    if (seq !== loadSeq || props.person.person_group_id !== gid) return
+    groupInfo.value = data
   } catch (e) {
+    if (seq !== loadSeq || props.person.person_group_id !== gid) return
+    groupInfo.value = null
     Message.error(getApiErrorMessage(e, '加载人物组信息失败'))
   } finally {
-    loadingGroup.value = false
+    if (seq === loadSeq) loadingGroup.value = false
   }
 }
 
@@ -122,9 +129,13 @@ async function setPrimary(bloggerId: number) {
   }
 }
 
-onMounted(() => {
-  loadGroupInfo()
-})
+watch(
+  () => [props.person.id, props.person.person_group_id],
+  () => {
+    void loadGroupInfo()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
