@@ -19,15 +19,20 @@ import { useStyles, useTheme } from '../hooks/useTheme'
 import type { Theme } from '../constants/theme'
 import type { ListFilter, SortKey } from '../services/api'
 import { RATING_FILTERS, type RatingFilterKey } from '../utils/rating'
+import { sourceFilterLabel, type SourceFilterKey } from '../utils/sourceFilter'
 
 interface Props {
   filter: ListFilter
   sort: SortKey
   /** 评分筛选（与基础胶囊正交，可叠加） */
   ratingFilter: RatingFilterKey
+  /** 来源筛选（与基础胶囊、评分筛选正交，可叠加） */
+  sourceFilter: SourceFilterKey
   onFilter: (filter: ListFilter) => void
   /** 切换评分筛选；再点一次当前项 = 取消（'all'） */
   onRating: (key: RatingFilterKey) => void
+  /** 打开展示来源筛选弹层（含「AI 生成」等全部来源） */
+  onOpenSource: () => void
   /** 打开排序弹层 */
   onOpenSort: () => void
 }
@@ -36,8 +41,10 @@ export default function FilterBar({
   filter,
   sort,
   ratingFilter,
+  sourceFilter,
   onFilter,
   onRating,
+  onOpenSource,
   onOpenSort,
 }: Props) {
   const theme = useTheme()
@@ -73,6 +80,15 @@ export default function FilterBar({
             onPress={() => onRating(option.key === ratingFilter ? 'all' : option.key)}
           />
         ))}
+
+        {/* 来源筛选（含「AI 生成」）：9 个选项放不下胶囊行，入口打开底部弹层 */}
+        <View style={styles.groupDivider} />
+        <Chip
+          testID="source-filter-open"
+          label={sourceFilter === 'all' ? '来源' : sourceFilterLabel(sourceFilter)}
+          selected={sourceFilter !== 'all'}
+          onPress={onOpenSource}
+        />
       </ScrollView>
 
       <Pressable

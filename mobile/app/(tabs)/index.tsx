@@ -30,6 +30,7 @@ import FilterBar from '../../components/FilterBar'
 import SelectionBar from '../../components/SelectionBar'
 import CollectionPicker from '../../components/CollectionPicker'
 import SortSheet from '../../components/SortSheet'
+import SourceFilterSheet from '../../components/SourceFilterSheet'
 import RatingSheet from '../../components/RatingSheet'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
@@ -49,6 +50,7 @@ import {
   type SortKey,
 } from '../../services/api'
 import { sourceLabel } from '../../utils/sourceLabel'
+import { sourceFilterLabel } from '../../utils/sourceFilter'
 import { dominantColor } from '../../utils/dominantColor'
 import { gridColumns } from '../../utils/layout'
 import { Image } from 'expo-image'
@@ -92,6 +94,8 @@ export default function GalleryScreen() {
     setSort,
     ratingFilter,
     setRatingFilter,
+    sourceFilter,
+    setSourceFilter,
     rateItem,
     batchFavorite,
     batchTrash,
@@ -106,6 +110,8 @@ export default function GalleryScreen() {
   const [selected, setSelected] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [sortOpen, setSortOpen] = useState(false)
+  /** 来源筛选弹层（含「AI 生成」） */
+  const [sourceSheetOpen, setSourceSheetOpen] = useState(false)
   /** 批量打星弹层 */
   const [ratingSheetOpen, setRatingSheetOpen] = useState(false)
   const [snackbar, setSnackbar] = useState('')
@@ -127,7 +133,7 @@ export default function GalleryScreen() {
   useEffect(() => {
     setSelected([])
     setSelectionMode(false)
-  }, [filter, sort])
+  }, [filter, sort, ratingFilter, sourceFilter])
 
   // 弱网/离线（P1）：成功就写首页缓存；失败且列表为空就回退到缓存，并挂一条离线横幅
   useEffect(() => {
@@ -138,7 +144,9 @@ export default function GalleryScreen() {
       if (items.length > 0) {
         setOfflineEntry(null)
         // 只有「默认视图」才值得写入缓存（非默认筛选的列表不缓存）
-        if (shouldCache(filter, sort)) void saveGalleryCache(items, total)
+        if (shouldCache(filter, sort) && ratingFilter === 'all' && sourceFilter === 'all') {
+          void saveGalleryCache(items, total)
+        }
       }
       return
     }
@@ -150,7 +158,7 @@ export default function GalleryScreen() {
     return () => {
       alive = false
     }
-  }, [loading, error, items, total, filter, sort])
+  }, [loading, error, items, total, filter, sort, ratingFilter, sourceFilter])
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true)
@@ -374,13 +382,19 @@ export default function GalleryScreen() {
   }
 
   /** 空态文案随筛选条件区分（保留原有语义） */
-  const emptyTitle = filter.is_favorite
-    ? '还没有收藏的素材'
-    : filter.tag_status === 'untagged'
-      ? '没有未标注的素材'
-      : filter.tag_status === 'tagged'
-        ? '还没有已标注的素材'
-        : '还没有素材'
+  const hasBaseFilter = Boolean(filter.is_favorite || filter.tag_status)
+  const emptyTitle =
+    sourceFilter !== 'all'
+      ? hasBaseFilter
+        ? '没有符合当前筛选的素材'
+        : `没有「${sourceFilterLabel(sourceFilter)}」来源的素材`
+      : filter.is_favorite
+        ? '还没有收藏的素材'
+        : filter.tag_status === 'untagged'
+          ? '没有未标注的素材'
+          : filter.tag_status === 'tagged'
+            ? '还没有已标注的素材'
+            : '还没有素材'
 
   /** 列表实际渲染的数据：接口数据优先，断网时退化到缓存 */
   const displayItems = items.length > 0 ? items : (offlineEntry?.items ?? [])
@@ -430,8 +444,10 @@ export default function GalleryScreen() {
         filter={filter}
         sort={sort}
         ratingFilter={ratingFilter}
+        sourceFilter={sourceFilter}
         onFilter={(next) => void setFilter(next)}
         onRating={(key) => void setRatingFilter(key)}
+        onOpenSource={() => setSourceSheetOpen(true)}
         onOpenSort={() => setSortOpen(true)}
       />
 
@@ -536,6 +552,17 @@ export default function GalleryScreen() {
         onPick={(next: SortKey) => {
           setSortOpen(false)
           void setSort(next)
+        }}
+      />
+
+      {/* 来源筛选（含「AI 生成」）：与基础胶囊、评分筛选正交叠加 */}
+      <SourceFilterSheet
+        visible={sourceSheetOpen}
+        value={sourceFilter}
+        onClose={() => setSourceSheetOpen(false)}
+        onPick={(next) => {
+          setSourceSheetOpen(false)
+          void setSourceFilter(next)
         }}
       />
 

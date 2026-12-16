@@ -16,6 +16,7 @@ import {
   type SortKey,
 } from '../services/api'
 import { mergeRatingFilter, type RatingFilterKey } from '../utils/rating'
+import { mergeSourceFilter, type SourceFilterKey } from '../utils/sourceFilter'
 import { logger } from '../utils/logger'
 
 interface InspirationState {
@@ -39,12 +40,16 @@ interface InspirationState {
   sort: SortKey
   /** 评分筛选（与基础筛选正交，可叠加；'all' = 不限） */
   ratingFilter: RatingFilterKey
+  /** 来源筛选（与基础筛选/评分筛选正交，可叠加；'all' = 不限） */
+  sourceFilter: SourceFilterKey
   /** 修改筛选（整体替换条件，自动重新拉第一页） */
   setFilter: (filter: ListFilter) => Promise<void>
   /** 修改排序（自动重新拉第一页） */
   setSort: (sort: SortKey) => Promise<void>
   /** 切换评分筛选（自动重新拉第一页） */
   setRatingFilter: (key: RatingFilterKey) => Promise<void>
+  /** 切换来源筛选（自动重新拉第一页） */
+  setSourceFilter: (key: SourceFilterKey) => Promise<void>
   /** 单条打分：乐观更新 + 失败回滚（rating 0 = 清除评分） */
   rateItem: (id: string, rating: number) => Promise<void>
   /** 批量收藏 / 取消收藏 */
@@ -77,6 +82,7 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
   filter: {},
   sort: 'newest',
   ratingFilter: 'all',
+  sourceFilter: 'all',
 
   /** 启动初始化：只恢复持久化地址（设置页保存的自定义地址）。
    *
@@ -93,13 +99,13 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
   /** 加载第一页（带当前筛选与排序） */
   fetchInspirations: async () => {
     const seq = ++listRequestSeq
-    const { filter, sort, ratingFilter } = get()
+    const { filter, sort, ratingFilter, sourceFilter } = get()
     set({ loading: true })
     try {
       const data = await fetchInspirationPage(
         1,
         30,
-        mergeRatingFilter(filter, ratingFilter),
+        mergeSourceFilter(mergeRatingFilter(filter, ratingFilter), sourceFilter),
         sort,
       )
       if (seq !== listRequestSeq) return
@@ -131,6 +137,12 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
   /** 切换评分筛选：与基础筛选叠加（互不覆盖），重拉第一页 */
   setRatingFilter: async (ratingFilter: RatingFilterKey) => {
     set({ ratingFilter, items: [], page: 1, error: null })
+    await get().fetchInspirations()
+  },
+
+  /** 切换来源筛选：与基础筛选、评分筛选叠加（互不覆盖），重拉第一页 */
+  setSourceFilter: async (sourceFilter: SourceFilterKey) => {
+    set({ sourceFilter, items: [], page: 1, error: null })
     await get().fetchInspirations()
   },
 
@@ -208,11 +220,11 @@ export const useInspirationStore = create<InspirationState>((set, get) => ({
     const seq = ++listRequestSeq
     set({ loading: true })
     try {
-      const { filter, sort, ratingFilter } = get()
+      const { filter, sort, ratingFilter, sourceFilter } = get()
       const data = await fetchInspirationPage(
         page + 1,
         30,
-        mergeRatingFilter(filter, ratingFilter),
+        mergeSourceFilter(mergeRatingFilter(filter, ratingFilter), sourceFilter),
         sort,
       )
       if (seq !== listRequestSeq) return
