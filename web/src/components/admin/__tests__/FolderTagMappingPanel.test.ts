@@ -138,7 +138,13 @@ beforeEach(() => {
   document.body.innerHTML = ''
   mocks.fetchMappings.mockResolvedValue([MAPPED, PENDING, SKIPPED, UNCONFIGURED])
   mocks.fetchTagsGrouped.mockResolvedValue([
-    { category: 'outfit', tags: [{ id: 9, name: '极简', usage_count: 10 }] },
+    {
+      category: 'outfit',
+      tags: [
+        { id: 9, name: '极简', usage_count: 10 },
+        { id: 10, name: '换脸', usage_count: 31 },
+      ],
+    },
   ])
   mocks.upsert.mockResolvedValue(MAPPED)
   mocks.impact.mockResolvedValue({
@@ -233,5 +239,41 @@ describe('FolderTagMappingPanel', () => {
     // 未勾选 → 不提交，只提示
     expect(mocks.updateTag).not.toHaveBeenCalled()
     expect(mocks.message.warning).toHaveBeenCalled()
+  })
+
+  it('选择已有大标签：下拉支持手动输入搜索，且输入框不被 radio label 抢焦点', async () => {
+    mountPanel()
+    await flushPromises()
+
+    clickBodyButton('设置标签') // 第一行「通勤」；已映射，默认选中「选择已有大标签」
+    await flushPromises()
+
+    const view = document.body.querySelector<HTMLElement>('.arco-select-view')
+    expect(view, '应出现已有大标签下拉').toBeTruthy()
+    const input = view!.querySelector<HTMLInputElement>('input.arco-select-view-input')
+    expect(input, '下拉应带可输入的 search input').toBeTruthy()
+    // 回归：控件若嵌在 a-radio 的 label 里，点击会被 label 抢走焦点，下拉打开后无法输入
+    expect(input!.closest('.arco-radio')).toBeNull()
+    expect(input!.readOnly).toBe(false)
+
+    // 聚焦输入并键入关键字：应只保留匹配的候选
+    input!.focus()
+    view!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await flushPromises()
+    input!.value = '极简'
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+
+    const options = [...document.body.querySelectorAll<HTMLElement>('.arco-select-option')]
+    const target = options.find((node) => node.textContent?.includes('极简（10）'))
+    expect(target, '搜索「极简」后应出现匹配候选').toBeTruthy()
+    expect(options.some((node) => node.textContent?.includes('换脸（31）'))).toBe(false)
+
+    target!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    clickModalOk('设置「通勤」的大标签')
+    await flushPromises()
+
+    expect(mocks.upsert).toHaveBeenCalledWith({ folder_name: '通勤', mode: 'tag', tag_id: 9 })
   })
 })

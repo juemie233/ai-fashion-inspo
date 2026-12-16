@@ -38,7 +38,9 @@ const mappedCount = computed(() => rows.value.filter((row) => row.mode === 'tag'
 
 /** 穿搭大标签候选（选择已有标签时用） */
 const outfitOptions = ref<Array<{ label: string; value: number }>>([])
+const outfitLoading = ref(false)
 async function loadOutfitTags(): Promise<void> {
+  outfitLoading.value = true
   try {
     const groups = await fetchTagsGrouped()
     const outfit = groups.find((group) => group.category === 'outfit')
@@ -47,7 +49,10 @@ async function loadOutfitTags(): Promise<void> {
       value: tag.id,
     }))
   } catch {
-    outfitOptions.value = []
+    // 拉取失败时保留已有候选，避免偶发网络错误把已加载的标签清空
+    if (outfitOptions.value.length === 0) outfitOptions.value = []
+  } finally {
+    outfitLoading.value = false
   }
 }
 
@@ -92,7 +97,8 @@ function openEdit(row: FolderTagMapping): void {
   editNewName.value = row.tag_name ?? row.folder_name
   editChoice.value = row.mode === 'skip' ? 'skip' : row.tag_id ? 'existing' : 'auto'
   editOpen.value = true
-  if (outfitOptions.value.length === 0) void loadOutfitTags()
+  // 每次打开都刷新候选，避免页面停留期间新建/改名的大标签拿不到旧列表
+  void loadOutfitTags()
 }
 
 function buildEditPayload(): FolderTagUpsertPayload | null {
@@ -388,29 +394,37 @@ onMounted(() => {
       :width="'min(520px, calc(100vw - 32px))'"
       @ok="() => void submitEdit()"
     >
-      <a-radio-group v-model="editChoice" direction="vertical">
-        <a-radio value="auto">按收藏夹同名新建大标签（{{ editFolder }}）</a-radio>
-        <a-radio value="new">
-          新建一个大标签
+      <!-- 交互控件（输入框/下拉）不能嵌在 a-radio 的 label 里：
+           label 会截获点击把焦点交给 radio，导致下拉框打开后无法聚焦输入、无法搜索 -->
+      <a-radio-group v-model="editChoice" direction="vertical" class="edit-choices">
+        <div class="edit-choice-row">
+          <a-radio value="auto">按收藏夹同名新建大标签（{{ editFolder }}）</a-radio>
+        </div>
+        <div class="edit-choice-row">
+          <a-radio value="new">新建一个大标签</a-radio>
           <a-input
             v-if="editChoice === 'new'"
             v-model="editNewName"
             placeholder="标签名称"
-            style="width: 220px; margin-left: 8px"
+            style="width: 220px; max-width: 100%"
           />
-        </a-radio>
-        <a-radio value="existing">
-          选择已有大标签
+        </div>
+        <div class="edit-choice-row">
+          <a-radio value="existing">选择已有大标签</a-radio>
           <a-select
             v-if="editChoice === 'existing'"
             v-model="editExistingTagId"
             :options="outfitOptions"
-            placeholder="选择穿搭大标签"
-            style="width: 240px; margin-left: 8px"
+            :loading="outfitLoading"
+            placeholder="搜索并选择穿搭大标签"
+            style="width: 260px; max-width: 100%"
             allow-search
+            allow-clear
           />
-        </a-radio>
-        <a-radio value="skip">暂不映射（不打标）</a-radio>
+        </div>
+        <div class="edit-choice-row">
+          <a-radio value="skip">暂不映射（不打标）</a-radio>
+        </div>
       </a-radio-group>
     </a-modal>
 
@@ -455,6 +469,27 @@ onMounted(() => {
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 12px;
+}
+
+/* 设置映射弹窗：每个选项一行，交互控件与 radio 平级，避免被 label 抢焦点 */
+.edit-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.edit-choice-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.edit-choice-row :deep(.arco-radio) {
+  margin-right: 0;
+  margin-bottom: 0;
 }
 
 .panel-hint {
