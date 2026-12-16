@@ -87,12 +87,31 @@ def test_load_allowlist_requires_reason(tmp_path, capsys):
     original = check_docs_drift.ALLOWLIST
     try:
         check_docs_drift.ALLOWLIST = allow
-        paths, endpoints, docs = check_docs_drift.load_allowlist()
+        paths, endpoints, docs, allow_index, allow_status = check_docs_drift.load_allowlist()
     finally:
         check_docs_drift.ALLOWLIST = original
 
     assert "mobile/utils/theme.ts" in paths
     assert "GET /api/ps" in endpoints
     assert docs == set()
+    assert allow_index == set()
+    assert allow_status == set()
     # 缺原因的行既不吞掉也不生效，且要有警告（否则豁免会悄悄失效）
     assert "格式不对" in capsys.readouterr().err
+
+
+def test_extract_md_links_and_broken_link_detection(tmp_path):
+    md = tmp_path / "a.md"
+    md.write_text(
+        "见 [b](b.md) 与 [外链](https://example.com/x.md)、[锚](#x)、[目录](../docs/c.md)",
+        encoding="utf-8",
+    )
+    links = check_docs_drift.extract_md_links(md.read_text(encoding="utf-8"))
+    assert "b.md" in links and "../docs/c.md" in links
+
+
+def test_has_status_header_only_checks_first_lines(tmp_path):
+    ok = "# 标题\n\n> **状态**：现行\n"
+    assert check_docs_drift.has_status_header(ok) is True
+    no = "# 标题\n" + "\n" * 30 + "状态 在很后面\n"
+    assert check_docs_drift.has_status_header(no) is False

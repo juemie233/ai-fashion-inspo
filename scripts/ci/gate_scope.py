@@ -59,7 +59,7 @@ STEP_NAMES: dict[int, str] = {
     13: "移动端 tsc + jest",
     14: "子项目最低测试",
     15: "文档生成物一致性",
-    16: "文档漂移（手写文档引用的文件/端点）",
+    16: "文档漂移（路径/端点/链接/索引/状态）",
 }
 ALL_STEPS = frozenset(STEP_NAMES)
 

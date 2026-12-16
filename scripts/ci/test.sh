@@ -43,7 +43,7 @@
 #   13. 移动端类型检查（tsc）+ 单元测试（jest-expo + RNTL，含覆盖率门槛）
 #   14. 子项目最低测试（browser-extension 纯函数；face-service 存储层，无 venv 时跳过）
 #   15. 文档生成物与代码一致（docs/overview 的 API参考 / 数据模型 / 配置项参考）
-#   16. 文档漂移（手写文档引用的仓库路径 / HTTP 端点能否在代码里找到）
+#   16. 文档漂移与卫生（路径/端点能否在代码里找到 + 相对链接 + 索引覆盖 + 文首状态）
 #
 # 各步骤的触发条件（改哪类文件会跑哪些项）见 docs/overview/门禁增量执行方案.md。
 #
@@ -376,7 +376,7 @@ else
 fi
 
 if step_enabled 16; then
-  run_header 16 "文档漂移（手写文档引用的路径 / 端点）"
+  run_header 16 "文档漂移（路径 / 端点 / 链接 / 索引 / 状态）"
   cd "$ROOT"
   # 生成物只管「代码 → 文档」那三份；这一项管另外 60+ 篇手写文档：
   # 文档里写的 `backend/app/x.py`、`POST /api/xxx` 必须能在代码里找到。
