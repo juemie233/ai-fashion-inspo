@@ -103,7 +103,7 @@ chrome_debug_port: int = 9222
 
 - **引入方式**：本地克隆一份 f2 到工作目录（默认见 `backend/scripts/f2_common.py` 的 `DEFAULT_F2_DIR`），本项目以**子进程 + `cwd` 指向该目录**执行 `python -m f2`（`backend/scripts/f2_fetch.py`），产物落在 `<工作目录>/Download/douyin/{post|like|collection}/<昵称>/`，再被扫描入库。两边是**进程级解耦**：f2 升级或换目录只影响下载产物，不碰已入库的素材。
 - **不要用 `pip install f2`**：PyPI 上最新只到 `0.0.1.7`（2024-12-31），抖音签名早已失效，用它下载会**稳定 403**（2026-09-19 实测：同一份有效 Cookie 换 chrome / chrome124 / edge101 三种指纹仍 403，改用克隆版同一请求 200）。更隐蔽的是装进 site-packages 的那份会因 `sys.path` 顺序抢在克隆版前面，表现为「明明换了版本还是 403」。
-- **版本**：跟上上游 `main` 分支即可（本项目对齐的是 2025-10 的 `7dab3e2`）；上游 `pyproject.toml` 要求 Python ≥ 3.10。
+- **版本**：当前对齐上游预发布修复分支 `v0.0.1.8-pw3`（`f6be8c0f`，2026-10-05）；上游 `main` 仍停在 0.0.1.7（2025-10），不包含 2026 年的风控修复。该版本要求 Python ≥ 3.11，并依赖 `httpx-socks`、`ruamel.yaml`、`curl_cffi`、`websockets>=15.0.1` 等运行库。
 - 接入步骤、日期窗口、五层去重与批次回滚见下方 [接入 f2 抖音素材获取](#5-接入-f2-抖音素材获取可选)。
 
 ## 功能概览
@@ -457,7 +457,10 @@ VITE_BACKEND_URL=http://localhost:18888  # 后端 API 地址
 ```bash
 # 1) 克隆 f2 源码到工作目录（**不要 pip install f2**：PyPI 版停在 0.0.1.7，
 #    抖音签名已失效、下载会稳定 403；装进 site-packages 还会抢在克隆版前面）
-git clone https://github.com/Johnserf-Seed/f2.git C:/Users/Administrator/Desktop/f2
+#    上游 main 与 PyPI 一样停在 0.0.1.7；当前项目对齐预发布修复分支 v0.0.1.8-pw3
+git clone --branch v0.0.1.8-pw3 --single-branch https://github.com/Johnserf-Seed/f2.git C:/Users/Administrator/Desktop/f2
+#    该分支需要 Python ≥ 3.11 及其运行依赖（至少 httpx-socks、ruamel.yaml、
+#    curl_cffi、websockets>=15.0.1；完整列表见 f2 的 pyproject.toml）
 
 # 2) 在 f2 工作目录跑一次手动下载并完成登录（首次全量；之后由素材库做增量）
 #    缺省工作目录 = backend/scripts/f2_common.py 的 DEFAULT_F2_DIR，可用 --f2-dir 覆盖
@@ -1692,7 +1695,7 @@ cd web && npm run test:e2e
 | Qwen3-VL:8B-Instruct   | 穿搭标签识别                        |        ✅         |
 | Google Chrome          | CDP 采集宿主浏览器                  |   ⚠️ 采集时必需   |
 | Playwright             | 采集引擎驱动                        |   ⚠️ 采集时必需   |
-| f2（`pip install f2`） | 抖音素材获取通道（按博主增量下载）  | ⚠️ 用该通道时必需 |
+| f2（本地克隆 `v0.0.1.8-pw3`，勿 `pip install`） | 抖音素材获取通道（按博主增量下载）  | ⚠️ 用该通道时必需 |
 | ffmpeg                 | 视频关键帧提取 / 采集视频首帧缩略图 | ✅ 采集视频时使用 |
 | ComfyUI（本机 `D:\AI\ComfyUI`） | 本地出图（文生图 / 图生图） | ⚠️ 用出图时必需 |
 

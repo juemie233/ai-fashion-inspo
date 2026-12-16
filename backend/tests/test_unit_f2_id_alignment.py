@@ -246,10 +246,17 @@ def test_cookie_from_browser_raises_when_empty(monkeypatch):
     本用例要 monkeypatch `f2.utils.utils` 的函数，因此**必须在装了 f2 的环境跑**；
     缺守卫时 CI（未装 f2）会直接报 ModuleNotFoundError 把整轮测试染红。
     """
-    import f2.utils.utils as f2u
+    try:  # f2 0.0.1.8 起浏览器 Cookie 工具迁移到 f2.utils.http
+        import f2.utils.http.browser as f2_browser
+        import f2.utils.http.cookie as f2_cookie
 
-    monkeypatch.setattr(f2u, "get_cookie_from_browser", lambda b, d="": {})
-    monkeypatch.setattr(f2u, "split_dict_cookie", lambda d: "")
+        monkeypatch.setattr(f2_browser, "get_cookie_from_browser", lambda b, d="": {})
+        monkeypatch.setattr(f2_cookie, "split_dict_cookie", lambda d: "")
+    except ImportError:
+        import f2.utils.utils as f2u
+
+        monkeypatch.setattr(f2u, "get_cookie_from_browser", lambda b, d="": {})
+        monkeypatch.setattr(f2u, "split_dict_cookie", lambda d: "")
 
     with pytest.raises(RuntimeError, match="无法从 chrome 浏览器"):
         rep.cookie_from_browser("chrome")

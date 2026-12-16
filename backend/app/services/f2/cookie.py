@@ -58,7 +58,10 @@ def _f2_config_path(f2_dir: Path | str | None = None) -> Path:
 
 def _read_browser_cookies(browser: str, domain: str = "douyin.com") -> dict[str, str]:
     """读取浏览器中指定 domain 的 Cookie（独立函数便于测试注入）。"""
-    from f2.utils.utils import get_cookie_from_browser  # noqa: PLC0415
+    try:  # f2 0.0.1.8 起浏览器 Cookie 工具迁移到 f2.utils.http.browser
+        from f2.utils.utils import get_cookie_from_browser  # type: ignore[import-not-found]  # noqa: PLC0415
+    except ImportError:
+        from f2.utils.http.browser import get_cookie_from_browser  # noqa: PLC0415
 
     result = get_cookie_from_browser(browser, domain)
     return result if isinstance(result, dict) else {}

@@ -2,7 +2,8 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 python-multipart==0.0.19
-websockets==14.1
+# f2 本地克隆版 v0.0.1.8-pw3 要求 websockets>=15.0.1,<18
+websockets>=15.0.1,<18
 
 # Database
 sqlalchemy[asyncio]==2.0.36
@@ -22,6 +23,11 @@ httpx==0.28.1
 
 # Scraping
 playwright==1.49.1
+# f2 本地克隆版运行依赖（f2 本体仍按 README 克隆，不要 pip install f2）
+httpx-socks>=0.11.0,<0.14
+ruamel.yaml>=0.18.10,<0.20
+curl_cffi>=0.16.3,<0.17
+browser-cookie3>=0.20.1,<0.21
 
 # 小红书站内接口签名（纯 Python 实现 x-s / x-s-common，MIT 许可）
 # 供 backend/scripts/scraper_xhs_api.py 使用：不渲染详情页即可拿轮播图全量。

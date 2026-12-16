@@ -913,7 +913,10 @@ def test_f2_generated_filename_round_trips(kind_suffix):
     """
     pytest.importorskip("f2", reason="需要 f2 本体生成真实产物名")
     from f2.apps.douyin.utils import format_file_name
-    from f2.utils.utils import replaceT
+    try:  # f2 0.0.1.8 起字符串工具迁移到 f2.utils.string.formatter
+        from f2.utils.string.formatter import replaceT
+    except ImportError:
+        from f2.utils.utils import replaceT
 
     created = "2026-09-14 10-31-14"
     aweme = "7412345678901234567"
@@ -938,7 +941,10 @@ def test_f2_generated_like_filename_round_trips():
     """点赞模式同理（带作者前缀）。"""
     pytest.importorskip("f2", reason="需要 f2 本体生成真实产物名")
     from f2.apps.douyin.utils import format_file_name
-    from f2.utils.utils import replaceT
+    try:  # f2 0.0.1.8 起字符串工具迁移到 f2.utils.string.formatter
+        from f2.utils.string.formatter import replaceT
+    except ImportError:
+        from f2.utils.utils import replaceT
 
     created = "2026-09-14 10-31-14"
     aweme = "7412345678901234567"

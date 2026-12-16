@@ -239,7 +239,10 @@ def api_work_stem(created: str, desc: str, like_mode: bool, nickname: str = "") 
     """
     from f2.apps.douyin.utils import format_file_name  # 懒加载：未装 f2 也能导入本模块
 
-    from f2.utils.utils import replaceT
+    try:  # f2 0.0.1.8 起字符串工具迁移到 f2.utils.string.formatter
+        from f2.utils.string.formatter import replaceT
+    except ImportError:
+        from f2.utils.utils import replaceT
 
     template = LEGACY_LIKE_NAMING if like_mode else LEGACY_POST_NAMING
     return format_file_name(
@@ -700,7 +703,11 @@ def cookie_from_browser(browser: str, domain: str = "douyin.com") -> str:
         RuntimeError: 未装 f2，或该浏览器里没有该域名的 Cookie。
     """
     try:
-        from f2.utils.utils import get_cookie_from_browser, split_dict_cookie
+        try:  # f2 0.0.1.8 起浏览器 Cookie 工具迁移到 f2.utils.http
+            from f2.utils.http.browser import get_cookie_from_browser
+            from f2.utils.http.cookie import split_dict_cookie
+        except ImportError:
+            from f2.utils.utils import get_cookie_from_browser, split_dict_cookie
     except ImportError as e:  # pragma: no cover - 未装 f2 的环境
         raise RuntimeError("未安装 f2，无法使用 --auto-cookie") from e
 

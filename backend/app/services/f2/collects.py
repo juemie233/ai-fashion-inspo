@@ -187,7 +187,11 @@ def load_f2_runtime(f2_dir: Path | str | None = None) -> tuple[dict, str]:
 
     import f2 as f2_pkg  # noqa: PLC0415 —— 必须在插路径之后导入
     from f2.apps.douyin.utils import ClientConfManager
-    from f2.utils.conf_manager import ConfigManager
+
+    try:  # f2 0.0.1.8 起配置管理迁移到 f2.utils.config
+        from f2.utils.conf_manager import ConfigManager  # type: ignore[import-not-found]
+    except ImportError:
+        from f2.utils.config.conf_manager import ConfigManager
 
     conf_path = Path(pkg_file or f2_pkg.__file__).parent / "conf" / "app.yaml"
     conf = ConfigManager(str(conf_path)).get_config("douyin") or {}
