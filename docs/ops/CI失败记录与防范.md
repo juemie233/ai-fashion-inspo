@@ -37,6 +37,16 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
    ```
 
 4. **本地 Windows 绿 ≠ CI ubuntu 绿**：平台相关资源（字体、盘符路径、二进制、系统服务）必须显式 mock 或跳过并注明原因；不能靠「我本机能跑」结案。
+5. **文档漂移/路径类失败但本地通过**：用干净 clone（不是 worktree，clone 只含 tracked 文件）复现再改：
+
+   ```bash
+   git clone --quiet --branch master --single-branch . /tmp/ci-docs-repro
+   cd /tmp/ci-docs-repro && python scripts/ci/check_docs_drift.py
+   # 用完清理
+   rm -rf /tmp/ci-docs-repro
+   ```
+
+   重点核对文档是否引用了 `.gitignore` 的本地私有文件/运行时文件——本机存在所以旧逻辑假绿，CI 干净 checkout 没有就会断链或路径不存在。
 
 ## 4. 高发问题速查（防复发清单）
 
@@ -48,8 +58,22 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 | 外部服务/端口依赖 | 连接被拒、超时 | 单测 mock 外呼；需要真实服务的用例打 `integration` / `system` 标记，CI 不跑 |
 | 时区/时间格式 | 断言差 8 小时 | 全程 UTC（`TZ=UTC`），API 时间串必须带 `Z`/`+00:00` |
 | 换行/编码差异 | 文本 diff、读取失败 | 显式 `encoding="utf-8"`，换行归一化后再比较 |
+| 文档引用被 gitignore 的本地私有文件 | 本机文档漂移绿、CI 报断链或路径不存在 | 私有文档只写《标题》纯文本、不建 `.md` 相对链接；检查器按干净 checkout 口径判断存在性；提交前用干净 clone 跑 `check_docs_drift.py` |
 
 ## 5. 失败档案（按时间倒序，只追加）
+
+### 2026-12-16｜run #49799313728｜backend：文档漂移链接到 gitignore 的本地私有容量评估文档
+
+- **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/49799313728 ；失败 job：`后端（lint / 迁移 / pytest 全量）`，失败 step：`文档漂移（手写文档引用的路径 / 端点）`（第 11 步）；head `0658892`。
+- **报错原文关键行**（干净 clone 复现，与 CI 同口径）：`[FAIL] 文档检查未通过 2 处（路径断言 638 / 端点断言 1000；断链 2 / 未入索引 0 / 缺状态 0）`；两处断链：`docs/overview/项目情况说明.md -> ../archive/数据库容量评估.md`、`docs/文档索引.md -> archive/数据库容量评估.md`。
+- **根因**：commit `74fe39f` 按「含真实数据统计，不公开」把归档目录的《数据库容量评估》（`docs/archive/` 下）从仓库移除并加入 `.gitignore`；但 `docs/overview/项目情况说明.md:149` 与 `docs/文档索引.md:134` 仍保留指向它的 markdown 相对链接。Windows 本机该 ignored 文件还在 → 旧检查器按 filesystem 判断存在、本地假绿；CI 干净 checkout 没有该文件 → 2 处断链。
+- **修复**：同批提交（含本条目，提交信息引用本节条目）：两处改为纯文本引用（《数据库容量评估》，注明本地私有、gitignore 不入库；索引行改为无链接条目，不再承诺仓库内文件）；本地私有文档继续不入库。
+- **防复发**：
+  1. `scripts/ci/check_docs_drift.py` 的路径断言、相对链接、文档枚举改为「干净 checkout 口径」：`git ls-files` 跟踪且工作区未删 + 未跟踪但未被 `.gitignore` 排除；gitignore 的本地私有文件（含真实统计归档、运行时 DB）不再因本机存在而通过——本地与 CI 同口径。`backend/tests/test_unit_docs_drift.py` 新增用例覆盖「ignored 文档不参与扫描」「链接到 ignored 文件必报断链」。
+  2. 私有/不公开文档只以《标题》文字提及，不建 `.md` 相对链接；索引里登记为纯文本行并写明不入库。
+  3. 文档/路径类门禁失败且本地通过时，按 §3 第 5 步用干净 clone 复现后再提交。
+- **验证**：本机 `python scripts/ci/check_docs_drift.py` 通过（82 篇文档 / 路径 638 / 端点 1000 / 断链 0 / 索引 89 篇）；干净 clone 同命令通过；`tests/test_unit_docs_drift.py` 12 passed；ruff 干净。
+- **复发记录**：与 2026-12-13 run #49097918859「文档漂移把运行时数据库当成仓库文件」同属「本机存在但干净 checkout 不存在的 gitignored 文件」一类（见下方条目）；上次只对路径断言加了 allowlist，未改「本地 = 干净 checkout」口径，这次把检查器口径一并修掉。
 
 ### 2026-12-16｜本地全量 pytest：静默 except 未按规范记录（数据治理重复检测快路径）
 
@@ -111,6 +135,7 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 - **修复**：在 `scripts/ci/docs_drift_allowlist.txt` 增加 4 条 path 豁免，说明运行时文件不入库；不改历史文档中的部署路径。
 - **验证**：clean checkout 等价工作区执行 `python scripts/ci/check_docs_drift.py` 通过；本次提交后重跑 CI。
 - **防复发**：文档引用 `.db` / 运行时 JSON 等本地产物时，先判断是否 `git ls-files` 跟踪；未跟踪的加入 allowlist 并写原因，不把本机文件存在当作 CI 可通过的证据。
+- **复发记录**：2026-12-16 run #49799313728 再次因 gitignore 的本地私有文档（归档目录的《数据库容量评估》）被文档链接而失败，见 §5 顶部条目；本次已把检查器改为干净 checkout 口径，并移除对私有文档的链接。
 
 ### 2026-12-13｜本地门禁：Vite 临时目录 rename UNKNOWN（基础设施抖动）
 

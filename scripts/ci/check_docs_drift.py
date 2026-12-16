@@ -15,6 +15,11 @@
     5. 状态标注：门禁范围内的文档（不含 archive）文首 15 行内必须有「状态」字样。
     其他（配置项、前端路由、表名）暂不检查：误报率高，误报一次就会被整体关掉。
 
+    存在性口径：路径断言与相对链接都以「干净 checkout 会有的文件」为准——
+    git 已跟踪且工作区未删的文件 + 未跟踪但未被 .gitignore 排除的文件。
+    被 gitignore 的本地私有文件（含真实统计的归档文档、运行时 DB 等）不算通过：
+    本机存在不代表 CI 干净 checkout 存在，否则会出现「本机绿、CI 断链」。
+
 范围
     docs/**/*.md（排除 docs/archive 与 docs/decisions：前者是历史快照、按约定不维护）
     + README.md + CLAUDE.md。
@@ -33,6 +38,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import re
 import subprocess
 import sys
@@ -66,6 +72,53 @@ API_PATH_RE = re.compile(r"(?<![\w/])(?P<p>/api/[A-Za-z0-9_/{}:.\-]*(?:\?[^\s`'\
 PARAM_RE = re.compile(r"\{[^{}]*\}")
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
+
+
+# ────────────────────────── 干净 checkout 口径 ──────────────────────────
+
+
+def _git_paths(args: list[str]) -> set[str]:
+    """执行 `git ls-files` 类命令，返回 NUL 分隔的仓库相对路径集合。"""
+    out = subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, check=True, timeout=20
+    )
+    return {p for p in out.stdout.decode("utf-8", "replace").split("\0") if p}
+
+
+@lru_cache(maxsize=1)
+def clean_checkout_paths() -> frozenset[str] | None:
+    """干净 checkout 会存在的仓库路径（含隐含目录）；git 不可用时返回 None。
+
+    组成：tracked 且工作区未删的文件 + 未跟踪但未被 .gitignore 排除的文件。
+    gitignore 的本地私有文件（含真实统计的归档文档、运行时 DB 等）不算——
+    本机存在不能代表 CI 干净 checkout 能通过。
+    """
+    try:
+        tracked = _git_paths(["ls-files", "-z"])
+        deleted = _git_paths(["ls-files", "-z", "--deleted"])
+        untracked = _git_paths(["ls-files", "-z", "--others", "--exclude-standard"])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    files = (tracked - deleted) | untracked
+    paths = set(files)
+    for rel in files:
+        parts = rel.split("/")
+        for i in range(1, len(parts)):
+            paths.add("/".join(parts[:i]))
+    return frozenset(paths)
+
+
+def path_in_clean_checkout(path: Path, clean: frozenset[str] | None = None) -> bool:
+    """路径是否会在干净 checkout 存在；仓库外路径退回 filesystem 判断。"""
+    if clean is None:
+        clean = clean_checkout_paths()
+    if clean is None:
+        return path.exists()
+    try:
+        rel = path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return path.exists()
+    return rel in clean
 
 
 def normalize_endpoint(method: str, path: str) -> str:
@@ -165,6 +218,7 @@ def collect_endpoints() -> set[str]:
 
 
 def iter_docs() -> list[Path]:
+    clean = clean_checkout_paths()
     docs: list[Path] = []
     for pattern in DOC_GLOBS:
         for p in ROOT.glob(pattern):
@@ -176,7 +230,7 @@ def iter_docs() -> list[Path]:
         p = ROOT / rel
         if p.exists():
             docs.append(p)
-    return sorted(set(docs))
+    return sorted({p for p in docs if path_in_clean_checkout(p, clean)})
 
 
 def extract_md_links(text: str) -> list[str]:
@@ -191,6 +245,7 @@ def has_status_header(text: str) -> bool:
 
 def iter_all_doc_files() -> list[Path]:
     """docs 下全部 markdown（含 archive；排除 decisions 与索引自身）。"""
+    clean = clean_checkout_paths()
     out: list[Path] = []
     for p in DOCS_DIR.rglob("*.md"):
         rel = p.relative_to(ROOT).parts
@@ -199,7 +254,7 @@ def iter_all_doc_files() -> list[Path]:
         if p == INDEX_FILE:
             continue
         out.append(p)
-    return sorted(out)
+    return sorted(p for p in out if path_in_clean_checkout(p, clean))
 
 
 def find_broken_links(docs: list[Path]) -> list[str]:
@@ -208,7 +263,7 @@ def find_broken_links(docs: list[Path]) -> list[str]:
         for tgt in extract_md_links(doc.read_text(encoding="utf-8", errors="replace")):
             if tgt.startswith(("http://", "https://", "/")):
                 continue
-            if not (doc.parent / tgt).resolve().exists():
+            if not path_in_clean_checkout((doc.parent / tgt).resolve()):
                 bad.append(f"{doc.relative_to(ROOT).as_posix()} -> {tgt}")
     return sorted(set(bad))
 
@@ -385,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
             path_claims += 1
             if claim in allow_paths:
                 continue
-            if not (ROOT / claim).exists():
+            if not path_in_clean_checkout(ROOT / claim):
                 missing_paths.append(f"{rel}:{lineno}  {claim}")
         for lineno, method, path in eps:
             endpoint_claims += 1

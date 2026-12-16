@@ -115,3 +115,69 @@ def test_has_status_header_only_checks_first_lines(tmp_path):
     assert check_docs_drift.has_status_header(ok) is True
     no = "# 标题\n" + "\n" * 30 + "状态 在很后面\n"
     assert check_docs_drift.has_status_header(no) is False
+
+
+def test_clean_checkout_paths_excludes_gitignored_local_files():
+    """干净 checkout 口径：tracked 文件/目录在，gitignore 的本地私有文件不在。"""
+    clean = check_docs_drift.clean_checkout_paths()
+    assert clean is not None, "测试必须在 git 仓库内运行"
+    assert "docs/文档索引.md" in clean
+    assert "docs" in clean
+    # 运行时 SQLite 主库在 .gitignore 里：本机可能存在，但 CI clean checkout 没有
+    assert "backend/fashion_inspo.db" not in clean
+
+
+def test_iter_docs_excludes_gitignored_local_docs(tmp_path, monkeypatch):
+    """本机 ignored 的私有文档不参与扫描（CI 干净 checkout 里它不存在）。"""
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("# 公开\n", encoding="utf-8")
+    (docs / "private.md").write_text("# 私有\n", encoding="utf-8")
+    monkeypatch.setattr(check_docs_drift, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        check_docs_drift,
+        "clean_checkout_paths",
+        lambda: frozenset({"docs", "docs/a.md"}),
+    )
+
+    rels = [p.relative_to(tmp_path).as_posix() for p in check_docs_drift.iter_docs()]
+
+    assert rels == ["docs/a.md"]
+
+
+def test_broken_links_treat_gitignored_local_files_as_missing(tmp_path, monkeypatch):
+    """回归 2026-12-16 run #49799313728：链接到 gitignore 的本地私有文档必须报断链。
+
+    本机文件还在所以旧逻辑会假绿，CI 干净 checkout 没有该文件 → 断链失败。
+    """
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "private.md").write_text("# 私有\n", encoding="utf-8")
+    doc = docs / "a.md"
+    doc.write_text("依据见 [数据库容量评估](private.md)。\n", encoding="utf-8")
+    monkeypatch.setattr(check_docs_drift, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        check_docs_drift,
+        "clean_checkout_paths",
+        lambda: frozenset({"docs", "docs/a.md"}),
+    )
+
+    assert check_docs_drift.find_broken_links([doc]) == ["docs/a.md -> private.md"]
+
+    # 目标在干净 checkout 里（tracked 或未忽略的新文件）→ 不误报
+    (docs / "b.md").write_text("# 公开\n", encoding="utf-8")
+    doc.write_text("见 [公开](b.md)。\n", encoding="utf-8")
+    monkeypatch.setattr(
+        check_docs_drift,
+        "clean_checkout_paths",
+        lambda: frozenset({"docs", "docs/a.md", "docs/b.md"}),
+    )
+    assert check_docs_drift.find_broken_links([doc]) == []
+
+
+def test_path_in_clean_checkout_falls_back_for_external_paths(tmp_path):
+    """仓库外路径（如临时目录产物）仍按 filesystem 判断，不因 clean 集合而误报。"""
+    outside = tmp_path / "note.md"
+    outside.write_text("# x\n", encoding="utf-8")
+    assert check_docs_drift.path_in_clean_checkout(outside) is True
+    assert check_docs_drift.path_in_clean_checkout(tmp_path / "missing.md") is False
