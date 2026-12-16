@@ -10,6 +10,9 @@ export const DEFAULT_BROWSE_SORT = 'newest'
 /** 排序偏好持久化 key（与 HomeView 共用） */
 export const SORT_STORAGE_KEY = 'masonry-sort'
 
+/** 媒体类型偏好持久化 key（复用 HomeView 的媒体筛选） */
+export const MEDIA_STORAGE_KEY = 'masonry-media'
+
 /** 每页数量偏好持久化 key（与 HomeView 共用） */
 export const PAGE_SIZE_STORAGE_KEY = 'masonry-page-size'
 
@@ -33,6 +36,12 @@ export function parseFocusIds(query: Record<string, unknown>): string[] {
 /** 读取本地持久化的排序偏好，缺省回退 newest */
 export function storedBrowseSort(): string {
   return localStorage.getItem(SORT_STORAGE_KEY) || DEFAULT_BROWSE_SORT
+}
+
+/** 读取本地持久化的媒体筛选偏好（all/image/video），非法值回退 all。 */
+export function storedBrowseMedia(): string {
+  const value = localStorage.getItem(MEDIA_STORAGE_KEY)
+  return value === 'image' || value === 'video' || value === 'all' ? value : 'all'
 }
 
 /** 读取本地持久化的每页数量，缺省 50 */

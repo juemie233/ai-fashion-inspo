@@ -16,7 +16,12 @@ import { fetchDominantColors, type DominantColorItem } from '@/api/inspirations'
 import { useTagsStore } from '@/stores/tags'
 import { buildSourceOptions } from '@/utils/sourceLabel'
 import { hasActiveFilters, type BrowseFilterState } from '@/utils/collectionQuery'
-import { parseFocusIds, storedBrowseSort } from '@/utils/browseQuery'
+import {
+  MEDIA_STORAGE_KEY,
+  parseFocusIds,
+  storedBrowseMedia,
+  storedBrowseSort,
+} from '@/utils/browseQuery'
 
 export type SourceFilter =
   'all' | 'manual_upload' | 'scraper' | 'xiaohongshu' | 'douyin' | 'browser_extension'
@@ -47,7 +52,9 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
 
   // ── 筛选状态（从 URL query 初始化）──
   const sourceFilter = ref<SourceFilter>((route.query.source as SourceFilter) || 'all')
-  const mediaFilter = ref<MediaFilter>((route.query.media as MediaFilter) || 'all')
+  const mediaFilter = ref<MediaFilter>(
+    (route.query.media as MediaFilter) || (storedBrowseMedia() as MediaFilter),
+  )
   const statusFilter = ref<StatusFilter>((route.query.status as StatusFilter) || 'all')
   const qualityFilter = ref<QualityFilter>((route.query.quality as QualityFilter) || 'all')
   const sortMode = ref<SortMode>(
@@ -57,6 +64,13 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
   // 持久化浏览模式（排序，含「随机」）：刷新或再次进入素材库时保持上次的选择
   watch(sortMode, (v) => {
     localStorage.setItem('masonry-sort', v)
+  })
+
+  // 媒体类型偏好同样持久化：选择「图片」+「随机」后，新打开 / 刷新素材库仍保持
+  // 图片随机浏览（此前只记录了排序，媒体类型回落 all 导致随机浏览混入视频）。
+  // URL 显式带 media 时（分享/定位链接）优先用 URL，不会被本地偏好覆盖。
+  watch(mediaFilter, (v) => {
+    localStorage.setItem(MEDIA_STORAGE_KEY, v)
   })
 
   // ── 定位模式（裁剪跳过素材跳转）：/ ?focus=id1,id2 ──

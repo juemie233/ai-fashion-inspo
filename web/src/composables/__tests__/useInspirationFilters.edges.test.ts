@@ -260,12 +260,14 @@ describe('useInspirationFilters 边界补充', () => {
     expect(filters.filtersActive.value).toBe(false)
   })
 
-  it('排序偏好写入 localStorage（刷新后保持上次选择）', async () => {
+  it('排序与媒体偏好写入 localStorage（刷新后保持上次选择）', async () => {
     const { filters } = setup()
 
     filters.setSortMode('largest')
+    filters.setMediaFilter('image')
     await nextTick()
 
     expect(localStorage.getItem('masonry-sort')).toBe('largest')
+    expect(localStorage.getItem('masonry-media')).toBe('image')
   })
 })

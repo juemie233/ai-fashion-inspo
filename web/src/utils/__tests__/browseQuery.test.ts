@@ -3,8 +3,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   buildBrowseParams,
+  storedBrowseMedia,
   storedBrowseSort,
   storedBrowsePageSize,
+  MEDIA_STORAGE_KEY,
   SORT_STORAGE_KEY,
   PAGE_SIZE_STORAGE_KEY,
   parseFocusIds,
@@ -90,19 +92,27 @@ describe('parseFocusIds', () => {
   })
 })
 
-describe('storedBrowseSort / storedBrowsePageSize', () => {
+describe('storedBrowseSort / storedBrowseMedia / storedBrowsePageSize', () => {
   beforeEach(() => localStorage.clear())
 
   it('无持久化时回退默认', () => {
     expect(storedBrowseSort()).toBe('newest')
+    expect(storedBrowseMedia()).toBe('all')
     expect(storedBrowsePageSize()).toBe(50)
   })
 
   it('读取持久化值', () => {
     localStorage.setItem(SORT_STORAGE_KEY, 'random')
+    localStorage.setItem(MEDIA_STORAGE_KEY, 'image')
     localStorage.setItem(PAGE_SIZE_STORAGE_KEY, '100')
     expect(storedBrowseSort()).toBe('random')
+    expect(storedBrowseMedia()).toBe('image')
     expect(storedBrowsePageSize()).toBe(100)
+  })
+
+  it('非法媒体类型回退 all', () => {
+    localStorage.setItem(MEDIA_STORAGE_KEY, 'audio')
+    expect(storedBrowseMedia()).toBe('all')
   })
 
   it('非法每页数量回退 50', () => {

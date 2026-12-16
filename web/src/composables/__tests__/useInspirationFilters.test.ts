@@ -65,6 +65,23 @@ describe('useInspirationFilters', () => {
     expect(filters.focusedIds.value).toEqual([])
   })
 
+  it('新打开素材库（无 query）恢复本地媒体偏好：图片 + 随机浏览', () => {
+    localStorage.setItem('masonry-media', 'image')
+    localStorage.setItem('masonry-sort', 'random')
+    const { filters } = setup()
+
+    expect(filters.mediaFilter.value).toBe('image')
+    expect(filters.sortMode.value).toBe('random')
+  })
+
+  it('URL 显式指定媒体类型时优先于本地偏好', () => {
+    localStorage.setItem('masonry-media', 'image')
+    route.query = { media: 'video' }
+    const { filters } = setup()
+
+    expect(filters.mediaFilter.value).toBe('video')
+  })
+
   it('评分排序文案区分「仅已评分」并提供「未评分优先」', () => {
     const { filters } = setup()
 
@@ -90,6 +107,19 @@ describe('useInspirationFilters', () => {
     expect(reloadFirstPage).toHaveBeenCalledTimes(6)
     expect(filters.colorFilter.value).toBe('#123456')
     expect(filters.sortMode.value).toBe('rating')
+  })
+
+  it('选择图片/视频后写入本地媒体偏好', async () => {
+    const { nextTick } = await import('vue')
+    const { filters } = setup()
+
+    filters.setMediaFilter('image')
+    await nextTick()
+    expect(localStorage.getItem('masonry-media')).toBe('image')
+
+    filters.setMediaFilter('video')
+    await nextTick()
+    expect(localStorage.getItem('masonry-media')).toBe('video')
   })
 
   it('removeTagFilter 只移除指定标签并触发重载', () => {
