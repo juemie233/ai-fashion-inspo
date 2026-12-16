@@ -160,6 +160,14 @@ async def migrate_tag_taxonomy(db: AsyncSession, *, apply: bool = False) -> dict
         color_passes.append(pass_result)
         if pass_result["renamed"] == 0 and pass_result["merged"] == 0:
             break
+    # 最后一轮允许跨类别合并：仅剩的少量前缀标签其基础名是真正的 design_detail/
+    # style 词（短袖/泡泡袖/水手领/汉服等）。保留基础标签原类别，只把颜色前缀
+    # 拆成 color 关联、把源 item_type 合并进基础标签，完成最后拆分。
+    cross_pass = await apply_color_strip(
+        db, category="item_type", allow_cross_category_merge=True
+    )
+    if cross_pass["renamed"] or cross_pass["merged"]:
+        color_passes.append(cross_pass)
     color_result = {
         "category": "item_type",
         "total_scanned": color_passes[0]["total_scanned"] if color_passes else 0,

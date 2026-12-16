@@ -255,9 +255,9 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **body_part 清理**：共调整 9,936 个标签类别：`item_feature` 9,760、`item_type` 173（含 33 个原本落在 design_detail/material/fit 的单品基础名）、`material` 3（格纹/条纹/碎花）。`body_part` 类别保留在契约中，但当前无标签（留给真正的身体部位/穿着方式，人工维护）。
 - **颜色拆分**：`item_type` 颜色前缀剥离 3 轮（处理「粉色豹纹连衣裙」这类叠加前缀）：重命名 3,078、合并 7,305、重指向 99,126 条关联、补建独立 `color` 关联 9,129 条；`item_type` 标签数 13,080 → 5,948。
 - **历史快照保护**：合并删除颜色前缀源标签前，先把 `ai_extracted_tags` 快照迁移到基础单品并补颜色标签快照；快照数 1,109,377 → 1,114,236，没有因标签合并丢失历史。
-- **保留待人工确认的 11 个 item_type**（基础词在 design_detail/style，属于保护词，不做二次改类）：`白色短袖`、`深蓝色水手领`、`白色荷叶边裙摆`、`深蓝色泡泡袖`、`黑色短袖`、`白色水手领`、`黑色长袖`、`迷彩短袖`、`浅蓝色汉服`、`紫色水手领`、`米白色毛绒领`。
-- **最终类别分布**：item_feature 9,760、item_type 5,948、design_detail 1,150、material 384、color 339、outfit 67、fit 66、leg_posture 44、style 40、attribute 34、atmosphere 26、expression 18；标签总数 25,181 → 17,876（颜色合并删除 7,305 个源标签）。
+- **第二轮继续拆分剩余 11 个颜色前缀 item_type**（`白色短袖`、`深蓝色水手领`、`白色荷叶边裙摆`、`深蓝色泡泡袖`、`黑色短袖`、`白色水手领`、`黑色长袖`、`迷彩短袖`、`浅蓝色汉服`、`紫色水手领`、`米白色毛绒领`）：允许跨类别合并但**保留基础标签原类别**（短袖/水手领/荷叶边裙摆/泡泡袖/长袖/毛绒领仍为 design_detail，汉服仍为 style），源 item_type 合并进基础标签并补建独立 color 关联；合并 11 个、重指向 22 条关联、补建颜色关联 29 条。当前库 `item_type` 已无颜色前缀标签。
+- **第一轮迁移后类别分布**：item_feature 9,760、item_type 5,948、design_detail 1,150、material 384、color 339、outfit 67、fit 66、leg_posture 44、style 40、attribute 34、atmosphere 26、expression 18；标签总数 25,181 → 17,876（颜色合并删除 7,305 个源标签）；第二轮再合并 11 个源 item_type。
 - **低使用标签不自动删除**：保持原标签不变；已用现有聚类算法（`threshold=0.75`、关闭共现加成）生成合并建议：共 1,652 组，其中 1,405 组含使用 ≤1 次标签，结果在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/low_usage_cluster_suggestions.json`，由人工确认后再应用。
 - **健康度扫描口径**：颜色拆分后，存量 `noncompliant` 只检查缺长度丝袜/无长度袜类泛称；`item_type` 的裸鞋/裸裙基础名不再因“没有颜色”被误报（颜色由独立 `color` 关联表达），验证仍按模型原始 type 执行。
-- **备份与恢复**：迁移前备份 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/pre_live_migration.db`；回滚时用该文件恢复数据库并重启后端/worker。
-- **后续动作**：本次迁移后必须重启后端与 worker，避免旧进程继续按旧类别写入；剩余 11 个保护词与低使用聚类建议由人工复核。迁移脚本/执行记录/审计导出都在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/`（本地数据，不入库）。
+- **备份与恢复**：首次迁移前备份 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/pre_live_migration.db`，第二轮拆分前备份 `pre_remaining_split.db`；回滚时恢复对应备份并重启后端/worker。
+- **后续动作**：本次迁移后必须重启后端与 worker，避免旧进程继续按旧类别写入；低使用聚类建议由人工复核。迁移脚本/执行记录/审计导出都在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/`（本地数据，不入库）。

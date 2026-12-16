@@ -84,7 +84,12 @@ def _strip_color_prefix(name: str, prefixes: list[str]) -> tuple[str, str | None
 
 
 async def _build_plans(
-    db: AsyncSession, tags: list[Tag], prefixes: list[str], category: str
+    db: AsyncSession,
+    tags: list[Tag],
+    prefixes: list[str],
+    category: str,
+    *,
+    allow_cross_category_merge: bool = False,
 ) -> tuple[list[dict], int, int]:
     """计算全部标签的颜色剥离计划（含批内撞名解析）。
 
@@ -114,7 +119,7 @@ async def _build_plans(
         owner_id = taken.get(new_name)
         if owner_id is not None and owner_id != tag.id:
             owner_tag = tag_by_id[owner_id]
-            if owner_tag.category != category:
+            if owner_tag.category != category and not allow_cross_category_merge:
                 # 新名被其它类别的标签占用：跳过，避免跨类别合并
                 cross_category_skipped += 1
                 plans.append(
@@ -271,7 +276,13 @@ async def _preserve_snapshots(db: AsyncSession, plans: list[dict]) -> None:
     await db.flush()
 
 
-async def dry_run_color_strip(db: AsyncSession, category: str = "item_type", limit: int = 0) -> dict:
+async def dry_run_color_strip(
+    db: AsyncSession,
+    category: str = "item_type",
+    limit: int = 0,
+    *,
+    allow_cross_category_merge: bool = False,
+) -> dict:
     """颜色剥离 dry-run：返回统计与样例，不写库。
 
     参数:
@@ -288,7 +299,13 @@ async def dry_run_color_strip(db: AsyncSession, category: str = "item_type", lim
     if limit > 0:
         query = query.limit(limit)
     tags = list((await db.execute(query)).scalars().all())
-    plans, alias_skipped, cross_skipped = await _build_plans(db, tags, prefixes, category)
+    plans, alias_skipped, cross_skipped = await _build_plans(
+        db,
+        tags,
+        prefixes,
+        category,
+        allow_cross_category_merge=allow_cross_category_merge,
+    )
 
     merge_plans = [p for p in plans if p["action"] == "merge"]
     involved_ids = [p["tag"].id for p in plans if p["action"] != "skip"]
@@ -468,7 +485,13 @@ async def _ensure_color_links(db: AsyncSession, plans: list[dict], link_map: dic
     return added
 
 
-async def apply_color_strip(db: AsyncSession, category: str = "item_type", limit: int = 0) -> dict:
+async def apply_color_strip(
+    db: AsyncSession,
+    category: str = "item_type",
+    limit: int = 0,
+    *,
+    allow_cross_category_merge: bool = False,
+) -> dict:
     """颜色剥离执行：重命名 / 合并 / 补建颜色关联，全程单事务。
 
     语义：
@@ -486,7 +509,13 @@ async def apply_color_strip(db: AsyncSession, category: str = "item_type", limit
     if limit > 0:
         query = query.limit(limit)
     tags = list((await db.execute(query)).scalars().all())
-    plans, alias_skipped, cross_skipped = await _build_plans(db, tags, prefixes, category)
+    plans, alias_skipped, cross_skipped = await _build_plans(
+        db,
+        tags,
+        prefixes,
+        category,
+        allow_cross_category_merge=allow_cross_category_merge,
+    )
 
     batch_id = new_batch_id("color-strip")
     rename_plans = [p for p in plans if p["action"] == "rename"]

@@ -88,8 +88,8 @@ async def test_taxonomy_migration_dry_run_then_apply_and_idempotent(client):
     assert again["color_strip"]["renamed"] == 0
 
 
-async def test_taxonomy_migration_promotes_item_base_and_skips_protected(client):
-    """item_type 颜色标签的基础名在 design_detail 时，按规则提升；保护词不误改。"""
+async def test_taxonomy_migration_promotes_and_splits_protected_base(client):
+    """基础名在 design_detail 时按规则处理；最后一轮允许跨类别合并并保留基础类别。"""
     async with async_session() as db:
         db.add_all(
             [
@@ -114,6 +114,6 @@ async def test_taxonomy_migration_promotes_item_base_and_skips_protected(client)
         }
     assert cats["测试半身裙"] == "item_type"
     assert "白色测试半身裙" not in cats
-    # 真正的款式细节保留在 design_detail，对应彩色标签留待人工确认
+    # 真正的款式细节基础标签保留 design_detail，颜色前缀 item_type 合并进来
     assert cats["泡泡袖"] == "design_detail"
-    assert cats["白色泡泡袖"] == "item_type"
+    assert "白色泡泡袖" not in cats
