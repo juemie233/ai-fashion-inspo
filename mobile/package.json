@@ -83,6 +83,9 @@
     },
     "setupFiles": [
       "react-native-gesture-handler/jestSetup"
+    ],
+    "modulePathIgnorePatterns": [
+      "node_modules.+package\\.json"
     ]
   }
 }

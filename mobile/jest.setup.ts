@@ -16,6 +16,18 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock'),
 )
 
+// 通知模块（expo-notifications）依赖原生模块与 abort-controller 的全局 polyfill，
+// Node 测试环境里导入即抛 "Class extends value undefined"；单测里只需它们被调用到。
+// 具体行为断言（开关 / 权限 / 发送）在 __tests__/notify.test.ts 里自己 mock。
+jest.mock('expo-notifications', () => ({
+  getPermissionsAsync: jest.fn(async () => ({ granted: true, canAskAgain: true })),
+  requestPermissionsAsync: jest.fn(async () => ({ granted: true, canAskAgain: true })),
+  scheduleNotificationAsync: jest.fn(async () => 'notif-1'),
+  setNotificationChannelAsync: jest.fn(async () => undefined),
+  setNotificationHandler: jest.fn(),
+  AndroidImportance: { DEFAULT: 3 },
+}))
+
 // expo-router 依赖原生导航栈；单测里只用到 useRouter() / useFocusEffect()
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
