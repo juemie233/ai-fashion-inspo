@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ArcoVue from '@arco-design/web-vue'
+import { API_SCAN_TIMEOUT_MS } from '@/constants/api'
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -105,7 +106,7 @@ describe('GovernanceView 编排', () => {
           },
         })
       }
-      if (url.startsWith('/admin/duplicates')) {
+      if (url.startsWith('/admin/find-duplicates')) {
         return Promise.resolve({
           data: { duplicate_groups: [], duplicate_count: 0, wasted_bytes: 0 },
         })
@@ -275,7 +276,9 @@ describe('GovernanceView 编排', () => {
     await flushPromises()
 
     expect(mocks.message.success).toHaveBeenCalledWith(expect.stringContaining('处理 3 组'))
-    expect(mocks.get).toHaveBeenCalledWith('/admin/duplicates')
+    expect(mocks.get).toHaveBeenCalledWith('/admin/find-duplicates', {
+      timeout: API_SCAN_TIMEOUT_MS,
+    })
   })
 
   it('去重完成但无可删：提示「未找到可删除的重复文件」（info 而非 success）', async () => {

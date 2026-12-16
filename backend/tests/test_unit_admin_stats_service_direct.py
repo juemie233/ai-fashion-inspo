@@ -332,6 +332,41 @@ async def test_find_duplicates_empty(client):
     assert result == {"duplicate_groups": [], "duplicate_count": 0, "wasted_bytes": 0}
 
 
+async def test_find_duplicates_prefers_content_hash_fast_path(client, monkeypatch):
+    """有 content_hash 时直接分组，不再逐文件重算哈希（大库否则会超过前端超时）。"""
+    _write("images/fast1.jpg", b"AAAA")
+    _write("images/fast2.jpg", b"BBBB")  # 字节故意不同：证明没有回退读文件算哈希
+    dup1 = _insp(
+        file_path="images/fast1.jpg", content_hash="a" * 64, file_size=4
+    )
+    dup2 = _insp(
+        file_path="images/fast2.jpg", content_hash="a" * 64, file_size=4
+    )
+    gone = _insp(
+        file_path="images/fast-gone.jpg", content_hash="a" * 64, file_size=4
+    )
+    await _add(dup1, dup2, gone)
+
+    import app.utils.file_hash as file_hash_module
+
+    def _should_not_rehash(_path):
+        raise AssertionError("已有 content_hash 时不应重新读取文件计算哈希")
+
+    monkeypatch.setattr(file_hash_module, "file_hash", _should_not_rehash)
+
+    async with async_session() as db:
+        result = await stats.find_duplicates(db)
+
+    assert result["duplicate_count"] == 1
+    assert result["wasted_bytes"] == 4
+    assert len(result["duplicate_groups"]) == 1
+    group = result["duplicate_groups"][0]
+    assert group["hash"] == "a" * 64
+    assert {item["id"] for item in group["files"]} == {dup1.id, dup2.id}
+    assert all(item["size_bytes"] == 4 for item in group["files"])
+    assert gone.id not in {item["id"] for item in group["files"]}
+
+
 # ═══════════════════════════════════════════════════════════════
 #  缺失图像向量
 # ═══════════════════════════════════════════════════════════════

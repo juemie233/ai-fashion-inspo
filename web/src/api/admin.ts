@@ -1,6 +1,7 @@
 /** 素材管理 / 数据维护相关 API 调用（导出、趋势、人物频次、审计、去重、备份、重置等）。 */
 
 import apiClient from './client'
+import { API_SCAN_TIMEOUT_MS } from '@/constants/api'
 import { warnItems } from '@/utils/apiGuard'
 
 /** 每日新增趋势点 */
@@ -161,10 +162,17 @@ export interface NearDuplicateResult {
  *  接口**只读缓存、不做补算**（请求内补一批要 30+ 秒，超过 axios 的 30 秒上限）：
  *  缺口看返回的 missing/cache_complete，补算走 startPhashBackfill 的后台任务 */
 export async function fetchNearDuplicates(limit = 0, threshold = 32): Promise<NearDuplicateResult> {
-  const { data } = await apiClient.post<NearDuplicateResult>('/admin/near-duplicates', {
-    limit,
-    threshold,
-  })
+  const { data } = await apiClient.post<NearDuplicateResult>(
+    '/admin/near-duplicates',
+    {
+      limit,
+      threshold,
+    },
+    {
+      // 全库感知哈希分组 / 旧实现请求内补算都可能超过全局 30 秒
+      timeout: API_SCAN_TIMEOUT_MS,
+    },
+  )
   return data
 }
 

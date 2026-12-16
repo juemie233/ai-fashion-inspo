@@ -8,6 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { API_SCAN_TIMEOUT_MS } from '@/constants/api'
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -226,10 +227,14 @@ describe('API 封装层', () => {
 
     it('近似重复扫描 POST body / phash 补齐的 force 分支 / 备份状态', async () => {
       await fetchNearDuplicates()
-      expect(mocks.post).toHaveBeenCalledWith('/admin/near-duplicates', {
-        limit: 0,
-        threshold: 32,
-      })
+      expect(mocks.post).toHaveBeenCalledWith(
+        '/admin/near-duplicates',
+        {
+          limit: 0,
+          threshold: 32,
+        },
+        { timeout: API_SCAN_TIMEOUT_MS },
+      )
 
       await startPhashBackfill()
       expect(mocks.post).toHaveBeenLastCalledWith('/admin/phash-backfill', undefined, {

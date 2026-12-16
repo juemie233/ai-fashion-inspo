@@ -152,7 +152,7 @@ describe('GovernanceView 完整性检查扫描器来源回填', () => {
       if (url.startsWith('/admin/integrity-check')) {
         return Promise.resolve(integrityPayload({ scanner: 'rust' }))
       }
-      if (url.startsWith('/admin/duplicates')) {
+      if (url.startsWith('/admin/find-duplicates')) {
         return Promise.resolve({
           data: { duplicate_groups: [], duplicate_count: 0, wasted_bytes: 0 },
         })

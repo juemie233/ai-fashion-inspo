@@ -1476,7 +1476,7 @@ alembic upgrade head
 | `GET`  | `/api/admin/stats`                        | 素材总览统计（含墓碑表计数）                                                                                                                                 |
 | `GET`  | `/api/admin/largest-files`                | 最大文件 Top 20                                                                                                                                              |
 | `GET`  | `/api/admin/integrity-check`              | 数据完整性检查（缺失/孤立文件）                                                                                                                              |
-| `GET`  | `/api/admin/find-duplicates`                   | 文件哈希重复检测                                                                                                                                             |
+| `GET`  | `/api/admin/find-duplicates`                   | 重复文件检测：优先按 `inspirations.content_hash`（SHA-256）分组，全库实测约 1 秒；前端该扫描请求超时 120 秒 |
 | `GET`  | `/api/admin/check-duplicate?hash=`        | 上传前去重（MD5 检测）                                                                                                                                       |
 | `POST` | `/api/admin/cleanup-orphans`              | 清理孤立文件                                                                                                                                                 |
 | `POST` | `/api/admin/batch-delete`                 | 批量删除素材（按ID或条件，异步任务，返回 `task_id`）                                                                                                         |
@@ -1490,7 +1490,7 @@ alembic upgrade head
 | `GET`  | `/api/admin/trend?days=`                  | 每日新增素材数量趋势（近 N 天）                                                                                                                              |
 | `GET`  | `/api/admin/person-frequency?limit=`      | 人物 × 素材数量排行                                                                                                                                          |
 | `GET`  | `/api/admin/audit-logs?limit=`            | 操作审计日志（按时间倒序）                                                                                                                                   |
-| `POST` | `/api/admin/near-duplicates`              | 近似重复检测（全库随机抽样 + 感知哈希分组，仅返回候选、不删除）；**只读 `inspirations.phash` 缓存、不在请求内补算**（请求内补一批要 30+ 秒，会触发前端 30 秒超时）；缺口见返回的 `missing` / `cache_complete` |
+| `POST` | `/api/admin/near-duplicates`              | 近似重复检测（全库随机抽样 + 感知哈希分组，仅返回候选、不删除）；**只读 `inspirations.phash` 缓存、不在请求内补算**（请求内补一批要 30+ 秒）；前端该扫描请求超时 120 秒；缺口见返回的 `missing` / `cache_complete` |
 | `POST` | `/api/admin/phash-backfill`               | 创建感知哈希补算后台任务（扫描的前置）；哈希来源优先**缩略图**（约 8 ms/张，原图 115 ms）；`?force=true` 整库重算（哈希口径变更后必须跑一次——缩略图哈希与原图哈希同图中位差 31 位，混用会漏检） |
 
 ### 本地出图（ComfyUI）

@@ -23,6 +23,17 @@ describe('getApiErrorMessage', () => {
     expect(getApiErrorMessage(null, '兜底')).toBe('兜底')
   })
 
+  it('axios 超时转成中文提示（不把英文 timeout 直接裸露给用户）', () => {
+    const timeout = {
+      code: 'ECONNABORTED',
+      message: 'timeout of 120000ms exceeded',
+      response: { headers: { 'x-request-id': 'req-timeout' } },
+    }
+    expect(getApiErrorMessage(timeout)).toBe(
+      '请求超时：后端可能仍在处理，请稍后重试（请求ID: req-timeout）',
+    )
+  })
+
   it('422 校验错误 detail 为数组时收敛成可读中文（含字段路径）', () => {
     const error = {
       response: {

@@ -1,6 +1,6 @@
 from app.services import inspiration_service
 from app.utils.time import format_utc
-from app.utils.file_hash import build_hash_map
+from app.utils.file_hash import build_hash_map_prefer_content_hash
 """素材管理统计服务：概览仪表盘聚合与存储目录扫描。
 
 此前 admin_stats 的 10+ 条聚合查询全部写在 routers/admin.py（152 行函数），
@@ -373,14 +373,23 @@ async def _get_missing_image_vector_ids(db: AsyncSession) -> list[str]:
 
 
 async def find_duplicates(db: AsyncSession) -> dict:
-    """通过文件哈希检测完全重复的素材（按 storage_root 扫描文件大小/哈希）。
+    """检测完全重复的素材（优先复用入库时已算好的 ``content_hash``）。
+
+    性能说明：此前每次请求都重新读取全库文件算 MD5，3.8 万张素材/数十 GB
+    实测 90 秒仍未返回，超过前端 30 秒上限。现在直接按 ``Inspiration.content_hash``
+    （入库时已算好的 SHA-256）分组，只对文件做 stat；缺少 content_hash 的
+    历史行才回退读文件哈希。分组语义（内容完全相同）不变。
 
     从 ``routers/admin.py`` 下沉（C-3）。
     """
     result = await db.execute(
-        select(Inspiration.id, Inspiration.file_path).where(NOT_DELETED)
+        select(Inspiration.id, Inspiration.file_path, Inspiration.content_hash).where(
+            NOT_DELETED
+        )
     )
-    hash_map = await asyncio.to_thread(build_hash_map, result.all(), settings.storage_root)
+    hash_map = await asyncio.to_thread(
+        build_hash_map_prefer_content_hash, result.all(), settings.storage_root
+    )
 
     duplicates = [
         {"hash": h, "files": files}

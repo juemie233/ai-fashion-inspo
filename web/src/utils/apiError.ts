@@ -41,7 +41,11 @@ export function getApiErrorMessage(e: unknown, fallback = '操作失败'): strin
   const requestId = extractRequestId(e)
   const suffix = requestId ? `（请求ID: ${requestId}）` : ''
   if (e && typeof e === 'object') {
-    const err = e as { response?: { data?: unknown }; message?: string }
+    const err = e as {
+      code?: string
+      response?: { data?: unknown }
+      message?: string
+    }
     const data = err.response?.data as { detail?: unknown } | undefined
     if (typeof data?.detail === 'string' && data.detail.trim()) {
       return `${data.detail}${suffix}`
@@ -53,6 +57,15 @@ export function getApiErrorMessage(e: unknown, fallback = '操作失败'): strin
         .slice(0, 3)
         .join('；')
       return `${readable ? `请求参数校验失败：${readable}` : '请求参数校验失败'}${suffix}`
+    }
+    // axios 超时：错误里通常是英文 "timeout of 30000ms exceeded"，直接展示不友好；
+    // 明确告诉用户请求超时且后台可能仍在处理，避免误以为「没有执行」。
+    if (
+      err.code === 'ECONNABORTED' ||
+      err.code === 'ETIMEDOUT' ||
+      (typeof err.message === 'string' && /timeout/i.test(err.message))
+    ) {
+      return `请求超时：后端可能仍在处理，请稍后重试${suffix}`
     }
     if (typeof err.message === 'string' && err.message) {
       return `${err.message}${suffix}`

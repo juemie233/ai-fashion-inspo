@@ -6,6 +6,7 @@ import { getApiErrorMessage } from '@/utils/apiError'
 import { useRouter, useRoute } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import apiClient from '@/api/client'
+import { API_SCAN_TIMEOUT_MS } from '@/constants/api'
 import { formatSize } from '@/utils/format'
 import { useAdminTask } from '@/composables/useAdminTask'
 import type {
@@ -197,12 +198,16 @@ function loadIntegrityIfNeeded(tab: GovernanceTab) {
 async function loadDuplicates() {
   checking.value = true
   try {
-    const res = await apiClient.get('/admin/duplicates')
+    // 后端路由是 /admin/find-duplicates（/admin/duplicates 会 404）。
+    // 同时放宽超时：全库重复扫描属于长请求，不能沿用 30 秒全局上限。
+    const res = await apiClient.get('/admin/find-duplicates', {
+      timeout: API_SCAN_TIMEOUT_MS,
+    })
     duplicates.value = res.data.duplicate_groups
     dupCount.value = res.data.duplicate_count
     dupSize.value = res.data.wasted_bytes
-  } catch {
-    Message.error('重复检测失败')
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '重复检测失败'))
   } finally {
     checking.value = false
   }

@@ -81,3 +81,50 @@ def build_hash_map(
                 entry["source_url"] = row[5]
         hash_map.setdefault(fhash, []).append(entry)
     return hash_map
+
+
+def build_hash_map_prefer_content_hash(
+    db_records: list[tuple],
+    storage_root: Path,
+) -> dict[str, list[dict]]:
+    """优先用数据库 ``content_hash`` 构建「哈希 → 文件列表」映射（重复检测快路径）。
+
+    为什么单独写：
+    - ``build_hash_map`` 会逐文件重新读取并计算 MD5，3.8 万张素材/数十 GB 时
+      请求会超过前端 30 秒超时（实测 90 秒仍未完成）；
+    - ``inspirations.content_hash`` 是入库时已算好的 SHA-256，完全相同内容分组
+      与 MD5 等价，只需对文件做一次 ``stat``（3.8 万条约 0.9 秒）；
+    - 少数历史行缺少 ``content_hash`` 时才回退 ``file_hash`` 读文件，保持兼容。
+    - 文件缺失/不可读的行仍跳过，与 ``build_hash_map`` 口径一致。
+
+    参数:
+        db_records: 查询结果行，依次为 ``(id, file_path, content_hash)``。
+        storage_root: 存储根目录。
+
+    返回:
+        ``{hash: [{id, file_path, size_bytes}]}``；hash 优先为 SHA-256，回退行为 MD5。
+    """
+    hash_map: dict[str, list[dict]] = {}
+    for row in db_records:
+        rid = row[0]
+        fpath = row[1]
+        content_hash = row[2] if len(row) > 2 else None
+        if not fpath:
+            continue
+        full = storage_root / fpath
+        try:
+            size_bytes = full.stat().st_size
+        except OSError as exc:
+            # 文件缺失/不可访问：与 build_hash_map 的 exists() 跳过口径一致
+            logger.debug("build_hash_map_prefer_content_hash: 忽略异常（预期降级）：%s", exc)
+            continue
+        if content_hash:
+            fhash = content_hash
+        else:
+            fhash = file_hash(full)
+            if fhash is None:
+                continue
+        hash_map.setdefault(fhash, []).append(
+            {"id": rid, "file_path": fpath, "size_bytes": size_bytes}
+        )
+    return hash_map

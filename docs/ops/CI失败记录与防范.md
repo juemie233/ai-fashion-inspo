@@ -51,6 +51,15 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-16｜本地全量 pytest：静默 except 未按规范记录（数据治理重复检测快路径）
+
+- **运行**：`cd backend && python -m pytest -q`（精确重复扫描改用 `content_hash` 快路径后、提交前）。无远端 run 链接。
+- **失败现象**：`tests/test_logging_conventions.py::test_静默except必须分类记录` 断言失败——新增的 `except OSError: continue` 跳过了缺失文件，但没有记录降级日志。
+- **根因**：`build_hash_map_prefer_content_hash` 为保持「跳过不存在文件」口径新增了静默 `except`，遗漏项目日志规范（预期降级异常必须 `logger.debug` 带分类说明）。
+- **修复**：改为 `except OSError as exc:` 并记录 `logger.debug("build_hash_map_prefer_content_hash: 忽略异常（预期降级）：%s", exc)`（同文件 `_digest` 既有口径）；提交与测试同批完成。
+- **验证**：`test_logging_conventions.py::test_静默except必须分类记录` 与重复检测单测通过；`--files` 范围门禁 11/16 通过（后端 5328 passed、前端 275 文件/2781 条）。
+- **防复发**：新增「预期降级」的静默 `except` 必须带上日志分类文案并跑 `test_logging_conventions.py`；不要为了快路径跳过项目级规范检查。
+
 ### 2026-12-16｜本地门禁：并发会话的 mobile 依赖缺失 + 仓库根 `CON` 触发保守全量
 
 - **运行**：`bash scripts/ci/test.sh`（质量审核默认关闭 AI 生成检测批次）。无远端 run 链接。
