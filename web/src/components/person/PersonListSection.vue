@@ -13,6 +13,7 @@ import { usePersonList } from '@/composables/usePersonList'
 import { useBloggerImport } from '@/composables/useBloggerImport'
 import { useAvatarFill } from '@/composables/useAvatarFill'
 import { usePersonBatch } from '@/composables/usePersonBatch'
+import { useDouyinFollowSync } from '@/composables/useDouyinFollowSync'
 import PersonDuplicateModal from '@/components/person/PersonDuplicateModal.vue'
 import PersonFormModal from '@/components/person/PersonFormModal.vue'
 import PersonImportAlert from '@/components/person/PersonImportAlert.vue'
@@ -105,6 +106,16 @@ onMounted(() => {
   void loadCoverage()
 })
 
+/** 同步「我的抖音关注列表」→ 刷新列表里的抖音关注列 */
+const {
+  running: followSyncRunning,
+  progressText: followSyncProgress,
+  sync: syncDouyinFollows,
+  stop: stopFollowSync,
+} = useDouyinFollowSync(async () => {
+  await store.reload()
+})
+
 // 翻页/筛选/排序后列表内容已变，清空选择，避免批量操作作用到不可见的旧选中项。
 watch(
   () => [
@@ -121,7 +132,10 @@ watch(
   () => clearSelection(),
 )
 
-onBeforeUnmount(stopAvatarFill)
+onBeforeUnmount(() => {
+  stopAvatarFill()
+  stopFollowSync()
+})
 
 /** 补全弹窗关闭后：刷新缺失计数与博主列表 */
 function afterEnrich() {
@@ -256,6 +270,15 @@ function handleExpandedChange(keys: Array<string | number>) {
             批量补全头像<template v-if="avatarRunning">（{{ avatarProgress }}）</template>
           </a-button>
         </a-popconfirm>
+        <a-button
+          v-if="kind === 'blogger'"
+          type="secondary"
+          :loading="followSyncRunning"
+          title="从抖音「我的关注」列表同步：列出你的抖音账号已关注的穿搭博主（需要先在采集设置配置「我的主页链接」和抖音 Cookie）"
+          @click="syncDouyinFollows"
+        >
+          同步抖音关注<template v-if="followSyncRunning">（{{ followSyncProgress }}）</template>
+        </a-button>
         <a-upload
           v-if="kind === 'blogger'"
           accept=".csv,text/csv"

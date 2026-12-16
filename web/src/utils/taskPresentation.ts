@@ -341,6 +341,17 @@ export function summarizeResult(
       ]
         .filter(Boolean)
         .join(' · ')
+    case 'douyin_follow_sync':
+      return (
+        [
+          r.following_total != null ? `关注列表 ${r.following_total}` : '',
+          r.followed != null ? `已关注 ${r.followed}` : '',
+          r.not_followed != null ? `未关注 ${r.not_followed}` : '',
+          r.unknown ? `无法判断 ${r.unknown}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || '同步完成'
+      )
     case 'blogger_avatar_fill':
       // 头像补全：只报「补上 / 跳过（没有来源）/ 失败」三个数，明细在结果面板
       return [

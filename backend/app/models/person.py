@@ -11,6 +11,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -80,6 +81,13 @@ class Blogger(_PersonBaseFields, Base):
     total_favorited: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # 上面统计字段的采集时间（None = 从未同步过）
     stats_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # 我的抖音账号是否关注了该博主：None = 未同步/无法判断（如缺少 sec_user_id），
+    # True/False = 最近一次同步「我的关注」列表的结果。
+    douyin_followed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    douyin_follow_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
 
     # 人物组（方案 B）：同一现实人物在多个平台的账号集合。
     # person_group_id 为空 = 独立账号；非空 = 与组内其它账号声明为同一人。

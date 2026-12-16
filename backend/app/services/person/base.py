@@ -146,6 +146,11 @@ class PersonServiceBase:
             "aweme_count": getattr(person, "aweme_count", None),
             "total_favorited": getattr(person, "total_favorited", None),
             "stats_synced_at": getattr(person, "stats_synced_at", None),
+            # 我的抖音账号是否关注该博主（仅 bloggers 有该字段；models 返回 None）
+            "douyin_followed": getattr(person, "douyin_followed", None),
+            "douyin_follow_synced_at": getattr(
+                person, "douyin_follow_synced_at", None
+            ),
         }
 
     def _link_id_col(self):

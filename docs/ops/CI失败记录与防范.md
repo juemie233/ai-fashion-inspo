@@ -62,6 +62,28 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-16｜本地门禁：抖音关注同步新增导出类型触发前端死代码基线
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<抖音关注同步改动文件>`（无远端 run 链接）。
+- **失败 job/step**：前端死代码基线（ts-prune）第 11 步。
+- **报错原文**：`前端新增死代码 1 条：src/api/persons.ts - DouyinFollowSyncStart (used in module)`。
+- **根因**：`DouyinFollowSyncStart` 只在 `persons.ts` 内部作为 `syncDouyinFollows` 返回值类型使用，却导出了；ts-prune 将其视为未使用导出。
+- **修复**：移除 `export`，改为模块内 `interface DouyinFollowSyncStart`。
+- **验证**：复跑门禁通过（后端 5,367 passed、前端 277 文件/2,803 条、移动端 77 个 suite/744 条、ruff/mypy、文档生成物与漂移均通过；门禁执行 14/16，按范围跳过子项目）。
+- **防复发**：只在本模块内部使用的类型不要导出；新增导出前先确认跨模块消费方，提交前跑默认裁剪门禁覆盖 ts-prune。
+
+### 2026-12-16｜本地门禁：抖音关注同步新增字段未刷新 API 契约 + 静默 except 无日志
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<抖音关注同步改动文件>`（无远端 run 链接）。
+- **失败 job/step**：后端 pytest。
+- **报错原文**：
+  - `tests/test_api_contract.py::test_api_contract_matches_snapshot`：`GET /api/bloggers/{blogger_id} 新增字段 ['douyin_follow_synced_at', 'douyin_followed']`；
+  - `tests/test_logging_conventions.py::test_静默except必须分类记录`：`app/services/f2/following.py:121` 只有未分类的静默 except。
+- **根因**：新增博主抖音关注字段后没有更新契约快照；新 f2 关注列表分页解析里 `total` 非整数时用了无日志的 `except ...: pass`，违反「静默 except 必须记录日志」约定。
+- **修复**：用 `UPDATE_API_CONTRACT=1 python -m pytest tests/test_api_contract.py` 更新 `backend/tests/fixtures/api_contract.json`；在 `app/services/f2/following.py` 的解析 except 中补 `logger.debug`。
+- **验证**：复跑门禁通过（后端 5,367 passed、前端 277 文件/2,803 条、移动端 77 个 suite/744 条、ruff/mypy、文档生成物与漂移均通过；门禁执行 14/16，按范围跳过子项目）。
+- **防复发**：新增/变更响应字段必须同步更新 API 契约快照；新增 `except` 处理器必须写明预期降级日志或重新抛出，不能只 `pass`。
+
 ### 2026-12-16｜本地门禁：人物管理审查修复后前端 ViewSmoke mock 缺少 resetExtras
 
 - **运行**：本地 `bash scripts/ci/test.sh --files=<47 个改动文件>`（人物管理代码审查修复批次；无远端 run 链接）。

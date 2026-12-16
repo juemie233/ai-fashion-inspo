@@ -63,6 +63,10 @@ export interface Person {
   total_favorited?: number | null;
   /** 统计快照的采集时间 */
   stats_synced_at?: string | null;
+  /** 我的抖音账号是否关注该博主：null/undefined=未同步或无法判断；仅博主有值 */
+  douyin_followed?: boolean | null;
+  /** 上述关注状态的同步时间（UTC ISO，带时区后缀） */
+  douyin_follow_synced_at?: string | null;
   /** 人物组 ID（方案 B，仅博主）：null/undefined = 独立账号；非空 = 与组内其它账号为同一人 */
   person_group_id?: number | null;
   /** 折叠视图：组内其余账号（展开显示用）；独立账号/平铺视图为空数组 */

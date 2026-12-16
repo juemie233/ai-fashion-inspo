@@ -69,6 +69,8 @@
     "aweme_count",
     "bio",
     "created_at",
+    "douyin_follow_synced_at",
+    "douyin_followed",
     "face_match_threshold",
     "face_registered",
     "follower_count",

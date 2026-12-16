@@ -536,6 +536,49 @@ async def blogger_rating_priority(
     return await blogger_service.rating_priority(db, limit)
 
 
+@router.post("/douyin-follow/sync", status_code=status.HTTP_201_CREATED)
+async def sync_douyin_follows_api(db: AsyncSession = Depends(get_db)) -> dict:
+    """提交「同步我的抖音关注列表」后台任务。
+
+    只需要已配置「我的主页链接」（F2_LIKE_USER）与 f2 Cookie；任务在 worker 中拉取
+    ``following/list``，按 sec_user_id 更新穿搭博主的抖音关注状态。
+    """
+    from sqlalchemy import select
+
+    from app.config import settings
+    from app.models.task import TaskQueue
+    from app.services.task_runners.douyin_follow_sync import (
+        create_douyin_follow_sync_task,
+    )
+
+    if not str(settings.f2_like_user or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "请先在采集设置里填写「我的主页链接」（我的抖音主页链接或 sec_user_id），"
+                "才能同步我的关注列表"
+            ),
+        )
+    existing = await db.scalar(
+        select(TaskQueue)
+        .where(
+            TaskQueue.type == "douyin_follow_sync",
+            TaskQueue.status.in_(("pending", "running")),
+        )
+        .order_by(TaskQueue.id.desc())
+    )
+    if existing is not None:
+        return {
+            "task_id": existing.id,
+            "message": "已有抖音关注同步任务正在运行",
+        }
+    task = await create_douyin_follow_sync_task(db)
+    return {
+        "task_id": task.id,
+        "message": "已提交抖音关注同步任务",
+    }
+
+
 @router.get("/{blogger_id}", response_model=BloggerDetailOut)
 async def get_blogger(blogger_id: int, db: AsyncSession = Depends(get_db)) -> dict:
     """获取博主详情（含素材数与风格画像）。"""

@@ -52,6 +52,10 @@ from app.services.task_runners.enrich_blogger_profile import (
     create_enrich_blogger_profile_task,
     execute_enrich_blogger_profile,
 )
+from app.services.task_runners.douyin_follow_sync import (
+    create_douyin_follow_sync_task,
+    execute_douyin_follow_sync,
+)
 from app.services.task_runners.f2_import import (
     create_f2_import_task,
     create_f2_import_task_if_idle,
@@ -131,6 +135,7 @@ TASK_REGISTRY: dict[str, TaskSpec] = {
     "face_match": TaskSpec(execute_face_match, gpu_exclusive=True),
     "face_cluster": TaskSpec(execute_face_cluster),
     "enrich_blogger_profile": TaskSpec(execute_enrich_blogger_profile),
+    "douyin_follow_sync": TaskSpec(execute_douyin_follow_sync),
     "blogger_avatar_fill": TaskSpec(execute_avatar_fill),
     "f2_import": TaskSpec(execute_f2_import),
     "tag_health_scan": TaskSpec(execute_tag_health_scan),
@@ -187,6 +192,8 @@ __all__ = [
     "execute_avatar_fill",
     "create_enrich_blogger_profile_task",
     "execute_enrich_blogger_profile",
+    "create_douyin_follow_sync_task",
+    "execute_douyin_follow_sync",
     "create_f2_import_task",
     "create_f2_import_task_if_idle",
     "execute_f2_import",

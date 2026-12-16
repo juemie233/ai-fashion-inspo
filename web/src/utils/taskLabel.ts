@@ -41,6 +41,7 @@ const TASK_TYPE_META: Record<string, { label: string; icon: Component; color: st
   face_match: { label: '人脸匹配', icon: IconUserGroup, color: 'magenta' },
   face_cluster: { label: '人脸聚合聚类', icon: IconUserGroup, color: 'purple' },
   enrich_blogger_profile: { label: '博主主页补全', icon: IconUser, color: 'gold' },
+  douyin_follow_sync: { label: '抖音关注同步', icon: IconUser, color: 'blue' },
   blogger_avatar_fill: { label: '人物头像补全', icon: IconCamera, color: 'skyblue' },
   tag_health_scan: { label: '标签健康扫描', icon: IconCheckCircle, color: 'pinkpurple' },
   tag_cluster_scan: { label: '标签聚类扫描', icon: IconMindMapping, color: 'cyan' },

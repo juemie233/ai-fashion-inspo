@@ -86,10 +86,15 @@ class _PersonOutFields(BaseModel):
     face_registered: bool = False
     # 按人人脸匹配阈值（None = 用全局 settings.face_match_threshold）
     face_match_threshold: float | None = None
+    # 我的抖音是否关注该博主：None=未同步/未知；仅博主有值
+    douyin_followed: bool | None = None
+    douyin_follow_synced_at: datetime | None = None
 
     model_config = {"from_attributes": True}
 
-    @field_serializer("created_at", "updated_at", "last_inspiration_at")
+    @field_serializer(
+        "created_at", "updated_at", "last_inspiration_at", "douyin_follow_synced_at"
+    )
     def serialize_datetime(self, dt: datetime | None) -> str | None:
         return format_utc(dt)
 

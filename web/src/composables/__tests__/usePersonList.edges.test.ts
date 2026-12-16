@@ -482,6 +482,39 @@ describe('usePersonList 补测', () => {
       ).toBe('0')
     })
 
+    it('抖音关注列：已关注/未关注/未同步/无法判断，人物组按成员聚合', () => {
+      const persons = list('blogger')
+      const column = columnOf(persons.columns.value, 'douyin_followed')
+
+      expect(
+        renderCell(column, person({ platform: 'douyin', douyin_followed: true })).text(),
+      ).toContain('已关注')
+      expect(
+        renderCell(column, person({ platform: 'douyin', douyin_followed: false })).text(),
+      ).toContain('未关注')
+      expect(
+        renderCell(column, person({ platform: 'douyin', douyin_followed: null })).text(),
+      ).toContain('未同步')
+      expect(
+        renderCell(
+          column,
+          person({
+            platform: 'douyin',
+            douyin_followed: null,
+            douyin_follow_synced_at: '2026-12-16T00:00:00Z',
+          }),
+        ).text(),
+      ).toContain('无法判断')
+      expect(renderCell(column, person({ platform: 'xiaohongshu' })).text()).toBe('—')
+
+      const grouped = person({
+        platform: 'xiaohongshu',
+        group_members: [person({ platform: 'douyin', douyin_followed: true })],
+      })
+      expect(renderCell(column, grouped).text()).toContain('已关注')
+      expect(list('model').columns.value.some((c) => c.dataIndex === 'douyin_followed')).toBe(false)
+    })
+
     it('作品评分列：样本足够显示分数与样本数，样本不足提示，未评分显示破折号', () => {
       const persons = list('blogger')
       const column = columnOf(persons.columns.value, 'rating_average')

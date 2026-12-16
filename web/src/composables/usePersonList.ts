@@ -313,6 +313,29 @@ export function usePersonList(kind: PersonKind) {
 
   // ── 表格列定义 ──
 
+  /** 折叠人物组时，组内任一抖音账号已关注即视为已关注；优先展示可判断的结果。 */
+  function douyinFollowInfo(row: Person): {
+    value: boolean | null
+    syncedAt: string | null
+    isDouyin: boolean
+  } {
+    const members = [row, ...(row.group_members ?? [])]
+    const syncedAt =
+      members
+        .map((member) => member.douyin_follow_synced_at)
+        .filter((value): value is string => Boolean(value))
+        .sort()
+        .at(-1) ?? null
+    const isDouyin = members.some((member) => member.platform === 'douyin')
+    if (members.some((member) => member.douyin_followed === true)) {
+      return { value: true, syncedAt, isDouyin }
+    }
+    if (members.some((member) => member.douyin_followed === false)) {
+      return { value: false, syncedAt, isDouyin }
+    }
+    return { value: null, syncedAt, isDouyin }
+  }
+
   const columns = computed<TableColumnData[]>(() => [
     {
       title: '人物',
@@ -401,6 +424,36 @@ export function usePersonList(kind: PersonKind) {
           : h(Tag, { color: 'gray', size: 'small' }, { default: () => '否' })
       },
     },
+    ...(kind === 'blogger'
+      ? ([
+          {
+            title: '抖音关注',
+            dataIndex: 'douyin_followed',
+            width: 110,
+            render: ({ record }) => {
+              const row = record as Person
+              const info = douyinFollowInfo(row)
+              if (!info.isDouyin) {
+                return h('span', { style: 'color: #999' }, '—')
+              }
+              const title = info.syncedAt
+                ? `同步于 ${formatDate(info.syncedAt)}`
+                : '尚未同步，点击上方「同步抖音关注」'
+              if (info.value === true) {
+                return h(Tag, { color: 'green', size: 'small', title }, { default: () => '已关注' })
+              }
+              if (info.value === false) {
+                return h(Tag, { color: 'gray', size: 'small', title }, { default: () => '未关注' })
+              }
+              return h(
+                Tag,
+                { color: 'orange', size: 'small', title },
+                { default: () => (info.syncedAt ? '无法判断' : '未同步') },
+              )
+            },
+          },
+        ] as TableColumnData[])
+      : []),
     {
       title: 'IP属地',
       dataIndex: 'ip_location',

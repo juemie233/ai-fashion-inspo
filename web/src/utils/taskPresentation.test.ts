@@ -219,6 +219,15 @@ describe('summarizeResult', () => {
     expect(text).toBe('补全 380 · 跳过 6 · 失败 2')
   })
 
+  it('douyin_follow_sync 汇报关注列表与三类结果', () => {
+    const text = summarizeResult(
+      'douyin_follow_sync',
+      { following_total: 120, followed: 8, not_followed: 110, unknown: 2 },
+      null,
+    )
+    expect(text).toBe('关注列表 120 · 已关注 8 · 未关注 110 · 无法判断 2')
+  })
+
   it('f2_import 入库量与计划量一致时只显示入库数', () => {
     const text = summarizeResult(
       'f2_import',

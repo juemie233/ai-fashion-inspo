@@ -255,6 +255,12 @@ export interface AvatarCoverage {
   fillable: number
 }
 
+/** 抖音关注同步任务提交结果 */
+interface DouyinFollowSyncStart {
+  task_id: number
+  message: string
+}
+
 /** 同名建议里的一条账号（仅本模块内组合用，不对外导出） */
 interface DuplicateNameItem {
   id: number
@@ -348,6 +354,12 @@ export const bloggersApi = {
    */
   async promote(bloggerId: number): Promise<Blogger> {
     const { data } = await apiClient.post<Blogger>(`/bloggers/${bloggerId}/promote`)
+    return data
+  },
+
+  /** 提交「同步我的抖音关注列表」后台任务（需要先配置「我的主页链接」与 f2 Cookie） */
+  async syncDouyinFollows(): Promise<DouyinFollowSyncStart> {
+    const { data } = await apiClient.post<DouyinFollowSyncStart>('/bloggers/douyin-follow/sync')
     return data
   },
 
