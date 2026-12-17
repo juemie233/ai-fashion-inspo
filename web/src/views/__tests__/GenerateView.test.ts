@@ -336,6 +336,23 @@ describe('GenerateView 参数透传', () => {
     )
   })
 
+  it('从人物作品带 refs 多图 + model 跳进来：全部图片 ID 预填到参考素材', async () => {
+    mocks.routeQuery = {
+      refs: 'ref-a,ref-b,ref-c',
+      model: 'qwen_2_1_i2i',
+    }
+    const wrapper = mountView()
+    await flushPromises()
+
+    const refInput = wrapper.find('input[placeholder*="参考素材 ID"]')
+    expect(refInput.exists()).toBe(true)
+    expect((refInput.element as HTMLInputElement).value).toBe('ref-a,ref-b,ref-c')
+    const radio = wrapper.find('input[type="radio"][value="qwen_2_1_i2i"]')
+    expect(radio.exists()).toBe(true)
+    expect((radio.element as HTMLInputElement).checked).toBe(true)
+    wrapper.unmount()
+  })
+
   it('ComfyUI 未启动但云端就绪：横幅不显示 undefined GiB（P2-11）', async () => {
     mocks.statusRef.value = {
       ready: true,

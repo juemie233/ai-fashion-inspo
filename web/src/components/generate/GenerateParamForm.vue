@@ -880,6 +880,10 @@ onMounted(() => {
         />
         <a-button type="outline" @click="pickerVisible = true">选择图片</a-button>
       </div>
+      <div v-if="kind === 'i2i' && refIdsList.length > maxRefs" class="gen-hint gen-ref-overflow">
+        当前已选 {{ refIdsList.length }} 张图片，超过当前档位最多 {{ maxRefs }} 张；
+        请先移除多余图片后再生成。
+      </div>
       <div class="gen-hint">
         参考图决定人物、场景与版型；描述要写「改完之后的样子」（例：「同一个人、同一场景，光脚不穿鞋」），
         只写命令（如「去掉鞋子」）容易失效。出图比例跟随参考图。

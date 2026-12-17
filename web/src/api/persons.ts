@@ -79,6 +79,8 @@ export interface PersonWorkGroup {
     /** 组内素材类型：作品组可能混视频，图片灯箱必须过滤掉 */
     media_type: 'image' | 'video' | string
   }>
+  /** 该作品的全部图片素材 ID（不受预览 12 张限制；不含视频），一键出图用 */
+  image_ids?: string[]
 }
 
 /** 作品分组分页响应 */

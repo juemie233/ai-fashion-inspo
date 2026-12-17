@@ -268,6 +268,32 @@ async def test_list_works_groups_by_platform_id(client, make_image):
         item["is_pornographic"]
         for item in grouped["f2:7300000000000000001"]["items"]
     )
+    assert set(grouped["f2:7300000000000000001"]["image_ids"]) == set(ids)
+
+
+async def test_list_works_image_ids_not_truncated_by_preview(client, make_image):
+    """预览 items 最多 12 张，但作品一键出图需要拿到该作品的全部图片 ID。"""
+    blogger = _create_blogger(client, "作品全量图片")
+    ids = []
+    for _ in range(14):
+        iid = _upload(client, make_image)
+        _link(client, iid, blogger["id"])
+        ids.append(iid)
+
+    async with async_session() as db:
+        for idx, iid in enumerate(ids):
+            row = await db.get(Inspiration, iid)
+            row.source_platform_id = f"f2:7300000000000000099#image{idx + 1}"
+        await db.commit()
+
+    async with async_session() as db:
+        result = await blogger_service.list_works(db, blogger["id"], page=1, size=10)
+
+    work = next(
+        item for item in result["works"] if item["work_id"] == "f2:7300000000000000099"
+    )
+    assert len(work["items"]) == 12
+    assert set(work["image_ids"]) == set(ids)
 
 
 async def test_list_inspirations_filters_narrow_total(client, make_image):

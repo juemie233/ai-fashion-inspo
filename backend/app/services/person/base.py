@@ -1092,6 +1092,7 @@ class PersonServiceBase:
                 "media_type": media_type or "image",
                 "is_pornographic": bool(is_pornographic),
             }
+            is_image = (media_type or "image") != "video"
             group = groups.get(work_id)
             if group is None:
                 groups[work_id] = {
@@ -1101,9 +1102,14 @@ class PersonServiceBase:
                     "media_type": media_type,
                     "created_at": format_utc(created_at),
                     "items": [preview],
+                    # 预览 items 只取前 12 张；一键出图需要该作品的全部图片 ID。
+                    # 视频不参与图片出图输入；色情图片仍保留，由生成页自行确认。
+                    "image_ids": [iid] if is_image else [],
                 }
             else:
                 group["count"] += 1
+                if is_image:
+                    group["image_ids"].append(iid)
                 if len(group["items"]) < 12:  # 组内预览上限：一屏能看够就行
                     group["items"].append(preview)
 

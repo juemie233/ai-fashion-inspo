@@ -343,8 +343,22 @@ watch(
   },
 )
 
-/** 从素材详情「用这张图改款」跳进来时带的参考素材 ID（交给参数面板预填并切档位） */
-const initialRefIds = typeof route.query.ref === 'string' ? route.query.ref.trim() : ''
+/** 解析 `?ref=` / `?refs=` 里的素材 ID（单张详情与作品全部图片共用一套预填入口）。 */
+function queryIdList(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return value
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+  }
+  if (Array.isArray(value)) return value.flatMap((item) => queryIdList(item))
+  return []
+}
+
+/** 从素材详情单张改款 / 人物作品一键出图跳进来时带的参考素材 ID（预填并切档位）。 */
+const initialRefIds = [
+  ...new Set([...queryIdList(route.query.ref), ...queryIdList(route.query.refs)]),
+].join(',')
 /** 从素材详情「图生图（未审查）」跳进来时显式指定的档位（缺省按图生图自动挑就绪档位） */
 const initialModelKey = typeof route.query.model === 'string' ? route.query.model.trim() : ''
 /** 从素材详情「换个姿势」跳进来：进页面就打开姿势选择器（参考图由 ref 参数预填） */

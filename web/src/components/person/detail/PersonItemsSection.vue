@@ -57,6 +57,8 @@ const emit = defineEmits<{
   /** 随机浏览：由视图打开随机浏览弹窗（用的是同一份筛选条件） */
   (e: 'random-browse'): void
   (e: 'open-work', paths: string[]): void
+  /** 用该作品全部图片作为参考素材，跳转出图页（local=本地，cloud=云端） */
+  (e: 'generate-work', mode: 'local' | 'cloud', ids: string[]): void
   /** 博主详情「全部」视图：单张作品评分（id=inspiration_id） */
   (e: 'rate', id: string, value: number): void
   /** 博主详情「全部」视图：单张作品收藏 */
@@ -159,6 +161,23 @@ function openWork(work: PersonWorkGroup): void {
     return
   }
   emit('open-work', paths)
+}
+
+/** 作品内可用于出图的图片 ID：优先后端返回的全量 image_ids，旧接口回退到预览 items。 */
+function workImageIds(work: PersonWorkGroup): string[] {
+  const ids = work.image_ids?.length
+    ? work.image_ids
+    : work.items.filter((item) => item.media_type !== 'video').map((item) => item.inspiration_id)
+  return [...new Set(ids.filter(Boolean))]
+}
+
+function generateWork(mode: 'local' | 'cloud', work: PersonWorkGroup): void {
+  const ids = workImageIds(work)
+  if (!ids.length) {
+    Message.info('该作品没有可用于出图的图片')
+    return
+  }
+  emit('generate-work', mode, ids)
 }
 </script>
 
@@ -385,23 +404,45 @@ function openWork(work: PersonWorkGroup): void {
             :title="`${work.count} 张${work.work_id ? '' : '（无作品 ID，单独一组）'}`"
             @click="openWork(work)"
           >
-            <img
-              :src="getFileUrl(work.cover.thumbnail_path || work.cover.file_path)"
-              alt=""
-              loading="lazy"
-              :class="{ 'is-blurred': work.cover.is_pornographic }"
-            />
-            <span v-if="workHasSensitive(work)" class="work-porn-flag">含色情图片</span>
-            <span class="work-count">{{ work.count }} 张</span>
-            <div v-if="workThumbs(work).length > 1" class="work-thumbs">
+            <div class="work-media">
               <img
-                v-for="thumb in workThumbs(work).slice(0, 4)"
-                :key="thumb.src"
-                :src="thumb.src"
+                :src="getFileUrl(work.cover.thumbnail_path || work.cover.file_path)"
                 alt=""
                 loading="lazy"
-                :class="{ 'is-blurred': thumb.sensitive }"
+                :class="{ 'is-blurred': work.cover.is_pornographic }"
               />
+              <span v-if="workHasSensitive(work)" class="work-porn-flag">含色情图片</span>
+              <span class="work-count">{{ work.count }} 张</span>
+              <div v-if="workThumbs(work).length > 1" class="work-thumbs">
+                <img
+                  v-for="thumb in workThumbs(work).slice(0, 4)"
+                  :key="thumb.src"
+                  :src="thumb.src"
+                  alt=""
+                  loading="lazy"
+                  :class="{ 'is-blurred': thumb.sensitive }"
+                />
+              </div>
+            </div>
+            <div class="work-actions" @click.stop>
+              <a-button
+                size="mini"
+                type="secondary"
+                :disabled="workImageIds(work).length === 0"
+                :title="`用该作品全部 ${workImageIds(work).length} 张图片作为参考，跳转本地出图`"
+                @click="generateWork('local', work)"
+              >
+                本地出图
+              </a-button>
+              <a-button
+                size="mini"
+                type="secondary"
+                :disabled="workImageIds(work).length === 0"
+                :title="`用该作品全部 ${workImageIds(work).length} 张图片作为参考，跳转云端出图`"
+                @click="generateWork('cloud', work)"
+              >
+                云端出图
+              </a-button>
             </div>
           </div>
         </div>
@@ -460,10 +501,13 @@ function openWork(work: PersonWorkGroup): void {
   position: relative;
   border-radius: var(--radius-sm);
   overflow: hidden;
-  cursor: zoom-in;
   background: var(--color-fill-2);
 }
-.work-card > img {
+.work-media {
+  position: relative;
+  cursor: zoom-in;
+}
+.work-media > img {
   width: 100%;
   aspect-ratio: 3 / 4;
   object-fit: cover;
@@ -510,6 +554,18 @@ function openWork(work: PersonWorkGroup): void {
   object-fit: cover;
   border-radius: 3px;
   border: 1px solid rgb(255 255 255 / 70%);
+}
+.work-actions {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--color-fill-1);
+}
+.work-actions :deep(.arco-btn) {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 11px;
 }
 .unbind-toolbar {
   display: flex;

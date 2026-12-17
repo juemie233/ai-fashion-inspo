@@ -62,6 +62,16 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-17｜本地门禁：作品一键出图禁用按钮测试断言写法错误
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<作品一键出图改动文件>`（无远端 run 链接）。
+- **失败 job/step**：前端 vitest（第 9 步）。
+- **报错原文**：`PersonItemsSection.works.test.ts > 作品里没有图片时禁用一键出图按钮`：`expected false to be true`。
+- **根因**：测试用 `every((b) => b.attributes('disabled'))` 判断禁用；Arco 按钮的 `disabled` 属性值为空字符串（属性存在但字符串为假），不是组件真的未禁用。
+- **修复**：改为判断 `b.attributes('disabled') !== undefined`，与项目其它 Arco 禁用按钮测试口径一致。
+- **验证**：复跑门禁通过（后端 5,375 passed、前端 278 文件/2,814 条、ruff/mypy、文档生成物与漂移均通过；门禁按范围裁剪跳过移动端/子项目）。
+- **防复发**：Arco `a-button` 的禁用态用 `attributes('disabled') !== undefined`（或 `.toBeDefined()`）断言，不能把属性字符串当布尔值。
+
 ### 2026-12-16｜本地门禁：抖音关注同步新增导出类型触发前端死代码基线
 
 - **运行**：本地 `bash scripts/ci/test.sh --files=<抖音关注同步改动文件>`（无远端 run 链接）。

@@ -133,6 +133,10 @@
   margin-top: 4px;
   color: var(--color-text-2);
 }
+.gen-ref-overflow {
+  margin: 4px 0;
+  color: rgb(var(--danger-6));
+}
 .gen-form {
   display: flex;
   flex-direction: column;
