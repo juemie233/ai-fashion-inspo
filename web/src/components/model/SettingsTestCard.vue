@@ -7,7 +7,7 @@
 
 import { ref, onUnmounted } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { apiFetch } from '@/api/fetch'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { formatMs } from '@/utils/format'
 
@@ -45,11 +45,10 @@ function clearTestFile() {
   testFile.value = null
 }
 
-/** 构造测试请求 query：始终带 model（若指定）；临时 Prompt 非空时一并带上 */
+/** 构造测试请求 query：始终带 model（若指定）；临时 Prompt 作为 multipart 表单字段。 */
 function buildQuery(extra: Record<string, string> = {}): string {
   const params = new URLSearchParams(extra)
   if (props.model) params.set('model', props.model)
-  if (testCustomPrompt.value.trim()) params.set('custom_prompt', testCustomPrompt.value.trim())
   const query = params.toString()
   return query ? `?${query}` : ''
 }
@@ -63,23 +62,24 @@ async function testAnalyze() {
   testModel.value = ''
 
   try {
-    const baseUrl = apiClient.defaults.baseURL || '/api'
     testAbortController = new AbortController()
+    const form = new FormData()
+    if (testCustomPrompt.value.trim()) form.append('custom_prompt', testCustomPrompt.value.trim())
 
     // 优先使用上传图片（multipart），否则回退到素材 ID
     let response: Response
     if (testFile.value) {
-      const form = new FormData()
       form.append('file', testFile.value)
-      response = await fetch(`${baseUrl}/ai/test-analyze${buildQuery()}`, {
+      response = await apiFetch(`/ai/test-analyze${buildQuery()}`, {
         method: 'POST',
         body: form,
         signal: testAbortController.signal,
       })
     } else {
       const query = buildQuery({ inspiration_id: testInspirationId.value.trim() })
-      response = await fetch(`${baseUrl}/ai/test-analyze${query}`, {
+      response = await apiFetch(`/ai/test-analyze${query}`, {
         method: 'POST',
+        body: form,
         signal: testAbortController.signal,
       })
     }

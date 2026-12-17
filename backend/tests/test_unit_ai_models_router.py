@@ -80,6 +80,10 @@ class _FakeClient:
         self._router.setdefault("payload", []).append(json)
         return self._next(("DELETE", url))
 
+    async def request(self, method, url, json=None):
+        self._router.setdefault("payload", []).append(json)
+        return self._next((method, url))
+
     def stream(self, method, url, json=None):
         return self._next(("STREAM", url))
 

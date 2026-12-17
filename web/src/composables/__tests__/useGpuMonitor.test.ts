@@ -144,7 +144,7 @@ describe('useGpuMonitor', () => {
       expect(ok).toBe(true)
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/ai/unload-model?model_name=%E6%A8%A1%E5%9E%8BA',
-        { method: 'POST' },
+        expect.objectContaining({ method: 'POST' }),
       )
       expect(success).toHaveBeenCalledWith('正在卸载 模型A...')
       // 卸载后立即刷新会读到还没释放完的显存，所以等 2s

@@ -3,6 +3,7 @@
 import { ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import apiClient from '@/api/client'
+import { apiFetch } from '@/api/fetch'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { usePolling } from '@/composables/usePolling'
 
@@ -50,11 +51,9 @@ export function useGpuMonitor(pollIntervalMs = 5000, historySize = 60) {
   /** 卸载模型释放显存，成功后延迟刷新 */
   async function unloadModel(name: string): Promise<boolean> {
     try {
-      const baseUrl = apiClient.defaults.baseURL || ''
-      const resp = await fetch(
-        `${baseUrl}/ai/unload-model?model_name=${encodeURIComponent(name)}`,
-        { method: 'POST' },
-      )
+      const resp = await apiFetch(`/ai/unload-model?model_name=${encodeURIComponent(name)}`, {
+        method: 'POST',
+      })
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({ detail: `HTTP ${resp.status}` }))
         throw new Error(err.detail || `HTTP ${resp.status}`)

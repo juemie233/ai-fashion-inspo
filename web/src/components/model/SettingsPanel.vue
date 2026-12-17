@@ -119,8 +119,6 @@ async function switchModel(model: string, nextTab?: SettingsTabKey) {
   loading.value = true
   loadError.value = ''
   failedModel.value = model
-  dirtyCounts.params = 0
-  dirtyCounts.prompt = 0
   try {
     const [cfg, p] = await Promise.all([api.fetchConfig(model), api.fetchPrompt(model)])
     if (seq !== loadSeq) return
@@ -128,6 +126,10 @@ async function switchModel(model: string, nextTab?: SettingsTabKey) {
     config.value = cfg
     prompt.value = p
     failedModel.value = ''
+    // 只有切成功后才清 dirty：请求失败时子页仍停在原模型、草稿未丢，
+    // 父级计数必须保留，否则后续切模型/离开路由不再确认。
+    dirtyCounts.params = 0
+    dirtyCounts.prompt = 0
     if (nextTab) activeTab.value = nextTab
   } catch (e) {
     if (seq !== loadSeq) return

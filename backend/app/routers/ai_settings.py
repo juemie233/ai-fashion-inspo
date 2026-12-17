@@ -12,7 +12,6 @@
 import asyncio
 import json
 import logging
-from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -66,6 +65,7 @@ from app.services.person_bio_prompt import (
     reset_person_bio_prompt,
     set_person_bio_prompt,
 )
+from app.utils.time import format_utc, utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -289,7 +289,7 @@ async def save_prompt_version(model: ModelQuery = None) -> dict[str, Any]:
         prompt_text = get_model_prompt(target)
         versions.append({
             "prompt": prompt_text,
-            "saved_at": datetime.now().isoformat(),
+            "saved_at": format_utc(utcnow()),
             "length": len(prompt_text),
         })
         _save_prompt_versions(target, versions)

@@ -60,6 +60,9 @@ class FakeAsyncClient:
     async def delete(self, url):
         return FakeResponse(200, {})
 
+    async def request(self, method, url, **kwargs):
+        return FakeResponse(200, {})
+
     async def post(self, url, **kwargs):
         return FakeResponse(200, {})
 
@@ -129,6 +132,54 @@ def test_set_embedding_model(client):
 def test_set_embedding_model_not_installed(client):
     r = client.put("/api/ai/models/embedding-active", params={"model_name": "nonexistent"})
     assert r.status_code == 404
+
+
+def test_set_active_model_rejects_embedding_model(client):
+    """视觉与嵌入角色互斥：不能把当前嵌入模型设为视觉模型。"""
+    from app.config import settings
+
+    before = settings.ollama_embedding_model
+    r = client.put("/api/ai/models/active", params={"model_name": "all-minilm:latest"})
+    assert r.status_code == 400
+    assert "嵌入模型" in r.json()["detail"]
+    assert settings.ollama_embedding_model == before
+
+
+def test_set_embedding_model_rejects_active_vision_model(client):
+    """视觉与嵌入角色互斥：不能把当前视觉模型设为嵌入模型。"""
+    from app.config import settings
+
+    before = settings.ollama_vision_model
+    r = client.put(
+        "/api/ai/models/embedding-active",
+        params={"model_name": "qwen3-vl:8b-instruct"},
+    )
+    assert r.status_code == 400
+    assert "视觉模型" in r.json()["detail"]
+    assert settings.ollama_vision_model == before
+
+
+def test_delete_model_protects_active_and_embedding(client, monkeypatch):
+    """当前视觉/嵌入模型都不允许删除，且模型名补全 :latest 后仍能识别。"""
+    from app.config import settings
+
+    # 活跃模型配置无 tag，删除请求带 :latest 也必须被拦住
+    monkeypatch.setattr(settings, "ollama_vision_model", "llava")
+    r = client.delete("/api/ai/models/llava:latest")
+    assert r.status_code == 400
+    assert "视觉模型" in r.json()["detail"]
+
+    # 嵌入模型配置无 tag，实际 Ollama 名称带 :latest
+    r = client.delete("/api/ai/models/all-minilm:latest")
+    assert r.status_code == 400
+    assert "嵌入模型" in r.json()["detail"]
+
+
+def test_delete_model_uses_json_body_and_succeeds(client):
+    """非保护模型：DELETE /api/delete 用 JSON 请求体，避免 httpx delete() 不支持 json 导致 500。"""
+    r = client.delete("/api/ai/models/llava:7b")
+    assert r.status_code == 200, r.text
+    assert "已删除" in r.json()["message"]
 
 
 def test_config_timeout_reset_flow(client):

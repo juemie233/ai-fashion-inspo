@@ -282,7 +282,6 @@ async def get_analysis_history(
     """
     query = (
         select(AIAnalysisLog)
-        .options(undefer(AIAnalysisLog.raw_response))
         .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
         .where(_analysis_log_filter(), NOT_DELETED)
     )
@@ -353,16 +352,37 @@ async def get_analysis_history(
                 {"name": tag_name, "category": tag_cat}
             )
 
+    # 只有「无结构化标签快照的成功旧日志」才需要 raw_response。按需批量二次取，
+    # 正常分页/导出不加载整段模型原始输出，避免把万条日志全文塞进内存。
+    fallback_ids = [
+        log.id
+        for log in logs
+        if not snap_map.get(log.id) and not log.error
+    ]
+    raw_map: dict[int, str] = {}
+    if fallback_ids:
+        raw_result = await db.execute(
+            select(AIAnalysisLog.id, AIAnalysisLog.raw_response).where(
+                AIAnalysisLog.id.in_(fallback_ids)
+            )
+        )
+        raw_map = {
+            log_id: raw
+            for log_id, raw in raw_result.all()
+            if raw
+        }
+
     items = []
     for log in logs:
         insp = insp_map.get(log.inspiration_id)
         # 标签列只展示「本条日志」提取的标签：结构化快照优先；
         # 无快照的成功日志回退到解析 raw_response（兼容结构化存储上线前的旧数据）
         log_tags = snap_map.get(log.id, [])
-        if not log_tags and not log.error and log.raw_response:
+        raw_response = raw_map.get(log.id)
+        if not log_tags and not log.error and raw_response:
             from app.services.ai_parser import parse_analysis_response
 
-            parsed = parse_analysis_response(log.raw_response)
+            parsed = parse_analysis_response(raw_response)
             seen: set[str] = set()
             for name, category, _conf in iter_extracted_tags(parsed):
                 if name not in seen:

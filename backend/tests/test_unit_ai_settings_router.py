@@ -556,6 +556,7 @@ class TestPromptVersionEndpoints:
         assert active_versions[0]["prompt"] == "当前 Prompt"
         assert active_versions[0]["length"] == len("当前 Prompt")
         assert "saved_at" in active_versions[0]
+        assert active_versions[0]["saved_at"].endswith("Z")
         assert saved[_OTHER] == [{"prompt": "o1"}]  # 其它模型版本保留
         assert result == {
             "message": "已保存版本 #1",

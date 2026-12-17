@@ -102,6 +102,7 @@ export function useQualityReviewPanel(opts: QualityReviewPanelDeps) {
   const reviewTask = ref<ReviewTask | null>(null)
   let reviewPollTimer: ReturnType<typeof setTimeout> | null = null
   let reviewPollSeq = 0 // 轮询代际号：stop/重启时自增，使在途请求返回后不再续排
+  let qualityStatsSeq = 0 // 概览请求代际号：防止慢响应覆盖新数据
 
   /** 是否存在进行中的审核任务（pending/running），用于禁止重复提交审核 */
   const reviewTaskActive = computed(() => {
@@ -110,14 +111,16 @@ export function useQualityReviewPanel(opts: QualityReviewPanelDeps) {
   })
 
   async function loadQualityReview() {
+    const seq = ++qualityStatsSeq
     qualityReviewLoading.value = true
     try {
       const { data } = await apiClient.get<QualityReviewStats>('/ai/quality-stats')
+      if (seq !== qualityStatsSeq) return
       qualityReviewStats.value = data
     } catch {
       /* 静默 */
     } finally {
-      qualityReviewLoading.value = false
+      if (seq === qualityStatsSeq) qualityReviewLoading.value = false
     }
   }
 
@@ -217,11 +220,15 @@ export function useQualityReviewPanel(opts: QualityReviewPanelDeps) {
   async function triggerQualityCheck() {
     qualityChecking.value = true
     try {
-      const { data } = await apiClient.post<{ message: string; count: number; task_id: number }>(
+      const { data } = await apiClient.post<{ message: string; count: number; task_id?: number }>(
         '/ai/quality-check',
         null,
         { params: { limit: QUALITY_BATCH_MAX } },
       )
+      if (!data.task_id || data.count <= 0) {
+        Message.info(data.message || '没有待审核的素材')
+        return
+      }
       reviewTask.value = {
         id: data.task_id,
         type: 'quality_check',
@@ -251,9 +258,13 @@ export function useQualityReviewPanel(opts: QualityReviewPanelDeps) {
   async function recheckQuality() {
     rechecking.value = true
     try {
-      const { data } = await apiClient.post<{ message: string; count: number; task_id: number }>(
+      const { data } = await apiClient.post<{ message: string; count: number; task_id?: number }>(
         '/ai/quality-recheck',
       )
+      if (!data.task_id || data.count <= 0) {
+        Message.info(data.message || '没有可重新审核的素材')
+        return
+      }
       reviewTask.value = {
         id: data.task_id,
         type: 'quality_check',

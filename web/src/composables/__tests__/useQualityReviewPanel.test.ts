@@ -123,6 +123,17 @@ describe('useQualityReviewPanel', () => {
     expect(reviewTask.value).toBeNull()
   })
 
+  it('批量审核没有待审素材（count=0 且无 task_id）：只提示，不伪造任务/不轮询', async () => {
+    mocks.post.mockResolvedValue({ data: { message: '没有可审核的素材', count: 0 } })
+    const { triggerQualityCheck, reviewTask } = await load()
+
+    await triggerQualityCheck()
+
+    expect(mocks.message.info).toHaveBeenCalledWith('没有可审核的素材')
+    expect(reviewTask.value).toBeNull()
+    expect(mocks.get).not.toHaveBeenCalledWith(expect.stringContaining('/tasks/'))
+  })
+
   it('开关「手动上传免审核」失败时回滚（否则界面说关了、后端还开着）', async () => {
     mocks.put.mockRejectedValue(new Error('403'))
     const { autoApproveEnabled, toggleAutoApprove, autoApproveSaving } = await load()

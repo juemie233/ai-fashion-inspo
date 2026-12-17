@@ -4,7 +4,11 @@
 import { getApiErrorMessage } from '@/utils/apiError'
 import { openInspiration } from '@/utils/openInspiration'
 import { QUALITY_BATCH_MAX } from '@/utils/qualityBatch'
-import { QUALITY_REASON_OPTIONS, qualityReasonLabel } from '@/utils/qualityReason'
+import {
+  CORRECTION_REASON_OPTIONS,
+  QUALITY_REASON_OPTIONS,
+  qualityReasonLabel,
+} from '@/utils/qualityReason'
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
@@ -85,12 +89,8 @@ const rejectedReasonOptions = computed(() => {
   }))
 })
 
-/** 纠错可选的原因：排除系统态码（`prefilter_reject` / `unknown` 不是「人工认为错在哪」） */
-const correctionReasonOptions = computed(() =>
-  QUALITY_REASON_OPTIONS.filter(
-    (o) => o.value && o.value !== 'prefilter_reject' && o.value !== 'unknown',
-  ),
-)
+/** 纠错可选原因：统一取真源（含 prefilter_reject，对应「被初筛器误杀」） */
+const correctionReasonOptions = computed(() => CORRECTION_REASON_OPTIONS)
 
 /** 误判反馈弹窗状态：默认把判定「翻转」过来（rejected → approved），减少一次点击 */
 const correctionOpen = ref(false)
@@ -204,7 +204,10 @@ onMounted(() => {
   loadRejectedItems()
   resumeReviewTask()
   loadAutoApprove()
-  pollTimer = setInterval(loadQualityReview, 10000)
+  pollTimer = setInterval(() => {
+    // 后台标签页跳过轮询，避免无意义请求与状态闪烁；切回后再由下一轮刷新
+    if (document.visibilityState !== 'hidden') void loadQualityReview()
+  }, 10000)
 })
 
 onUnmounted(() => {

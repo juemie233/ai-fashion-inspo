@@ -539,6 +539,7 @@ describe('useAnalysisHistory', () => {
       })
 
       try {
+        vi.useFakeTimers()
         await h.exportHistoryCsv()
 
         expect(mocks.get).toHaveBeenCalledWith('/ai/history/export', {
@@ -547,12 +548,15 @@ describe('useAnalysisHistory', () => {
         })
         expect(createObjectURL).toHaveBeenCalled()
         expect(click).toHaveBeenCalled()
+        expect(revokeObjectURL).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(1000)
         expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock')
         expect(mocks.message.success).toHaveBeenCalledWith('已导出 CSV')
         expect(mocks.message.warning).not.toHaveBeenCalled()
       } finally {
         createSpy.mockRestore()
         vi.unstubAllGlobals()
+        vi.useRealTimers()
       }
     })
 

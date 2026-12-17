@@ -59,3 +59,37 @@ def test_prompt_ab_empty(client):
     body = client.get("/api/ai/quality-prompt-ab").json()
     assert body["items"] == []
     assert body["count"] == 0
+
+
+def test_prompt_ab_groups_by_eight_char_prefix(client, upload):
+    """不同完整指纹但前 8 位相同：按日志 prompt_version 口径合并成一组。"""
+    insp_a = upload().json()["id"]
+    insp_b = upload().json()["id"]
+    _seed(insp_a, "abcdef01" + "x" * 56, "approved")
+    _seed(insp_b, "abcdef01" + "y" * 56, "rejected")
+
+    body = client.get("/api/ai/quality-prompt-ab").json()
+    by_hash = {item["prompt_hash"]: item for item in body["items"]}
+    assert body["count"] == 1, body
+    assert by_hash["abcdef01"]["total"] == 2
+    assert by_hash["abcdef01"]["pass_rate"] == 50.0
+
+
+def test_prompt_ab_excludes_trashed_inspirations(client, upload):
+    """垃圾桶素材的历史审核不能继续影响 prompt 通过率对比。"""
+    insp_id = upload().json()["id"]
+    _seed(insp_id, "c" * 64, "approved")
+
+    from app.models.inspiration import Inspiration
+    from app.utils.time import utcnow
+
+    async def _trash() -> None:
+        async with async_session() as db:
+            row = await db.get(Inspiration, insp_id)
+            row.deleted_at = utcnow()
+            await db.commit()
+
+    asyncio.run(_trash())
+
+    body = client.get("/api/ai/quality-prompt-ab").json()
+    assert all(item["prompt_hash"] != "cccccccc" for item in body["items"]), body

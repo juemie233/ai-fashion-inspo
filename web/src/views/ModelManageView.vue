@@ -36,13 +36,13 @@ onMounted(() => {
   <div class="model-page">
     <h2 class="page-title">AI 模型管理</h2>
 
-    <!-- lazy-load：隐藏 tab 首次进入前不挂载；标签分析面板再加 v-if，切走后卸载并停止轮询 -->
+    <!-- lazy-load：隐藏 tab 首次进入前不挂载；标签分析与质量审核都加 v-if，切走后卸载并停止轮询 -->
     <a-tabs v-model:active-key="activeTab" type="line" lazy-load>
       <a-tab-pane key="models" title="模型管理">
         <ModelListPanel />
       </a-tab-pane>
       <a-tab-pane key="review" title="质量审核">
-        <ReviewPanel />
+        <ReviewPanel v-if="activeTab === 'review'" />
       </a-tab-pane>
       <a-tab-pane key="queue" title="标签分析">
         <AnalysisPanel v-if="activeTab === 'queue'" />
@@ -59,15 +59,8 @@ onMounted(() => {
 
 <style scoped>
 .model-page {
-  max-width: 1100px;
-  margin: 0 auto;
-}
-.model-page h2 {
-  margin-bottom: 16px;
-}
-
-.model-page {
   max-width: 1400px;
+  margin: 0 auto;
   padding-bottom: 32px;
 }
 

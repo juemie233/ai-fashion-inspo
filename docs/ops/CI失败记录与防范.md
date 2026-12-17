@@ -62,6 +62,26 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-17｜本地门禁：试跑 custom_prompt 改为 Body 后 API 参考未刷新
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<AI模型管理页审查修复文件> --no-cache`（无远端 run 链接）。
+- **失败 job/step**：第 15 项「文档生成物与代码一致（API / 数据模型 / 配置项）」。
+- **报错原文**：`过期：docs\overview\API参考.md` / `请重跑：python scripts/data/gen_docs_from_code.py`。
+- **根因**：P2-10 将 `POST /api/ai/test-analyze` 的 `custom_prompt` 从 Query 改为 Form 请求体，并同步修改了 `quality-recheck` 的 docstring，生成式 API 参考文档没有刷新。
+- **修复**：执行 `python scripts/data/gen_docs_from_code.py`，仅更新 `docs/overview/API参考.md` 中 `quality-recheck` 的一行描述；另两份生成物内容未变，归一化换行后未入库噪声。
+- **验证**：复跑默认裁剪门禁通过：后端 5,387 passed、前端 279 文件/2,820 条、文档生成物一致、文档漂移通过，门禁执行 11/16（按改动范围跳过移动端/子项目）。
+- **防复发**：修改路由参数位置、接口签名或 docstring 后，先跑 `python scripts/data/gen_docs_from_code.py` 再跑门禁；不要手工编辑生成文档。
+
+### 2026-12-17｜本地门禁：AI 模型管理审查修复后模型删除测试替身缺 request
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<AI模型管理页审查修复文件> --no-cache`（无远端 run 链接）。
+- **失败 job/step**：后端 pytest。
+- **报错原文**：`tests/test_unit_ai_models_router.py::test_delete_model_ok_and_404` 失败：`HTTPException: 500: 删除失败: '_FakeClient' object has no attribute 'request'`。
+- **根因**：修复 P2-4 时发现 `delete_model` 使用 `httpx.AsyncClient.delete(..., json=...)` 在真实 httpx 下不支持 JSON 请求体（删除接口本身必然 500），改为 `AsyncClient.request("DELETE", ..., json=...)`；`test_unit_ai_models_router.py` 的 `_FakeClient` 只实现了 `delete()`，未同步实现 `request()`，导致全量门禁才暴露。
+- **修复**：在测试替身 `_FakeClient` 中实现 `request(method, url, json=None)`，与真实 httpx 调用路径对齐；同时 `test_ai_models.py` 的 `FakeAsyncClient` 也补 `request`。
+- **验证**：`tests/test_unit_ai_models_router.py::test_delete_model_ok_and_404`、`test_delete_model_refuses_active_model` 通过；修复后复跑默认裁剪门禁通过：后端 5,387 passed、前端 279 文件/2,820 条、文档生成物一致、文档漂移通过（11/16，按范围跳过移动端/子项目）。
+- **防复发**：修改 HTTP 客户端调用方法（`delete`/`request` 等）时，同步更新所有测试替身的方法签名；删除模型等破坏性操作保留真实请求方法的集成/路由测试，避免替身掩盖 httpx 能力差异。
+
 ### 2026-12-17｜本地门禁：作品一键出图禁用按钮测试断言写法错误
 
 - **运行**：本地 `bash scripts/ci/test.sh --files=<作品一键出图改动文件>`（无远端 run 链接）。

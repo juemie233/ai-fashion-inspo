@@ -97,7 +97,7 @@ async def batch_quality_check(
 
 @router.post("/quality-recheck")
 async def recheck_quality(db: AsyncSession = Depends(get_db)) -> dict[str, str | int]:
-    """重新审核所有已通过（approved）的图片素材。
+    """重新审核所有已通过（approved）的可审核素材（图片 + 按配置包含视频）。
 
     将 approved 重置为 pending 后提交任务队列批量审核，用最新审核标准重新判定。
     用于修正审核标准升级后历史素材的误判（如「只有腿部」被误判为通过）。
@@ -106,14 +106,24 @@ async def recheck_quality(db: AsyncSession = Depends(get_db)) -> dict[str, str |
     if not await is_ollama_running():
         await start_ollama()
 
+    from app.services.task_runners.quality_check import quality_review_media_types
+
+    # 与 /quality-check 同一媒体类型口径：视频是否参与由配置决定，
+    # 重新审核不能硬编码只处理图片。
+    media_types = quality_review_media_types()
     result = await db.execute(
         update(Inspiration)
         .where(
-            Inspiration.media_type == "image",
+            Inspiration.media_type.in_(media_types),
             Inspiration.quality_status == "approved",
             Inspiration.deleted_at.is_(None),
         )
-        .values(quality_status="pending", quality_reason=None)
+        .values(
+            quality_status="pending",
+            quality_reason=None,
+            # 旧原因码也必须清空，否则重新判定前的 pending 窗口仍会被原因筛选/统计计入
+            quality_reason_code=None,
+        )
     )
     await db.commit()
     reset_count = result.rowcount
@@ -125,7 +135,7 @@ async def recheck_quality(db: AsyncSession = Depends(get_db)) -> dict[str, str |
     items_result = await db.execute(
         select(Inspiration.id).where(
             Inspiration.quality_status == "pending",
-            Inspiration.media_type == "image",
+            Inspiration.media_type.in_(media_types),
             Inspiration.deleted_at.is_(None),
         )
     )
@@ -318,12 +328,19 @@ async def quality_prompt_ab(db: AsyncSession = Depends(get_db)) -> dict[str, obj
     Returns:
         {"items": [{prompt_hash, total, approved, rejected, pending, pass_rate, known}], "count": n}
     """
+    # 统计口径必须与 quality-stats-by-source 一样排除垃圾桶素材；否则已删除素材的
+    # 历史审核仍会影响 prompt 通过率对比。
+    prompt_key = func.coalesce(func.substr(AIQualityReview.prompt_hash, 1, 8), "unknown")
     result = await db.execute(
         select(
-            AIQualityReview.prompt_hash,
+            prompt_key,
             AIQualityReview.result,
             func.count(AIQualityReview.id),
-        ).group_by(AIQualityReview.prompt_hash, AIQualityReview.result)
+        )
+        .join(AIAnalysisLog, AIQualityReview.log_id == AIAnalysisLog.id)
+        .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
+        .where(Inspiration.deleted_at.is_(None))
+        .group_by(prompt_key, AIQualityReview.result)
     )
 
     grouped: dict[str, dict[str, int]] = {}
@@ -338,8 +355,8 @@ async def quality_prompt_ab(db: AsyncSession = Depends(get_db)) -> dict[str, obj
         decided = bucket["approved"] + bucket["rejected"]
         items.append(
             {
-                # 只回前 8 位：完整 sha256 对排查没帮助，缩短后便于在 UI 里显示
-                "prompt_hash": prompt_hash[:8] if prompt_hash != "unknown" else "unknown",
+                # 分组时已按前 8 位聚合（与日志 prompt_version 写入口径一致）
+                "prompt_hash": prompt_hash,
                 "known": prompt_hash != "unknown",
                 "total": bucket["total"],
                 "approved": bucket["approved"],
@@ -370,12 +387,15 @@ async def quality_gray(
         {"items": [{id, confidence, quality_status, quality_reason_code}], "threshold": 0.9}
     """
     threshold = settings.quality_classifier_threshold
+    # 同一素材可能有多条分析日志/多次复审：按素材取最新一条审核记录，
+    # 不能按 log_id 各取最新，否则同一素材会重复出现并混入旧置信度。
     subq = (
         select(
-            AIQualityReview.log_id,
+            AIAnalysisLog.inspiration_id.label("inspiration_id"),
             func.max(AIQualityReview.id).label("latest_id"),
         )
-        .group_by(AIQualityReview.log_id)
+        .join(AIQualityReview, AIQualityReview.log_id == AIAnalysisLog.id)
+        .group_by(AIAnalysisLog.inspiration_id)
         .subquery()
     )
     result = await db.execute(
@@ -385,9 +405,8 @@ async def quality_gray(
             Inspiration.quality_status,
             Inspiration.quality_reason_code,
         )
-        .join(AIAnalysisLog, AIAnalysisLog.inspiration_id == Inspiration.id)
-        .join(AIQualityReview, AIQualityReview.log_id == AIAnalysisLog.id)
-        .join(subq, subq.c.latest_id == AIQualityReview.id)
+        .join(subq, subq.c.inspiration_id == Inspiration.id)
+        .join(AIQualityReview, AIQualityReview.id == subq.c.latest_id)
         .where(
             Inspiration.deleted_at.is_(None),
             AIQualityReview.confidence.isnot(None),

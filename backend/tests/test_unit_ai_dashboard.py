@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from app.database import async_session
 from app.models.inspiration import Inspiration
 from app.routers import ai_dashboard
+from app.services import file_service
 
 
 async def _consume(response) -> list[dict]:
@@ -77,7 +78,7 @@ async def test_test_analyze_rejects_empty_upload(client):
     class _Empty:
         filename = "x.jpg"
 
-        async def read(self):
+        async def read(self, size=-1):
             return b""
 
     with pytest.raises(HTTPException) as exc:
@@ -85,6 +86,33 @@ async def test_test_analyze_rejects_empty_upload(client):
 
     assert exc.value.status_code == 400
     assert "为空" in str(exc.value.detail)
+
+
+async def test_test_analyze_rejects_oversize_upload(client, monkeypatch):
+    """试跑上传走统一大小上限，超过时 400 且不进入 Ollama 调用。"""
+    monkeypatch.setattr(file_service, "resolve_size_limit", lambda _ct: 8)
+
+    with pytest.raises(HTTPException) as exc:
+        await ai_dashboard.test_analyze(
+            inspiration_id=None, custom_prompt=None, file=_upload()
+        )
+
+    assert exc.value.status_code == 400
+    assert "大小限制" in str(exc.value.detail)
+
+
+async def test_test_analyze_rejects_non_media_upload(client):
+    """扩展名伪装成 jpg、内容不是有效图片时被 validate_media 拦截。"""
+
+    with pytest.raises(HTTPException) as exc:
+        await ai_dashboard.test_analyze(
+            inspiration_id=None,
+            custom_prompt=None,
+            file=_upload(b"not-an-image", "fake.jpg"),
+        )
+
+    assert exc.value.status_code == 400
+    assert "图片" in str(exc.value.detail)
 
 
 async def test_test_analyze_unknown_inspiration(client):
@@ -162,12 +190,23 @@ async def test_test_analyze_missing_file(client):
 # ── 单图测速：SSE 分支 ──
 
 
-def _upload(data: bytes = b"fake-jpeg", filename: str = "a.jpg"):
+def _upload(data: bytes | None = None, filename: str = "a.jpg"):
+    if data is None:
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), "red").save(buf, "JPEG")
+        data = buf.getvalue()
+
     class _File:
         def __init__(self):
             self.filename = filename
+            self._sent = False
 
-        async def read(self):
+        async def read(self, size=-1):
+            if self._sent:
+                return b""
+            self._sent = True
             return data
 
     return _File()
@@ -208,7 +247,7 @@ async def test_test_analyze_streams_parsed_result(client, monkeypatch):
         async def post(self, url, json=None):
             return _Resp()
 
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt="测试 prompt", file=_upload()
@@ -265,7 +304,7 @@ async def test_test_analyze_reports_http_error(client, monkeypatch):
         async def post(self, url, json=None):
             return _Resp()
 
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt=None, file=_upload()
@@ -273,7 +312,7 @@ async def test_test_analyze_reports_http_error(client, monkeypatch):
     events = await _consume(response)
 
     assert events[0]["type"] == "error"
-    assert "HTTP 500" in events[0]["message"]
+    assert "500" in events[0]["message"]
 
 
 @pytest.mark.parametrize(
@@ -297,7 +336,7 @@ async def test_test_analyze_reports_network_failures(client, monkeypatch, exc, k
         async def post(self, url, json=None):
             raise exc
 
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt=None, file=_upload()
@@ -331,7 +370,7 @@ async def test_test_analyze_reports_malformed_response(client, monkeypatch):
         async def post(self, url, json=None):
             return _Resp()
 
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt=None, file=_upload()
@@ -383,7 +422,7 @@ async def test_test_analyze_uses_existing_image_file(client):
         async def post(self, url, json=None):
             return _Resp()
 
-    response = await ai_dashboard.test_analyze(
+    await ai_dashboard.test_analyze(
         inspiration_id="tfile", custom_prompt=None, file=None
     )
 
@@ -431,7 +470,7 @@ async def test_test_analyze_video_uses_first_keyframe(client, monkeypatch):
         return frame
 
     monkeypatch.setattr(video_service, "ensure_first_frame", _frame_ok)
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _OkClient)
+    monkeypatch.setattr(httpx, "AsyncClient", _OkClient)
 
     response = await ai_dashboard.test_analyze(
         inspiration_id="tvideo", custom_prompt=None, file=None
@@ -471,7 +510,7 @@ async def test_test_analyze_converts_webp(client, monkeypatch):
     Image.new("RGB", (8, 8), "red").save(buf, "WEBP")
     webp_bytes = buf.getvalue()
 
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _OkClient)
+    monkeypatch.setattr(httpx, "AsyncClient", _OkClient)
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt=None, file=_upload(webp_bytes, "a.webp")
@@ -488,7 +527,7 @@ async def test_test_analyze_reports_broken_webp(client):
             inspiration_id=None, custom_prompt=None, file=_upload(b"not-a-webp", "bad.webp")
         )
     assert exc.value.status_code == 400
-    assert "WebP" in str(exc.value.detail)
+    assert "图片" in str(exc.value.detail)
 
 
 # ── 单图试跑：按所选模型执行（2026-12-15 参数调优重构） ──
@@ -565,7 +604,7 @@ async def test_test_analyze_uses_selected_model_saved_prompt_and_config(
         monkeypatch, tmp_path, {"other-model": ("其他模型已保存 Prompt", _OTHER_MODEL_CFG)}
     )
     captured: dict = {}
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _recording_client(captured))
+    monkeypatch.setattr(httpx, "AsyncClient", _recording_client(captured))
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt=None, file=_upload(), model="other-model"
@@ -582,6 +621,7 @@ async def test_test_analyze_uses_selected_model_saved_prompt_and_config(
         "num_predict": 2048,
         "num_ctx": 8192,
     }
+    assert payload["think"] is False
     assert captured["client_kwargs"] == {"timeout": 123}
     assert events[-1]["type"] == "done"
     assert events[-1]["model"] == "other-model"
@@ -594,7 +634,7 @@ async def test_test_analyze_custom_prompt_keeps_selected_model(client, monkeypat
         monkeypatch, tmp_path, {"other-model": ("已保存 Prompt", _OTHER_MODEL_CFG)}
     )
     captured: dict = {}
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _recording_client(captured))
+    monkeypatch.setattr(httpx, "AsyncClient", _recording_client(captured))
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None,
@@ -619,7 +659,7 @@ async def test_test_analyze_defaults_to_active_model(client, monkeypatch, tmp_pa
         monkeypatch, tmp_path, {"active-model": ("激活模型 Prompt", _OTHER_MODEL_CFG)}
     )
     captured: dict = {}
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _recording_client(captured))
+    monkeypatch.setattr(httpx, "AsyncClient", _recording_client(captured))
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt=None, file=_upload()
@@ -649,7 +689,7 @@ async def test_test_analyze_unknown_model_404(client, monkeypatch):
             nonlocal called
             called = True
 
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
 
     with pytest.raises(HTTPException) as exc_info:
         await ai_dashboard.test_analyze(
@@ -677,7 +717,7 @@ async def test_event_stream_unexpected_error_becomes_error_frame(client, monkeyp
         async def post(self, url, json=None):
             raise ValueError("意料之外")
 
-    monkeypatch.setattr(ai_dashboard.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
 
     response = await ai_dashboard.test_analyze(
         inspiration_id=None, custom_prompt=None, file=_upload()

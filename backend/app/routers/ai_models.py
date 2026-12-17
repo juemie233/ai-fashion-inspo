@@ -270,13 +270,25 @@ async def copy_model(
 @router.delete("/models/{model_name:path}")
 async def delete_model(model_name: str) -> dict[str, str]:
     """删除指定模型。"""
-    # 防误删：不允许删除当前活跃模型
-    if model_name == settings.ollama_vision_model:
-        raise HTTPException(status_code=400, detail="不能删除当前正在使用的模型，请先切换到其他模型")
+    # 防误删：当前视觉模型或文本嵌入模型都不允许删除；比较前统一补 :latest，
+    # 避免「all-minilm」与「all-minilm:latest」被当成两个模型绕过保护。
+    if _normalize_model_name(model_name) == _normalize_model_name(settings.ollama_vision_model):
+        raise HTTPException(
+            status_code=400,
+            detail="不能删除当前正在使用的视觉模型，请先切换到其他模型",
+        )
+    if _normalize_model_name(model_name) == _normalize_model_name(settings.ollama_embedding_model):
+        raise HTTPException(
+            status_code=400,
+            detail="不能删除当前正在使用的文本嵌入模型，请先切换到其他嵌入模型",
+        )
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.delete(
+            # httpx 的 delete() 不接受 json 参数；Ollama 的 /api/delete 需要 JSON
+            # 请求体，这里用 request() 发送，避免删除接口本身必然 500。
+            resp = await client.request(
+                "DELETE",
                 f"{settings.ollama_base_url}/api/delete",
                 json={"name": model_name},
             )
@@ -294,6 +306,13 @@ async def delete_model(model_name: str) -> dict[str, str]:
 async def set_active_model(model_name: str = Query(...)) -> dict[str, str]:
     """切换活跃视觉模型。"""
     await _ensure_model_installed(model_name)
+    if _normalize_model_name(model_name) == _normalize_model_name(
+        settings.ollama_embedding_model
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="该模型当前用作文本嵌入模型，不能同时设为视觉模型；请先切换嵌入模型",
+        )
 
     # 更新内存配置，并持久化到 .env，重启后仍生效
     settings.ollama_vision_model = model_name
@@ -305,6 +324,13 @@ async def set_active_model(model_name: str = Query(...)) -> dict[str, str]:
 async def set_embedding_model(model_name: str = Query(...)) -> dict[str, str]:
     """切换文本嵌入模型（向量检索文本侧使用，持久化到 .env）。"""
     await _ensure_model_installed(model_name)
+    if _normalize_model_name(model_name) == _normalize_model_name(
+        settings.ollama_vision_model
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="该模型当前用作视觉模型，不能同时设为文本嵌入模型；请先切换视觉模型",
+        )
 
     settings.ollama_embedding_model = model_name
     await _update_env_file({"OLLAMA_EMBEDDING_MODEL": model_name})

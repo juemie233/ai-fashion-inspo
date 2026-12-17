@@ -21,7 +21,7 @@ async def learner_status(db: AsyncSession = Depends(get_db)) -> dict:
 
     status = quality_learner.get_status()
     if vector_store.is_lancedb_available():
-        _, _, stats = await quality_learner.collect_samples(db)
+        stats = await quality_learner.collect_sample_stats(db)
         status["dataset"] = stats
     else:
         status["dataset"] = {"error": "lancedb 未安装，请先执行：pip install lancedb"}

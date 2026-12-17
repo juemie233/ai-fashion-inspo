@@ -57,3 +57,13 @@ def test_gray_returns_empty_when_nothing_uncertain(client):
     body = client.get("/api/ai/quality-gray").json()
     assert body["items"] == []
     assert body["count"] == 0
+
+
+def test_gray_uses_latest_review_per_inspiration(client, upload):
+    """同一素材多次复审：只按该素材最新一条审核记录判断灰区。"""
+    gray = upload().json()["id"]
+    _seed(gray, 0.6)
+    _seed(gray, 0.99)  # 最新一条是确定样本，旧的低置信记录不应再出现
+
+    body = client.get("/api/ai/quality-gray", params={"limit": 50}).json()
+    assert all(row["id"] != gray for row in body["items"]), body

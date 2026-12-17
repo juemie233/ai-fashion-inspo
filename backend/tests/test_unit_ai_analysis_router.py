@@ -227,6 +227,24 @@ async def test_batch_analyze_filters_invalid_and_reports_skipped(client):
 
     assert result["count"] == 1
     assert result["skipped"] == 3
+    assert "跳过 3 个素材（不存在或类型不支持）" in result["message"]
+
+
+async def test_batch_analyze_message_distinguishes_inflight_skip(client, monkeypatch):
+    await _insp("b7")
+    await _insp("b8")
+
+    async def _some_inflight(db):
+        return {"b7"}
+
+    monkeypatch.setattr(router.ai_svc, "get_inflight_analysis_ids", _some_inflight)
+
+    async with async_session() as db:
+        result = await router.batch_analyze(["b7", "b8"], db=db)
+
+    assert result["skipped_by_inflight"] == 1
+    assert "跳过 1 个素材（已在分析队列中）" in result["message"]
+    assert "不存在或类型不支持" not in result["message"]
 
 
 async def test_batch_analyze_rejects_when_all_inflight(client, monkeypatch):

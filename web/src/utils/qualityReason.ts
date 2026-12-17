@@ -25,6 +25,10 @@ export const QUALITY_REASON_OPTIONS: { label: string; value: string }[] = [
   })),
 ]
 
+/** 误判反馈可选原因：与后端 SYSTEM_REASON_CODES 对齐，仅排除占位码 unknown。 */
+export const CORRECTION_REASON_OPTIONS: { label: string; value: string }[] =
+  QUALITY_REASON_OPTIONS.filter((o) => o.value && o.value !== 'unknown')
+
 /**
  * 把原因码转成中文标签；未知码原样返回（便于发现后端新增枚举未同步）。
  *

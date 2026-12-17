@@ -9,6 +9,7 @@
 import { computed, ref, watch } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { formatDateTime } from '@/utils/format'
 import {
   useAiSettingsApi,
   type PromptData,
@@ -70,10 +71,11 @@ watch(
 
 watch(dirtyCount, (count) => emit('dirty-change', count))
 
-/** 版本时间展示为「YYYY-MM-DD HH:mm」（后端返回本地 iso 字符串，仅列表展示非表格列） */
+/** 版本时间解析后端带时区的 UTC 字符串并转本地展示；旧数据无时区也按浏览器本地解析。 */
 function formatVersionTime(savedAt: string): string {
   if (!savedAt) return '时间未知'
-  return savedAt.replace('T', ' ').slice(0, 16)
+  const formatted = formatDateTime(savedAt)
+  return formatted && formatted !== '-' ? formatted : '时间未知'
 }
 
 /** 保存 Prompt：PUT /ai/prompt?model=，body 为 Prompt 原文 */

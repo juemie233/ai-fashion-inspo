@@ -196,7 +196,11 @@ class TestQualityCheckAndRecheck:
         assert started == [True]
 
     async def test_recheck_resets_approved_and_resubmits(self, client, monkeypatch):
-        approved = await _insp(quality_status="approved")
+        approved = await _insp(
+            quality_status="approved",
+            quality_reason="旧审核原因",
+            quality_reason_code="not_outfit",
+        )
         pending = await _insp(quality_status="pending")
 
         async def _running():
@@ -223,6 +227,34 @@ class TestQualityCheckAndRecheck:
             row = await db.get(Inspiration, approved)
         assert row.quality_status == "pending"
         assert row.quality_reason is None
+        assert row.quality_reason_code is None
+
+    async def test_recheck_includes_video_when_config_enabled(self, client, monkeypatch):
+        approved_video = await _insp(quality_status="approved", media_type="video")
+
+        async def _running():
+            return True
+
+        captured: dict = {}
+
+        async def _create(_db, ids, random=False):
+            captured.update(ids=set(ids))
+            return type("T", (), {"id": 4})()
+
+        import app.services.task_runner as runner
+
+        monkeypatch.setattr(q, "is_ollama_running", _running)
+        monkeypatch.setattr(runner, "create_quality_check_task", _create)
+        monkeypatch.setattr(q.settings, "quality_review_include_video", True)
+
+        async with async_session() as db:
+            out = await q.recheck_quality(db=db)
+
+        assert out["task_id"] == 4
+        assert approved_video in captured["ids"]
+        async with async_session() as db:
+            row = await db.get(Inspiration, approved_video)
+        assert row.quality_status == "pending"
 
     async def test_recheck_without_approved(self, client, monkeypatch):
         async def _running():

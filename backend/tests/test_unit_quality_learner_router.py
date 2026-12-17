@@ -12,7 +12,7 @@ from app.services.vector import store as vector_store
 
 
 async def test_status_without_lancedb_reports_install_hint(monkeypatch):
-    """lancedb 不可用：dataset 给安装提示，不调用 collect_samples。"""
+    """lancedb 不可用：dataset 给安装提示，不调用样本统计。"""
     calls: list[str] = []
 
     monkeypatch.setattr(vector_store, "is_lancedb_available", lambda: False)
@@ -22,9 +22,9 @@ async def test_status_without_lancedb_reports_install_hint(monkeypatch):
 
     async def _should_not_run(_db):
         calls.append("collect")
-        return [[], [], {}]
+        return {}
 
-    monkeypatch.setattr(quality_learner, "collect_samples", _should_not_run)
+    monkeypatch.setattr(quality_learner, "collect_sample_stats", _should_not_run)
 
     async with async_session() as db:
         body = await router.learner_status(db=db)
@@ -42,9 +42,9 @@ async def test_status_with_lancedb_collects_dataset(monkeypatch):
     monkeypatch.setattr(quality_learner, "get_status", lambda: {"trained": True})
 
     async def _fake_collect(_db):
-        return [[], [], stats]
+        return stats
 
-    monkeypatch.setattr(quality_learner, "collect_samples", _fake_collect)
+    monkeypatch.setattr(quality_learner, "collect_sample_stats", _fake_collect)
 
     async with async_session() as db:
         body = await router.learner_status(db=db)

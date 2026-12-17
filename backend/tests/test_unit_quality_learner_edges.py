@@ -254,6 +254,30 @@ async def test_collect_samples_excludes_privacy_and_ai_generated(client, monkeyp
     assert y == [1, 1, 0]
 
 
+async def test_collect_sample_stats_reads_only_vector_ids(client, monkeypatch):
+    """status 统计只取向量 ID 集合做交集，不加载完整图像向量。"""
+    pos = await _insp(quality_status="approved")
+    await _insp(deleted_at=utcnow(), trash_reason="质量差", trash_source="manual")
+
+    async def _should_not_load_vectors(*_args, **_kwargs):
+        raise AssertionError("状态统计不应加载完整向量")
+
+    async def _ids(_kind):
+        return {pos.id}
+
+    monkeypatch.setattr(vector_store, "get_vectors_batch", _should_not_load_vectors)
+    monkeypatch.setattr(vector_store, "list_vector_ids", _ids)
+
+    async with async_session() as db:
+        stats = await ql.collect_sample_stats(db)
+
+    assert stats["positive_total"] == 1
+    assert stats["negative_total"] == 1
+    assert stats["positive_with_vector"] == 1
+    assert stats["negative_with_vector"] == 0
+    assert stats["with_vector"] == 1
+
+
 async def test_train_reports_insufficient_samples(client, monkeypatch):
     """正负各 1 条（<10）：返回「样本不足」提示，不落盘。"""
     pos = await _insp(quality_status="approved")

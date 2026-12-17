@@ -166,6 +166,20 @@ describe('aiModels store.setActiveModel', () => {
     expect(mocks.get).toHaveBeenCalledTimes(1) // 只有初始化那次
   })
 
+  it('PUT 失败：把后端 detail 透传到 lastError，供界面原样提示', async () => {
+    const store = useAiModelsStore()
+    await store.refreshModels()
+    mocks.put.mockRejectedValueOnce({
+      response: { data: { detail: '该模型当前用作文本嵌入模型，不能同时设为视觉模型' } },
+    })
+
+    const ok = await store.setActiveModel('embed-model')
+
+    expect(ok).toBe(false)
+    expect(store.lastError).toContain('文本嵌入模型')
+    expect(store.activeModel).toBe('qwen3-vl:8b')
+  })
+
   it('PUT 成功但刷新失败：返回 true 且不回滚（切换已生效）', async () => {
     const store = useAiModelsStore()
     await store.refreshModels()

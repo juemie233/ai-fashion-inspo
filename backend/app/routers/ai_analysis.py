@@ -475,6 +475,15 @@ async def batch_analyze(
     valid_ids, inflight = await _exclude_inflight_ids(db, valid_ids)
     skipped = len(inspiration_ids) - len(valid_ids)
     skipped_by_inflight = len(inflight)
+    # skipped 同时包含「不存在/类型不支持」和「已在队列中」两类，消息必须分开说明，
+    # 不能把已在队列中的素材误报成不存在。
+    skipped_invalid = max(0, skipped - skipped_by_inflight)
+    skip_parts: list[str] = []
+    if skipped_invalid > 0:
+        skip_parts.append(f"跳过 {skipped_invalid} 个素材（不存在或类型不支持）")
+    if skipped_by_inflight > 0:
+        skip_parts.append(f"跳过 {skipped_by_inflight} 个素材（已在分析队列中）")
+    skip_suffix = ("，" + "；".join(skip_parts)) if skip_parts else ""
 
     if not valid_ids:
         if inflight and len(inspiration_ids) == len(inflight):
@@ -532,7 +541,7 @@ async def batch_analyze(
             "message": (
                 f"{prefix}已创建组合分析任务 #{task.id}：{len(valid_ids)} 个素材 × "
                 f"{len(combinations)} 个组合，共 {len(valid_ids) * len(combinations)} 次分析"
-                + (f"，跳过 {skipped} 个素材（不存在或类型不支持）" if skipped > 0 else "")
+                + skip_suffix
             ),
             "count": len(valid_ids),
             "skipped": skipped,
@@ -546,7 +555,7 @@ async def batch_analyze(
         resp = {
             "task_id": task.id,
             "message": f"{prefix}已创建批量分析任务 #{task.id}，共 {len(valid_ids)} 个素材"
-                       + (f"，跳过 {skipped} 个素材（不存在或类型不支持）" if skipped > 0 else ""),
+                       + skip_suffix,
             "count": len(valid_ids),
             "skipped": skipped,
             "skipped_by_inflight": skipped_by_inflight,

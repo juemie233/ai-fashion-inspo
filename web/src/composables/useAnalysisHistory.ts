@@ -197,7 +197,9 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
       link.href = url
       link.download = 'analysis_history.csv'
       link.click()
-      URL.revokeObjectURL(url)
+      // 部分浏览器在 link.click() 后异步启动下载，立即 revoke 会让下载拿不到
+      // blob URL；延迟回收，给浏览器留出启动下载的窗口。
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
       Message.success('已导出 CSV')
       if (historyTotal.value > HISTORY_CSV_EXPORT_LIMIT) {
         Message.warning(

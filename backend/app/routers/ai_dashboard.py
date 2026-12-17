@@ -2,11 +2,12 @@
 
 import json
 import logging
+import tempfile
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Annotated
 
-import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,9 @@ from app.database import async_session, get_db
 from app.models.inspiration import Inspiration
 from app.routers.ai_shared import resolve_model
 from app.services import ai_dashboard_service
+from app.services import file_service
 from app.services import tag_correction_service
+from app.services.ai_service import analyze as analyze_service
 from app.services.model_config import get_model_config
 from app.services.model_prompt import get_model_prompt
 from app.services.ollama_utils import is_ollama_running, start_ollama
@@ -81,7 +84,7 @@ async def tag_correction_stats(
 @router.post("/test-analyze")
 async def test_analyze(
     inspiration_id: str | None = Query(None, description="使用已有素材 ID 测试"),
-    custom_prompt: str | None = Query(None, description="临时覆盖 prompt（可选）"),
+    custom_prompt: str | None = Form(None, description="临时覆盖 prompt（可选）"),
     file: UploadFile | None = File(None, description="直接上传图片测试（优先于素材 ID）"),
     model: Annotated[str | None, Query(description="指定执行的模型；缺省为当前激活模型")] = None,
 ) -> StreamingResponse:
@@ -97,13 +100,38 @@ async def test_analyze(
     # 先校验模型（未知模型直接 404），再读取图片
     target_model = await resolve_model(model)
 
-    # 获取图片字节与扩展名：优先使用上传的文件，否则回退到素材文件
+    # 获取图片字节与扩展名：优先使用上传的文件，否则回退到素材文件。
+    # 上传文件按媒体类型套用统一大小上限，并落临时文件复用 validate_media 校验
+    # 真实格式（防止超大文件 / 伪装文件 / 任意格式绕过试跑入口）。
     if file is not None:
-        image_bytes = await file.read()
+        chunks: list[bytes] = []
+        total = 0
+        limit = file_service.resolve_size_limit(getattr(file, "content_type", None))
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(
+                    400,
+                    f"上传文件超过大小限制（{limit // 1024 // 1024} MB）",
+                )
+            chunks.append(chunk)
+        image_bytes = b"".join(chunks)
         if not image_bytes:
             raise HTTPException(400, "上传的图片为空")
         filename = file.filename or ""
         ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ".jpg"
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext or ".jpg") as tmp:
+                tmp.write(image_bytes)
+                tmp_path = Path(tmp.name)
+            file_service.validate_media(tmp_path, getattr(file, "content_type", None))
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
     elif inspiration_id:
         async with async_session() as db:
             insp = await db.get(Inspiration, inspiration_id)
@@ -122,9 +150,12 @@ async def test_analyze(
             else:
                 file_path = insp.file_path
 
-        full_path = (settings.storage_root / file_path).resolve()
-        if not str(full_path).startswith(str(settings.storage_root.resolve())):
-            raise HTTPException(400, "非法的文件路径")
+        root = settings.storage_root.resolve()
+        try:
+            full_path = (root / file_path).resolve()
+            full_path.relative_to(root)
+        except ValueError:
+            raise HTTPException(400, "非法的文件路径") from None
         if not full_path.exists():
             raise HTTPException(404, "图片文件不存在")
 
@@ -147,6 +178,7 @@ async def test_analyze(
     image_data = b64.b64encode(image_bytes).decode("utf-8")
     prompt = custom_prompt or get_model_prompt(target_model)
     model_cfg = get_model_config(target_model)
+    file_size_mb = len(image_bytes) / (1024 * 1024)
 
     async def event_stream() -> AsyncIterator[str]:
         import time as _time
@@ -161,48 +193,16 @@ async def test_analyze(
             return
 
         try:
-            async with httpx.AsyncClient(timeout=model_cfg["timeout"]) as client:
-                try:
-                    response = await client.post(
-                        f"{settings.ollama_base_url}/api/chat",
-                        json={
-                            "model": target_model,
-                            "messages": [
-                                {"role": "user", "content": prompt, "images": [image_data]}
-                            ],
-                            "stream": False,
-                            "options": {
-                                "temperature": model_cfg["temperature"],
-                                "top_p": model_cfg["top_p"],
-                                "top_k": model_cfg["top_k"],
-                                "num_predict": model_cfg["num_predict"],
-                                "num_ctx": model_cfg["num_ctx"],
-                            },
-                        },
-                    )
-                    response.raise_for_status()
-                except httpx.HTTPStatusError as e:
-                    detail = ""
-                    try:
-                        detail = e.response.json().get("error", "")
-                    except Exception as exc:
-                        logger.debug("event_stream: 忽略异常（预期降级）：%s", exc)
-                        pass
-                    yield f"data: {json.dumps({'type': 'error', 'message': f'HTTP {e.response.status_code}: {detail or str(e)}'})}\n\n"
-                    return
-                except httpx.TimeoutException:
-                    yield f"data: {json.dumps({'type': 'error', 'message': 'AI 响应超时'})}\n\n"
-                    return
-                except httpx.ConnectError:
-                    yield f"data: {json.dumps({'type': 'error', 'message': '无法连接 Ollama，请确认 Ollama 已启动'})}\n\n"
-                    return
-
-            result = response.json()
-            if not isinstance(result, dict) or "message" not in result:
-                yield f"data: {json.dumps({'type': 'error', 'message': 'Ollama 返回格式异常'})}\n\n"
-                return
-
-            raw = result["message"].get("content", "")
+            # 与正式分析共用同一条 Ollama 调用链：think 参数、上下文/输出预算放大、
+            # 截断重试与外层错误文案都一致，避免试跑结果和正式分析口径漂移。
+            raw = await analyze_service._call_ollama_vision(
+                image_data,
+                prompt,
+                model_cfg,
+                file_size_mb,
+                inspiration_id or "test-analyze",
+                target_model,
+            )
             elapsed_ms = int((_time.time() - started) * 1000)
 
             # 解析响应

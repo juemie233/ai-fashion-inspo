@@ -46,16 +46,10 @@ _model_cache: dict = {"mtime": None, "model": None}
 _model_lock = threading.Lock()
 
 
-async def collect_samples(db: AsyncSession) -> tuple[list[list[float]], list[int], dict]:
-    """收集正负样本及其 CLIP 图像向量，返回 (X, y, 统计)。
-
-    正样本 label=1（合格），负样本 label=0（垃圾）。只取已在 LanceDB 中存有
-    图像向量的样本（无向量样本跳过，训练不现场编码 CLIP 以免阻塞）。
-
-    策略说明：正样本不排除 ``is_ai_generated=True`` 的素材——项目对 AI 生成图
-    采取「只标记不拒绝」策略，将其纳入正样本与策略一致（初筛器不会因此把
-    AI 生成图学成垃圾）。若未来策略改为拒绝 AI 生成图，需在此同步过滤。
-    """
+async def _collect_labeled_ids(
+    db: AsyncSession,
+) -> tuple[list[str], list[str], dict[str, int]]:
+    """收集正/负样本素材 ID 与负样本删除原因分布（不读取向量表）。"""
     positive_ids = (
         await db.execute(
             select(Inspiration.id).where(
@@ -91,20 +85,51 @@ async def collect_samples(db: AsyncSession) -> tuple[list[list[float]], list[int
     for _id, reason in negative_rows:
         key = reason or "未标注"
         negative_by_reason[key] = negative_by_reason.get(key, 0) + 1
+    return list(positive_ids), negative_ids, negative_by_reason
 
-    # 批量读取已存储的图像向量（一次表加载），避免逐条 get_vector 造成 O(N²) 扫描
-    pos_map = await vector_store.get_vectors_batch("image", list(positive_ids))
-    neg_map = await vector_store.get_vectors_batch("image", list(negative_ids))
+
+async def collect_sample_stats(db: AsyncSession) -> dict:
+    """只统计样本池与已有向量的 ID 数，不加载整张向量表（状态接口用）。"""
+    positive_ids, negative_ids, negative_by_reason = await _collect_labeled_ids(db)
+    vector_ids = await vector_store.list_vector_ids("image")
+    positive_with_vector = sum(1 for i in positive_ids if i in vector_ids)
+    negative_with_vector = sum(1 for i in negative_ids if i in vector_ids)
+    return {
+        "negative_by_reason": negative_by_reason,
+        "excluded_reasons": list(NEGATIVE_EXCLUDED_TRASH_REASONS),
+        "positive_total": len(positive_ids),
+        "negative_total": len(negative_ids),
+        "with_vector": positive_with_vector + negative_with_vector,
+        "positive_with_vector": positive_with_vector,
+        "negative_with_vector": negative_with_vector,
+    }
+
+
+async def collect_samples(db: AsyncSession) -> tuple[list[list[float]], list[int], dict]:
+    """收集正负样本及其 CLIP 图像向量，返回 (X, y, 统计)。
+
+    正样本 label=1（合格），负样本 label=0（垃圾）。只取已在 LanceDB 中存有
+    图像向量的样本（无向量样本跳过，训练不现场编码 CLIP 以免阻塞）。
+
+    策略说明：正样本不排除 ``is_ai_generated=True`` 的素材——项目对 AI 生成图
+    采取「只标记不拒绝」策略，将其纳入正样本与策略一致（初筛器不会因此把
+    AI 生成图学成垃圾）。若未来策略改为拒绝 AI 生成图，需在此同步过滤。
+    """
+    positive_ids, negative_ids, negative_by_reason = await _collect_labeled_ids(db)
+
+    # 正/负样本合并成一次批量读取：整张向量表只展开一次，再在内存中按 ID 归类
+    sample_ids = list(positive_ids) + list(negative_ids)
+    vec_map = await vector_store.get_vectors_batch("image", sample_ids)
 
     X: list[list[float]] = []
     y: list[int] = []
     for insp_id in positive_ids:
-        if insp_id in pos_map:
-            X.append(pos_map[insp_id])
+        if insp_id in vec_map:
+            X.append(vec_map[insp_id])
             y.append(1)
     for insp_id in negative_ids:
-        if insp_id in neg_map:
-            X.append(neg_map[insp_id])
+        if insp_id in vec_map:
+            X.append(vec_map[insp_id])
             y.append(0)
 
     stats = {

@@ -16,6 +16,7 @@ import { useNotification } from '@/composables/useNotification'
 import { useGpuMonitor } from '@/composables/useGpuMonitor'
 import { CHART_COLORS } from '@/utils/colors'
 import { useAiModelsStore, type OllamaModel } from '@/stores/aiModels'
+import { apiFetch } from '@/api/fetch'
 import {
   formatBytes,
   formatVram,
@@ -85,18 +86,23 @@ const gpuChartOption = computed<EChartsOption | null>(() => {
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const modelDetail = ref<ModelDetail | null>(null)
+let detailSeq = 0
 
 async function openDetail(name: string) {
+  const seq = ++detailSeq
   detailVisible.value = true
   detailLoading.value = true
   modelDetail.value = null
   try {
-    modelDetail.value = await modelApi.fetchDetail(name)
+    const detail = await modelApi.fetchDetail(name)
+    if (seq !== detailSeq) return
+    modelDetail.value = detail
   } catch (e) {
+    if (seq !== detailSeq) return
     Message.error(getApiErrorMessage(e, '获取模型详情失败'))
     detailVisible.value = false
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
@@ -201,7 +207,7 @@ async function runDownload(task: DownloadTask) {
   const url = modelApi.downloadUrl(task.name, task.endpoint)
 
   try {
-    const response = await fetch(url, { method: 'POST', signal: task.controller.signal })
+    const response = await apiFetch(url, { method: 'POST', signal: task.controller.signal })
     if (!response.ok) {
       const errText = await response.text()
       let errMsg = '下载请求失败'
@@ -319,21 +325,21 @@ async function loadModelStats() {
 async function handleSetActiveModel(name: string) {
   const ok = await setActiveModel(name)
   if (ok) Message.success(`已切换到 ${name}`)
-  else Message.error('切换失败')
+  else Message.error(store.lastError || '切换失败')
 }
 
 /** 切换文本嵌入模型 */
 async function handleSetEmbeddingModel(name: string) {
   const ok = await setEmbeddingModel(name)
   if (ok) Message.success(`已将 ${name} 设为文本嵌入模型`)
-  else Message.error('切换嵌入模型失败')
+  else Message.error(store.lastError || '切换嵌入模型失败')
 }
 
 /** 删除模型 */
 async function handleDeleteModel(name: string) {
   const ok = await deleteModel(name)
   if (ok) Message.success(`已删除 ${name}`)
-  else Message.error('删除失败')
+  else Message.error(store.lastError || '删除失败')
 }
 
 onMounted(() => {
@@ -400,10 +406,10 @@ const modelColumns = [
     render: ({ record }: { record: unknown }) => {
       const r = record as OllamaModel
       return h('span', { style: 'display:flex;gap:4px;flex-wrap:wrap' }, [
-        !r.is_active
+        !r.is_active && !r.is_embedding
           ? h(Button, { size: 'mini', onClick: () => handleSetActiveModel(r.name) }, () => '启用')
           : null,
-        !r.is_embedding
+        !r.is_embedding && !r.is_active
           ? h(
               Button,
               { size: 'mini', type: 'secondary', onClick: () => handleSetEmbeddingModel(r.name) },
@@ -421,7 +427,7 @@ const modelColumns = [
           { size: 'mini', type: 'secondary', onClick: () => openCopy(r.name) },
           () => '复制',
         ),
-        !r.is_active
+        !r.is_active && !r.is_embedding
           ? h(
               Popconfirm,
               { content: '确定删除此模型？', onOk: () => handleDeleteModel(r.name) },
