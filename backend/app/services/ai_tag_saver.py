@@ -15,6 +15,7 @@ from app.models.tag import InspirationTag, Tag
 from app.services.ai_parser import extract_tag_names, is_empty_tag_payload
 from app.services.tag_service import get_or_create_tag
 from app.utils.leg_posture import LEG_POSTURE_CATEGORY, normalize_leg_posture
+from app.utils.style_rules import enforce_jk_style_rule
 from app.utils.tag_compliance import is_bare_garment_word
 from app.utils.tag_normalizer import is_similar_category_tag, normalize_tag_name
 
@@ -131,6 +132,7 @@ def iter_extracted_tags(
     color_prefixes 提供「颜色词 → 独立 color 关联」的拆分词表；不传时使用内置
     常用颜色词兜底。item_type 中匹配到颜色前缀时拆成基础单品名 + color 标签。
     """
+    data = enforce_jk_style_rule(data)
     prefixes = tuple(color_prefixes) if color_prefixes else DEFAULT_COLOR_PREFIXES
     seen: dict[tuple[str, str], tuple[str, str, float]] = {}
     order: list[tuple[str, str]] = []

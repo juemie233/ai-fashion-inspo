@@ -13,6 +13,8 @@ import re
 from typing import Any
 import logging
 
+from app.utils.style_rules import enforce_jk_style_rule
+
 logger = logging.getLogger(__name__)
 
 
@@ -100,7 +102,7 @@ def parse_analysis_response(raw: str) -> dict:
     try:
         data = json.loads(text)
         if isinstance(data, dict):
-            return data
+            return enforce_jk_style_rule(data)
         # 顶层是数组等非 dict 时，继续走清洗+评分策略，避免下游 .get() 崩溃
     except json.JSONDecodeError as exc:
         logger.debug("parse_analysis_response: 忽略异常（预期降级）：%s", exc)
@@ -163,13 +165,13 @@ def parse_analysis_response(raw: str) -> dict:
             logger.debug("parse_analysis_response: 忽略异常（预期降级）：%s", exc)
             continue
     if best:
-        return best
+        return enforce_jk_style_rule(best)
 
     # 策略2：找第一个 { ... } 块（兼容旧行为）
     match = re.search(r'\{.*?\}', cleaned, re.DOTALL)
     if match:
         try:
-            return json.loads(match.group())
+            return enforce_jk_style_rule(json.loads(match.group()))
         except json.JSONDecodeError as exc:
             logger.debug("parse_analysis_response: 忽略异常（预期降级）：%s", exc)
             pass
@@ -178,7 +180,7 @@ def parse_analysis_response(raw: str) -> dict:
     repaired = repair_truncated_json(cleaned)
     if repaired:
         try:
-            return json.loads(repaired)
+            return enforce_jk_style_rule(json.loads(repaired))
         except json.JSONDecodeError as exc:
             logger.debug("parse_analysis_response: 忽略异常（预期降级）：%s", exc)
             pass
