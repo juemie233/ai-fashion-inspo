@@ -28,8 +28,14 @@ interface GenerateModelMeta {
   notice?: string | null
   /** 执行通道：comfyui=本地；ark=豆包 Seedream 云端（默认关闭） */
   provider?: 'comfyui' | 'ark' | string
-  /** 云端单张估算费用（人民币，元） */
+  /** 云端默认输出图估算单价（人民币，元；按尺寸分档时以 output_price_tiers 为准） */
   cost_per_image_cny?: number | null
+  /** 云端每张输入图（素材图/姿态图）单价（人民币，元；0=免费） */
+  cost_per_input_image_cny?: number | null
+  /** 每次请求免费输入图张数（如 5.0 Pro 首张免费） */
+  free_input_images?: number | null
+  /** 输出图按输出像素档位计价（缺省/空数组=所有尺寸同价，用 cost_per_image_cny） */
+  output_price_tiers?: CloudOutputPriceTier[] | null
   /** 是否支持 seed（云端无 seed，只存展示） */
   supports_seed?: boolean
   /** 是否支持负向词（云端无 negative，会改写进正向 prompt） */
@@ -40,6 +46,12 @@ interface GenerateModelMeta {
   max_poses?: number | null
   /** 参考素材张数上限（云端最多 9 张素材 + 1 张姿态；本地 i2i 最多 10 张） */
   max_refs?: number | null
+}
+
+/** 云端输出图按像素档位的单价（来自后端 MODEL_SPECS，避免前端硬编码价格） */
+export interface CloudOutputPriceTier {
+  max_pixels: number
+  price_cny: number
 }
 
 /** 就绪状态（ComfyUI 是否可用、模型是否就位、Ollama 占了多少显存）。 */

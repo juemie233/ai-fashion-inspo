@@ -6,7 +6,7 @@
 
 import { computed, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import type { GenerateStatus } from '@/api/generate'
+import type { CloudOutputPriceTier, GenerateStatus } from '@/api/generate'
 
 /** 档位选项。不 export：只在本模块内使用（ts-prune 不追踪 .vue 引用，导出会被判死代码）。 */
 interface ModelOption {
@@ -22,6 +22,12 @@ interface ModelOption {
   ready: boolean
   provider: string
   costPerImage: number
+  /** 每张输入图（素材图/姿态图）估算单价；0=免费 */
+  costPerInputImage: number
+  /** 每次请求免费输入图张数 */
+  freeInputImages: number
+  /** 输出图按像素档位计价；空数组=所有尺寸同价 */
+  outputPriceTiers: CloudOutputPriceTier[]
   requiresUpload: boolean
   supportsSeed: boolean
   supportsNegative: boolean
@@ -52,6 +58,9 @@ const LEGACY_MODELS: ModelOption[] = [
     ready: true,
     provider: 'comfyui',
     costPerImage: 0,
+    costPerInputImage: 0,
+    freeInputImages: 0,
+    outputPriceTiers: [],
     requiresUpload: false,
     supportsSeed: true,
     supportsNegative: true,
@@ -71,6 +80,9 @@ const LEGACY_MODELS: ModelOption[] = [
     ready: true,
     provider: 'comfyui',
     costPerImage: 0,
+    costPerInputImage: 0,
+    freeInputImages: 0,
+    outputPriceTiers: [],
     requiresUpload: false,
     supportsSeed: true,
     supportsNegative: true,
@@ -97,6 +109,14 @@ function toOptions(
     ready: models?.[key] === 'ok',
     provider: m.provider || 'comfyui',
     costPerImage: Number(m.cost_per_image_cny ?? 0),
+    costPerInputImage: Number(m.cost_per_input_image_cny ?? 0),
+    freeInputImages: Number(m.free_input_images ?? 0),
+    outputPriceTiers: (m.output_price_tiers ?? [])
+      .map((tier) => ({
+        max_pixels: Number(tier.max_pixels ?? 0),
+        price_cny: Number(tier.price_cny ?? 0),
+      }))
+      .filter((tier) => tier.max_pixels > 0 && tier.price_cny > 0),
     requiresUpload: m.requires_upload === true,
     supportsSeed: m.supports_seed !== false,
     supportsNegative: m.supports_negative !== false,

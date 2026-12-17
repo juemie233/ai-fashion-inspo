@@ -549,9 +549,20 @@ async def _execute_seedream(db: AsyncSession, task: TaskQueue, run: GenerationRu
             await db.commit()
             return
 
-        # P2-2：执行前二次预算检查（排队期间可能被其它批次用满当日额度）
-        cost = float(params.get("cost_per_image_cny") or 0.12)
-        budget_message = await generation_service.ark_budget_exceeded(db, run.model_key, cost)
+        # P2-2：执行前二次预算检查（排队期间可能被其它批次用满当日额度）。
+        # 用提交时落库的一次请求估算费用（输入图 + 输出图）；排除当前批次，避免
+        # 把已经在当天合计里的自己重复计算。
+        cost = float(
+            params.get("estimated_cost_cny")
+            or params.get("cost_per_image_cny")
+            or 0.12
+        )
+        budget_message = await generation_service.ark_budget_exceeded(
+            db,
+            run.model_key,
+            cost,
+            exclude_run_id=run.id,
+        )
         if budget_message:
             raise PermanentTaskError(budget_message)
 

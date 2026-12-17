@@ -137,6 +137,9 @@ async def test_cloud_enabled_exposes_model_metadata(client, monkeypatch):
     cloud = next(item for item in models if item["key"] == "seedream_5_0_flash")
     assert cloud["provider"] == "ark"
     assert cloud["cost_per_image_cny"] == 0.12
+    # 云端计费元数据：输入图单价/首张免费/输出像素档位（前端据此算最终价格）
+    assert cloud["cost_per_input_image_cny"] == 0
+    assert cloud["free_input_images"] == 0
     assert cloud["requires_upload"] is True
     assert cloud["supports_seed"] is False
     assert cloud["supports_negative"] is False
@@ -144,6 +147,50 @@ async def test_cloud_enabled_exposes_model_metadata(client, monkeypatch):
     assert cloud["max_refs"] == 9
     # P3：多姿态上限来自配置（而不是前端硬编码 10）
     assert cloud["max_poses"] == 3
+
+
+async def test_cloud_pricing_metadata_includes_multi_input_and_tiers(client, monkeypatch):
+    monkeypatch.setattr(settings, "ark_enabled", True)
+    monkeypatch.setattr(settings, "ark_api_key", "test-key")
+    models = client.get("/api/generate/models").json()["items"]
+    by_key = {item["key"]: item for item in models}
+    five_five = by_key["seedream_5_5"]
+    assert five_five["cost_per_input_image_cny"] == 0.05
+    assert five_five["free_input_images"] == 0
+    assert five_five["output_price_tiers"] == [
+        {"max_pixels": 2_610_000, "price_cny": 0.13},
+        {"max_pixels": 4_630_000, "price_cny": 0.23},
+        {"max_pixels": 8_300_000, "price_cny": 0.52},
+    ]
+    pro = by_key["seedream_5_0_pro"]
+    assert pro["cost_per_input_image_cny"] == 0.02
+    assert pro["free_input_images"] == 1
+
+
+async def test_cloud_cost_breakdown_includes_all_inputs_and_output_tier(
+    client, upload, fake_cloud
+):
+    """Seedream 5.5 的 2 张素材 + 1 张姿态 = 3 张输入图；1K 输出走低像素档。"""
+    refs = [upload().json()["id"] for _ in range(2)]
+    r = client.post(
+        "/api/generate/runs",
+        json=_payload(
+            refs[0],
+            model_key="seedream_5_5",
+            reference_ids=refs,
+            size="1024x1024",
+        ),
+    )
+    assert r.status_code == 200, r.text
+    async with async_session() as db:
+        run = await db.get(GenerationRun, r.json()["run_id"])
+        params = json.loads(run.params_json)
+    assert params["input_image_count"] == 3
+    assert params["input_cost_cny"] == 0.15
+    assert params["output_cost_cny"] == 0.13
+    assert params["estimated_cost_cny"] == 0.28
+    assert params["cost_per_image_cny"] == 0.13
+    assert r.json()["estimated_cost_cny"] == 0.28
 
 
 async def test_cloud_catalog_contains_all_seedream_models(client, monkeypatch):

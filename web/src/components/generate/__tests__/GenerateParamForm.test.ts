@@ -698,6 +698,50 @@ describe('云端 Seedream 档位', () => {
     wrapper.unmount()
   })
 
+  it('云端多张输入图与输出档位都参与最终价格，并明确说明收费口径', async () => {
+    const pricedStatus: GenerateStatus = {
+      ...CLOUD_STATUS,
+      models: { ...CLOUD_STATUS.models, seedream_5_5: 'ok' },
+      models_meta: {
+        ...CLOUD_STATUS.models_meta,
+        seedream_5_5: {
+          label: 'Doubao-Seedream-5.5',
+          short_label: 'Seedream 5.5',
+          kind: 'i2i',
+          defaults: {},
+          provider: 'ark',
+          cost_per_image_cny: 0.23,
+          cost_per_input_image_cny: 0.05,
+          free_input_images: 0,
+          output_price_tiers: [
+            { max_pixels: 2_610_000, price_cny: 0.13 },
+            { max_pixels: 4_630_000, price_cny: 0.23 },
+          ],
+          supports_seed: false,
+          supports_negative: false,
+          requires_upload: true,
+          max_poses: 10,
+          max_refs: 9,
+        },
+      },
+    }
+    const wrapper = mountForm({
+      status: pricedStatus,
+      ready: true,
+      initialRefIds: 'ref-a,ref-b',
+      initialModelKey: 'seedream_5_5',
+    })
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('多张输入图也会收费')
+    expect(text).toContain('输入图 3 张')
+    expect(text).toContain('输入图 3 张（¥0.05/张）')
+    expect(text).toContain('单次合计 ¥0.38')
+    expect(text).toContain('输出 ¥0.13/张起')
+    expect(text).toContain('输入 ¥0.05/张')
+    wrapper.unmount()
+  })
+
   it('多选姿态后一次提交多个云端批次（每姿态一个 payload）', async () => {
     const wrapper = mount(GenerateParamForm, {
       props: {

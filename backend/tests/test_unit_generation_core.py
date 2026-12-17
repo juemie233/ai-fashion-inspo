@@ -246,6 +246,24 @@ class TestArkBudget:
             assert message is not None and "预算已用尽" in message
             assert await gen.ark_budget_exceeded(db, "seedream", 0.1) is None
 
+    async def test_spent_sums_saved_estimates_and_can_exclude_current(self, client):
+        first_id = await _run(
+            model_key="seedream_5_5",
+            params_json=json.dumps({"estimated_cost_cny": 0.28}),
+        )
+        second_id = await _run(
+            model_key="seedream_5_0_flash",
+            params_json=json.dumps({"estimated_cost_cny": 0.12}),
+        )
+        async with async_session() as db:
+            assert await gen.ark_budget_spent(db) == pytest.approx(0.40)
+            assert await gen.ark_budget_spent(
+                db, exclude_run_id=second_id
+            ) == pytest.approx(0.28)
+            assert await gen.ark_budget_spent(
+                db, exclude_run_id=first_id
+            ) == pytest.approx(0.12)
+
 
 class TestListRunsFilters:
     async def test_filters_shape(self, client):

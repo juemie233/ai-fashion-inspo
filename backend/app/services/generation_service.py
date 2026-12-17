@@ -37,7 +37,13 @@ from app.models.pose_prompt import PosePrompt
 from app.models.tag import Tag
 from app.models.task import TaskQueue
 from app.services.comfyui import workflow as wf
-from app.services.comfyui.models import MAX_COUNT, MAX_PIXELS, MAX_STEPS, MIN_STEPS
+from app.services.comfyui.models import (
+    MAX_COUNT,
+    MAX_PIXELS,
+    MAX_STEPS,
+    MIN_STEPS,
+    estimate_ark_cost,
+)
 from app.services.comfyui.probe import MODEL_SPECS
 from app.services.seedream_client import (
     SeedreamError,
@@ -393,19 +399,61 @@ async def ark_budget_used(db: AsyncSession, model_key: str | None = None) -> int
     return int(used or 0)
 
 
-async def ark_budget_exceeded(db: AsyncSession, model_key: str, cost: float) -> str | None:
+def _ark_run_estimated_cost(run: GenerationRun) -> float:
+    """取一条云端批次提交时落库的估算费用；旧数据按已存单价/档位单价兜底。"""
+    params = _params_of(run)
+    for key in ("estimated_cost_cny", "cost_per_image_cny"):
+        value = params.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            return float(value)
+    spec = MODEL_SPECS.get(run.model_key or "") or {}
+    return float(spec.get("cost_per_image_cny") or 0.12)
+
+
+async def ark_budget_spent(
+    db: AsyncSession,
+    *,
+    exclude_run_id: int | None = None,
+) -> float:
+    """当天（本地日）已提交云端批次的**估算费用合计**。
+
+    不能再用「批次数 × 当前档位单价」：五款模型单价不同，且 Seedream 5.5 / 5.0 Pro
+    多张输入图也会收费、5.5 输出还有像素档位；按批次估算费用求和才与最终计算价格一致。
+    旧批次没有 ``estimated_cost_cny`` 时退回其保存的 ``cost_per_image_cny`` 或档位单价。
+    含排队/失败/取消批次，保持原预算的保守口径（审核未通过未输出是否计费以方舟为准）。
+    """
+    day_start = _ark_budget_day_start()
+    stmt = select(GenerationRun).where(
+        GenerationRun.model_key.like("seedream%"),
+        GenerationRun.created_at >= day_start,
+    )
+    if exclude_run_id is not None:
+        stmt = stmt.where(GenerationRun.id != exclude_run_id)
+    rows = (await db.execute(stmt)).scalars().all()
+    return round(sum(_ark_run_estimated_cost(run) for run in rows), 4)
+
+
+async def ark_budget_exceeded(
+    db: AsyncSession,
+    model_key: str,
+    cost: float,
+    *,
+    exclude_run_id: int | None = None,
+) -> str | None:
     """执行前二次预算检查（P2-2）：返回超预算提示，未超则 None。
 
     创建时已拦一次，这里挡住「排队期间预算被别的批次用满」的情况；云端调用前
-    再查一次成本很低，比事后发现超支只能向用户解释要好。
+    再查一次成本很低，比事后发现超支只能向用户解释要好。``cost`` 是当前批次
+    一次请求的估算费用（输入图 + 输出图）；``exclude_run_id`` 用于执行前排除当前
+    批次自身，避免把已经计入当天合计的它重复计算。
     """
     budget = float(settings.seedream_daily_budget_cny or 0)
     if budget <= 0:
         return None
-    used = await ark_budget_used(db, model_key)
-    if used * cost > budget:
+    spent = await ark_budget_spent(db, exclude_run_id=exclude_run_id)
+    if spent + float(cost) > budget:
         return (
-            f"今日云端预算已用尽：已提交 {used} 张（约 ¥{used * cost:.2f}），"
+            f"今日云端预算已用尽：已估算 ¥{spent:.2f}，本次预计 ¥{float(cost):.2f}，"
             f"日上限 ¥{budget:.2f}（SEEDREAM_DAILY_BUDGET_CNY）"
         )
     return None
@@ -467,17 +515,28 @@ async def _create_ark_run(
     except SeedreamError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    cost = float(spec.get("cost_per_image_cny") or 0.12)
+    # 费用 = 输入图（素材图 N 张 + 姿态图 1 张）× 输入单价 + 输出图 1 张 × 输出档位单价。
+    # 多张素材图/姿态图都会作为输入图计费；多姿态提交会为每个姿态各建一次请求。
+    input_images = len(ref_ids) + 1
+    cost_breakdown = estimate_ark_cost(
+        spec,
+        input_images=input_images,
+        width=width,
+        height=height,
+    )
+    cost = float(cost_breakdown["total_cost_cny"])
     # P2-1/P2-2：按本地日统计预算；检查 + 建行放在同一把锁里，避免并发请求一起超卖
     async with _ARK_BUDGET_LOCK:
         budget = float(settings.seedream_daily_budget_cny or 0)
         if budget > 0:
-            used = await ark_budget_used(db, model_key)
-            if (used + 1) * cost > budget:
+            spent = await ark_budget_spent(db)
+            if spent + cost > budget:
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"今日云端预算不足：已提交 {used} 张（约 ¥{used * cost:.2f}），"
+                        f"今日云端预算不足：已估算 ¥{spent:.2f}，本次预计 ¥{cost:.2f}"
+                        f"（输入图 {input_images} 张 ¥{cost_breakdown['input_cost_cny']:.2f}"
+                        f" + 输出图 1 张 ¥{cost_breakdown['output_cost_cny']:.2f}），"
                         f"日上限 ¥{budget:.2f}（SEEDREAM_DAILY_BUDGET_CNY）"
                     ),
                 )
@@ -503,7 +562,14 @@ async def _create_ark_run(
             "size": size,
             "watermark": bool(payload.get("watermark") or False),
             "model_id": model_id,
-            "cost_per_image_cny": cost,
+            # 兼容旧字段：输出图单价；真实一次请求估算见 estimated_cost_cny
+            "cost_per_image_cny": cost_breakdown["output_unit_price_cny"],
+            "cost_per_input_image_cny": cost_breakdown["input_unit_price_cny"],
+            "free_input_images": cost_breakdown["free_input_images"],
+            "input_image_count": input_images,
+            "input_cost_cny": cost_breakdown["input_cost_cny"],
+            "output_cost_cny": cost_breakdown["output_cost_cny"],
+            "estimated_cost_cny": cost,
         }
         run = GenerationRun(
             kind="i2i",
@@ -535,6 +601,8 @@ async def _create_ark_run(
         "seed": None,
         "batch_dir": run.batch_dir,
         "total": 1,
+        # 提交前预估的一次请求费用（最终以方舟账单为准）
+        "estimated_cost_cny": cost,
     }
 
 

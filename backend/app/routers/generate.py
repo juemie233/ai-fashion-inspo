@@ -57,6 +57,20 @@ def _visible_model_specs() -> list[tuple[str, dict]]:
     ]
 
 
+def _pricing_fields(spec: dict) -> dict:
+    """云端计费元数据：输入图单价、首张免费数、输出像素档位。
+
+    前端据此展示「多张输入图也收费」和最终估算；不在前端硬编码价格。
+    """
+    return {
+        # 兼容旧字段：默认输出图单价；按尺寸计费时以 output_price_tiers 为准
+        "cost_per_image_cny": spec.get("cost_per_image_cny"),
+        "cost_per_input_image_cny": spec.get("cost_per_input_image_cny", 0.0),
+        "free_input_images": spec.get("free_input_images", 0),
+        "output_price_tiers": spec.get("output_price_tiers") or [],
+    }
+
+
 @router.get("/status")
 async def generate_status() -> dict:
     """就绪状态：ComfyUI 是否可用、哪些模型就位、Ollama 占了显存。
@@ -78,7 +92,7 @@ async def generate_status() -> dict:
             "uncensored": bool(spec.get("uncensored")),
             "notice": spec.get("notice"),
             "provider": str(spec.get("provider") or "comfyui"),
-            "cost_per_image_cny": spec.get("cost_per_image_cny"),
+            **_pricing_fields(spec),
             "supports_seed": spec.get("supports_seed", True),
             "supports_negative": spec.get("supports_negative", True),
             "requires_upload": bool(spec.get("requires_upload")),
@@ -114,7 +128,7 @@ async def generate_models() -> dict:
                 "uncensored": bool(spec.get("uncensored")),
                 "notice": spec.get("notice"),
                 "provider": str(spec.get("provider") or "comfyui"),
-                "cost_per_image_cny": spec.get("cost_per_image_cny"),
+                **_pricing_fields(spec),
                 "supports_seed": spec.get("supports_seed", True),
                 "supports_negative": spec.get("supports_negative", True),
                 "requires_upload": bool(spec.get("requires_upload")),

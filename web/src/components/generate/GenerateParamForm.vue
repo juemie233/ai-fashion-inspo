@@ -18,6 +18,7 @@ import PosePickerModal from '@/components/generate/PosePickerModal.vue'
 import QuickPoseBatchPanel from '@/components/generate/QuickPoseBatchPanel.vue'
 import { fetchPosePrompt, type PoseItem } from '@/api/poseGallery'
 import { getFileUrl } from '@/api/inspirations'
+import { estimateCloudCost } from '@/utils/cloudPricing'
 
 const props = defineProps<{
   /** 出图环境状态（档位表 / 就绪标记都来自它；null = 还没拉到） */
@@ -146,16 +147,78 @@ const cloudWatermark = ref(false)
 const cloudPoses = ref<PoseItem[]>([])
 /** 云端可选姿态上限：后端 models_meta.max_poses（默认 10，可由 SEEDREAM_MAX_POSES 配置） */
 const maxCloudPoses = computed(() => currentModel.value?.maxPoses ?? 10)
-/** 云端单张价格来自后端 models_meta；缺失时不要用假默认价冒充「预计费用」。 */
-const cloudUnitCost = computed(() => currentModel.value?.costPerImage ?? null)
-const cloudCost = computed(() =>
-  isArk.value && cloudUnitCost.value !== null && cloudUnitCost.value > 0
-    ? Math.max(1, cloudPoses.value.length) * cloudUnitCost.value
+/** 云端每次请求的输入图 = 已选素材图（至少按 1 张预估）+ 1 张系统追加的姿态图。 */
+const cloudInputImageCount = computed(() => Math.max(1, refIdsList.value.length) + 1)
+/** 云端一次提交的姿态数；每个姿态各自发一次请求、独立计费。 */
+const cloudRequestCount = computed(() => Math.max(1, cloudPoses.value.length))
+/**
+ * 费用估算来自后端 models_meta（输入图单价/首张免费数/输出像素档位）。
+ * 缺失或异常时不要用假默认价冒充「预计费用」，显示「以实际账单为准」。
+ */
+const cloudEstimate = computed(() =>
+  isArk.value
+    ? estimateCloudCost(currentModel.value, {
+        inputImages: cloudInputImageCount.value,
+        size: cloudSize.value,
+        requests: cloudRequestCount.value,
+      })
     : null,
 )
+const cloudCost = computed(() => cloudEstimate.value?.totalCost ?? null)
 const cloudCostText = computed(() =>
   cloudCost.value === null ? '以实际账单为准' : `¥${cloudCost.value.toFixed(2)}`,
 )
+const cloudRequestCostText = computed(() =>
+  cloudEstimate.value === null
+    ? '以实际账单为准'
+    : `¥${cloudEstimate.value.requestCost.toFixed(2)}`,
+)
+const cloudInputPricingText = computed(() => {
+  const model = currentModel.value
+  if (!model) return ''
+  const unit = Math.max(0, model.costPerInputImage || 0)
+  if (unit <= 0) return '输入图免费'
+  if (model.freeInputImages > 0) {
+    return `首 ${model.freeInputImages} 张免费，超出按 ¥${unit.toFixed(2)}/张`
+  }
+  return `¥${unit.toFixed(2)}/张`
+})
+const cloudCostBreakdownText = computed(() => {
+  const estimate = cloudEstimate.value
+  if (!estimate) return ''
+  return (
+    `单次请求：输入图 ${estimate.inputImages} 张（${cloudInputPricingText.value}）` +
+    ` = ¥${estimate.inputCost.toFixed(2)} + 输出图 1 张 = ¥${estimate.outputCost.toFixed(2)}；` +
+    `单次合计 ¥${estimate.requestCost.toFixed(2)} × ${estimate.requests} 个姿态` +
+    ` = 本次预计 ¥${estimate.totalCost.toFixed(2)}`
+  )
+})
+
+/** 档位卡片上的价格摘要：明确区分输入图（可能收费）与输出图（可能按尺寸分档）。 */
+function modelPricingText(m: {
+  provider?: string
+  costPerImage: number
+  costPerInputImage: number
+  freeInputImages: number
+  outputPriceTiers: unknown[]
+}): string {
+  if (m.provider !== 'ark') return ''
+  const tierPrices = m.outputPriceTiers
+    .map((tier) => (tier as { price_cny?: unknown } | null)?.price_cny)
+    .filter((price): price is number => typeof price === 'number' && price > 0)
+  const minOutput = tierPrices.length ? Math.min(...tierPrices) : m.costPerImage
+  const output =
+    minOutput > 0
+      ? `输出 ¥${minOutput.toFixed(2)}/张${m.outputPriceTiers.length > 1 ? '起' : ''}`
+      : ''
+  const input =
+    m.costPerInputImage > 0
+      ? m.freeInputImages > 0
+        ? `输入首${m.freeInputImages}张免费，超出 ¥${m.costPerInputImage.toFixed(2)}/张`
+        : `输入 ¥${m.costPerInputImage.toFixed(2)}/张`
+      : '输入免费'
+  return [output, input].filter(Boolean).join(' · ')
+}
 
 function onCloudPosesSelected(poses: PoseItem[]): void {
   // P1-5：云端一期是单人物模板 + 多张同一人物素材，双人姿态会被合成/截断，选的时候就拦掉
@@ -770,7 +833,13 @@ onMounted(() => {
             </a-tag>
             <a-tag v-if="m.uncensored" color="red" size="small">未审查</a-tag>
             <span class="gen-hint">{{ m.kind === 'i2i' ? '需参考图' : '纯文字' }}</span>
-            <span v-if="m.costPerImage" class="gen-hint">¥{{ m.costPerImage.toFixed(2) }}/张</span>
+            <span
+              v-if="m.provider === 'ark' && modelPricingText(m)"
+              class="gen-hint"
+              :title="modelPricingText(m)"
+            >
+              {{ modelPricingText(m) }}
+            </span>
           </span>
         </a-radio>
       </template>
@@ -785,6 +854,15 @@ onMounted(() => {
     >
       {{ currentModel.notice || '该档位使用无内容安全过滤的权重。' }}
     </a-alert>
+    <div v-if="isArk" class="gen-hint gen-cloud-pricing" data-test="cloud-pricing-note">
+      <div>
+        <strong>云端计费说明：</strong>单次请求费用 = 输入图张数 × 输入图单价 + 输出图张数 ×
+        输出图单价（输出图按所选像素档位计价）。素材图与姿态图都算输入图，
+        多张输入图也会收费；多姿态提交会为每个姿态各发一次请求，输入图费用按次重复计算。
+        审核未通过、未成功输出的图片不计费，实际费用以火山方舟账单为准。
+      </div>
+      <div v-if="cloudEstimate">{{ cloudCostBreakdownText }}</div>
+    </div>
 
     <!-- ② 参考图（仅图生图）：先选图，再写改款描述 -->
     <template v-if="kind === 'i2i'">
@@ -807,6 +885,7 @@ onMounted(() => {
         只写命令（如「去掉鞋子」）容易失效。出图比例跟随参考图。
         <template v-if="isArk">
           云端最多 {{ maxRefs }} 张素材图，必须为同一个人物；最后一张姿态图由系统自动追加。
+          多张素材图与姿态图都算输入图，按张收费；多姿态提交时每个姿态独立请求，输入图会按次重复计费。
         </template>
       </div>
       <div v-if="(referenceItems?.length ?? 0) > 0" class="gen-ref-strip">
@@ -1030,8 +1109,8 @@ onMounted(() => {
           {{ currentModel ? modelTaskTitle(currentModel) : '—' }}
         </span>
         <span v-if="isArk" class="gen-hint">
-          云端 · 本次云端预计费用 {{ cloudCostText }}（{{ Math.max(1, cloudPoses.length) }}
-          个姿态）
+          云端 · 本次云端预计费用 {{ cloudCostText }}（{{ cloudRequestCount }} 个姿态，单次
+          {{ cloudRequestCostText }}；含输入图费用）
         </span>
         <span v-else class="gen-hint">
           本地 ·
@@ -1083,8 +1162,14 @@ onMounted(() => {
       素材涉及人物/人脸时，请确认你有权上传并接受云端处理。
     </p>
     <p>
+      云端按「输入图张数 × 输入单价 + 输出图张数 × 输出单价」计费；多张素材图和姿态图都会作为
+      输入图收费，多个姿态是多次独立请求，输入图费用会按次重复计算。
+    </p>
+    <p>
       确认后，<b>本浏览器会话内</b>的后续云端提交不再重复询问；本次共
-      {{ pendingPayloads.length }} 个计费批次，预计费用：{{ cloudCostText }}。
+      {{ pendingPayloads.length }} 个姿态（{{ pendingPayloads.length }} 次计费请求），预计费用：{{
+        cloudCostText
+      }}。 实际费用以火山方舟账单为准。
     </p>
     <p>云端接口可能触发内容审核；被拦截时会给出提示，不会自动绕过。</p>
     <a-checkbox v-model="privacyAgree">我已知晓，本浏览器会话内允许上传</a-checkbox>
