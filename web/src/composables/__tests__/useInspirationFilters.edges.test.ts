@@ -152,16 +152,14 @@ describe('useInspirationFilters 边界补充', () => {
 
     expect(filters.tagFilterOptions.value).toEqual([
       {
-        type: 'group',
+        isGroup: true,
         label: '风格',
-        key: 'style',
-        children: [{ label: '法式', value: '法式' }],
+        options: [{ label: '法式', value: '法式' }],
       },
       {
-        type: 'group',
+        isGroup: true,
         label: '场景',
-        key: 'scene',
-        children: [{ label: '通勤', value: '通勤' }],
+        options: [{ label: '通勤', value: '通勤' }],
       },
     ])
     expect(filters.allTagNames.value).toEqual(['法式', '通勤'])

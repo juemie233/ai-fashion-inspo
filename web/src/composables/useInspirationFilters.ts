@@ -119,10 +119,11 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
   // 标签下拉：按类别分组，支持搜索与多选
   const tagFilterOptions = computed(() =>
     tagsStore.groups.map((g) => ({
-      type: 'group' as const,
+      // Arco Select 的分组项要求 { isGroup: true, options }；旧的 type/children
+      // 不会被识别为分组，下拉只会显示类别名，标签本身无法选择。
+      isGroup: true as const,
       label: tagsStore.getCategoryLabel(g.category),
-      key: g.category,
-      children: g.tags.map((t) => ({ label: t.name, value: t.name })),
+      options: g.tags.map((t) => ({ label: t.name, value: t.name })),
     })),
   )
   /** 全部已有标签名（供批量加标签候选，避免重复录入） */

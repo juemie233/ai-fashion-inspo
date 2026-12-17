@@ -53,6 +53,7 @@ vi.mock('@/api/inspirations', async () => {
 
 vi.mock('@/api/tags', () => ({
   fetchTags: mocks.fetchTags,
+  fetchTagsGrouped: mocks.fetchTags,
   batchAddTagToInspirations: vi.fn(),
   removeTagFromInspiration: vi.fn(),
   fetchTagEffect: vi.fn(),
@@ -160,6 +161,52 @@ describe('HomeView 交互路径', () => {
     const query = mocks.routerReplace.mock.calls.at(-1)![0].query
     expect(query.source).toBe('douyin')
     expect(query.page).toBeUndefined() // 第 1 页不写进 URL
+  })
+
+  it('标签筛选：分组选项可被 Arco Select 识别，选中后带 include_tags 并同步 URL', async () => {
+    mocks.fetchTags.mockResolvedValue([
+      {
+        category: 'style',
+        tags: [
+          {
+            id: 1,
+            name: '法式',
+            category: 'style',
+            source: 'ai_generated',
+            pinned: false,
+            sort_order: 0,
+            description: null,
+            usage_count: 10,
+          },
+        ],
+      },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+    await flushPromises()
+
+    const tagSelect = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((select) => select.props('placeholder') === '按标签筛选')
+    expect(tagSelect).toBeTruthy()
+    expect(tagSelect!.props('options')).toEqual([
+      {
+        isGroup: true,
+        label: '风格',
+        options: [{ label: '法式', value: '法式' }],
+      },
+    ])
+
+    mocks.fetchInspirations.mockClear()
+    mocks.routerReplace.mockClear()
+    tagSelect!.vm.$emit('update:modelValue', ['法式'])
+    tagSelect!.vm.$emit('change', ['法式'])
+    await flushPromises()
+
+    expect(lastParams().include_tags).toBe('法式')
+    expect(lastParams().page).toBe(1)
+    expect(mocks.routerReplace.mock.calls.at(-1)![0].query.tags).toBe('法式')
+    wrapper.unmount()
   })
 
   it('再次点「全部」应清掉 source 参数', async () => {
