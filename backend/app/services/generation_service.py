@@ -454,7 +454,8 @@ async def ark_budget_exceeded(
     if spent + float(cost) > budget:
         return (
             f"今日云端预算已用尽：已估算 ¥{spent:.2f}，本次预计 ¥{float(cost):.2f}，"
-            f"日上限 ¥{budget:.2f}（SEEDREAM_DAILY_BUDGET_CNY）"
+            f"日上限 ¥{budget:.2f}（SEEDREAM_DAILY_BUDGET_CNY）；"
+            "如需调整，请修改 backend/.env 的 SEEDREAM_DAILY_BUDGET_CNY 后重启后端与 worker"
         )
     return None
 
@@ -537,7 +538,8 @@ async def _create_ark_run(
                         f"今日云端预算不足：已估算 ¥{spent:.2f}，本次预计 ¥{cost:.2f}"
                         f"（输入图 {input_images} 张 ¥{cost_breakdown['input_cost_cny']:.2f}"
                         f" + 输出图 1 张 ¥{cost_breakdown['output_cost_cny']:.2f}），"
-                        f"日上限 ¥{budget:.2f}（SEEDREAM_DAILY_BUDGET_CNY）"
+                        f"日上限 ¥{budget:.2f}（SEEDREAM_DAILY_BUDGET_CNY）；"
+                        "如需调整，请修改 backend/.env 的 SEEDREAM_DAILY_BUDGET_CNY 后重启后端与 worker"
                     ),
                 )
 

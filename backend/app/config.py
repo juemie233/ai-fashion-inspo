@@ -154,7 +154,7 @@ class Settings(BaseSettings):
     # 下载结果单独重试（见 seedream_client.DOWNLOAD_ATTEMPTS），不重新生成、不重复计费。
     seedream_max_attempts: int = 3
     seedream_max_poses: int = 10
-    seedream_daily_budget_cny: float = 5.0
+    seedream_daily_budget_cny: float = 15.0
 
     # ── 姿势参考图库（ai-pose-gallery-zh，换姿势用）──
     # 源站是纯静态站（GitHub Pages），数据接口没有 CORS 头，所以由本机后端拉一次缓存：

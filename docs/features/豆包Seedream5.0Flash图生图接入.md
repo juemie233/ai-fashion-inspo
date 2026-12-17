@@ -564,7 +564,7 @@ SEEDREAM_MODEL=doubao-seedream-5-0-flash-260915
 SEEDREAM_TIMEOUT=120
 SEEDREAM_MAX_ATTEMPTS=3
 SEEDREAM_MAX_POSES=10
-SEEDREAM_DAILY_BUDGET_CNY=5.0
+SEEDREAM_DAILY_BUDGET_CNY=15.0
 ```
 
 > `SEEDREAM_MAX_ATTEMPTS`（2026-11-03 新增）：**生成请求**的重试次数（含第一次）；
@@ -726,7 +726,7 @@ SEEDREAM_DAILY_BUDGET_CNY=5.0
 
 1. **是否接受素材图/姿态图上传到火山引擎方舟？** 这是本方案的前置条件；不接受就不做。
 2. 使用哪个火山账号 / 区域 / API Key？模型是否已开通（`doubao-seedream-5-0-flash-260915`）？
-3. 每日/每批预算上限是多少？`SEEDREAM_DAILY_BUDGET_CNY=5.0` 是否合适？
+3. 每日/每批预算上限是多少？`SEEDREAM_DAILY_BUDGET_CNY=15.0` 是否合适？
 4. 水印是否关闭（`watermark=false`）？生成图对外分发时谁负责合规？
 5. 成人向姿态被审核拦截时，是「提示后跳过」还是「整批中止」？
 6. 多姿态一次最多 10 个是否够用？是否需要 P1 的批量接口？
@@ -824,7 +824,8 @@ SEEDREAM_DAILY_BUDGET_CNY=5.0
 
 - **P4 对比实验**（方案 §9.4）：10 素材 × 3 姿态与本地链路对比、盲评与报告，费用约 ¥3.6+，待用户确认预算。
 - **验收口径补全**：本机真实 API 路径（web → worker）尚未跑，需要在 backend/worker 重启后提交 1 个批次确认状态流转。
-- **水印/预算默认值**：当前 `watermark=false`、日预算 ¥5，按方案默认值实现，可在 `.env` 调整；实际账单以方舟为准。
+- **水印/预算默认值**：当前 `watermark=false`、日预算默认 ¥15，可在 `backend/.env` 的
+  `SEEDREAM_DAILY_BUDGET_CNY` 调整（修改后需重启后端与 worker 才生效）；实际账单以方舟为准。
 
 ---
 
