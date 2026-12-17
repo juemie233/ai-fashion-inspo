@@ -1,9 +1,11 @@
 """风格判定后处理：JK制服与学院风的确定性区分规则。
 
-提示词可以约束模型，但模型仍可能因为「衬衫 + 裙子 + 领结/乐福鞋」联想到
-JK 制服。这里在落库/解析阶段做最后一道门：只有画面文本里出现**可验证的
-日本校服专属特征**（水手领/襟线、校徽/校章等）时才保留 JK制服；
-普通衬衫、针织开衫、毛衣背心、休闲西装搭配格纹/百褶裙一律归为学院风。
+分界信号：
+- 水手服/水手领、校徽/校章的成套制服；或
+- 衬衫/开衫/背心/休闲西装 + 裙子，且明确佩戴**领结/领带**（常配乐福鞋、长袜）
+  → JK制服；
+- 同样的上衣 + 普通百褶裙/格纹裙/纯色裙，但没有领结/领带（即使有乐福鞋、
+  长袜）→ 学院风，不得判 JK制服。
 
 规则只改 `style` 列表，不碰 items（单品类型仍是客观描述，例如「白色衬衫」
 「格纹百褶短裙」）。提示词与后处理共用同一口径，见
@@ -37,9 +39,9 @@ JK_UNIFORM_MARKERS = (
 )
 
 _SHIRT_MARKERS = ("衬衫", "衬衣")
+_TOP_MARKERS = ("衬衫", "衬衣", "开衫", "背心", "西装", "毛衣", "针织")
+_TIE_MARKERS = ("领结", "领带")
 _PREPPY_CUES = (
-    "领结",
-    "领带",
     "百褶",
     "格纹",
     "乐福鞋",
@@ -81,11 +83,14 @@ def _has_jk_entry(value: Any) -> bool:
 
 
 def _has_preppy_evidence(items_text: str) -> bool:
-    """普通衬衫/开衫 + 裙子，或裙子 + 学院风元素，足以改判学院风。"""
+    """普通上衣 + 裙子，或裙子 + 学院风元素，足以改判学院风。"""
     has_skirt = "裙" in items_text
     has_shirt = any(marker in items_text for marker in _SHIRT_MARKERS)
     has_preppy_cue = any(cue in items_text for cue in _PREPPY_CUES)
-    return (has_shirt and has_skirt) or (has_skirt and has_preppy_cue)
+    has_top = any(marker in items_text for marker in _TOP_MARKERS)
+    return (has_shirt and has_skirt) or (has_top and has_skirt) or (
+        has_skirt and has_preppy_cue
+    )
 
 
 def enforce_jk_style_rule(data: Any) -> Any:
@@ -100,11 +105,17 @@ def enforce_jk_style_rule(data: Any) -> Any:
     if not isinstance(styles, list) or not any(_has_jk_entry(v) for v in styles):
         return data
 
-    # 只从单品/细节文本寻找校服专属特征，不能拿 style 自己当证据
+    # 只从单品/细节文本寻找证据，不能拿 style 自己当证据
     evidence_text = " ".join(
         _iter_strings(data.get("items")) + _iter_strings(data.get("design_detail"))
     )
     if any(marker in evidence_text for marker in JK_UNIFORM_MARKERS):
+        return data
+    # 领结/领带是普通衬衫/开衫/背心/休闲西装 + 裙子的 JK 分界信号；
+    # 没有领结/领带时继续走下方的学院风改判逻辑。
+    if "裙" in evidence_text and any(
+        marker in evidence_text for marker in _TIE_MARKERS
+    ):
         return data
 
     new_styles: list[Any] = []
