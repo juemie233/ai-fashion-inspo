@@ -1,6 +1,6 @@
 # ComfyUI 运行环境与出图模型（技术参考）
 
-> **状态**：现行（2026-10-31 校对；2026-12-16 复核：本地档位与安装基线未变）。如与代码不一致，以代码为准。
+> **状态**：现行（2026-10-31 校对；2026-12-16 复核：本地档位与安装基线未变；2026-12-18 补 Qwen-Image 版本与本地部署调研）。如与代码不一致，以代码为准。
 
 
 > **这是什么**：本机「本地出图」环境的说明书 —— 装了什么、为什么这么选、实测能力边界在哪、
@@ -10,7 +10,7 @@
 > 出图如何接进项目（API、任务队列、候选区、确认入库）见
 > [ComfyUI出图接入方案.md](ComfyUI出图接入方案.md)；网页与命令行的日常用法见该文 §16。
 >
-> 最后核对：**2026-10-23**（ComfyUI 0.42.1，三档全部「节点与模型就绪」）。
+> 最后核对：**2026-12-18**（本地三档与安装基线未变；补充 Qwen-Image 版本现状与本地部署建议）。
 
 ## 1. 环境基线
 
@@ -112,6 +112,7 @@ sha256（重装下载后必须比对，2026-10-21 实测全部匹配）：
 | FLUX.1 dev fp8（约 12 GB） | 生态最强（LoRA/ControlNet 多），但要 `clip_l`+`t5xxl`+`ae` 三件套；本项目出图目标单一，先不铺 |
 | HiDream-I1 fp8（17.1 GB 标注 16 GB 卡） | 中文提示词理解强，但属「刚好卡线」，还要额外 4 个编码器 |
 | SDXL（单体 checkpoint） | 只适合批量初筛/基线对比，画质与文字不如上面几档 |
+| Qwen-Image 2.1 Turbo int8 | 可部署但当前未下载/未加档位（见 §2.8）；标准版已满足现有出图链路 |
 
 真要用起来，按 §2 的目录约定放权重 → `--check` 看是否就绪 → 再进项目（需要额外档位就在
 `backend/app/services/comfyui/models.py` 里加一条 `MODEL_SPECS`，模板可复用现有两份）。
@@ -120,6 +121,38 @@ sha256（重装下载后必须比对，2026-10-21 实测全部匹配）：
 
 **Qwen Research License：默认仅研究/评估，商用需另行授权。** 商用前先停下来确认，
 不要默认「跑得通就能商用」。Z-Image 的许可以其 HF 仓库页面为准。
+
+### 2.8 Qwen-Image 版本现状与本地可部署模型（2026-12-18 核对）
+
+| 版本 | 状态（2026-12-18） | 能否本地部署 | 说明 |
+| --- | --- | --- | --- |
+| **Qwen-Image 2.1** | 开源，本机已装 int8 标准版与未审查版 | ✅ 已部署 | 文生图 + 图像编辑；对应本地档位 `qwen_2_1_i2i` 与 `qwen_2_1_uc_i2i`（见 §2.3） |
+| **Qwen-Image 2.1 Turbo** | 开源，8 步蒸馏加速版 | ✅ 可部署，推荐升级 | 同一套 7B 视觉生成架构；沿用现有 8B 文本编码器与 Qwen-Image 2.1 VAE；int8 主权重约 7 GB 量级，16 GB 卡可跑 1024² |
+| **Qwen-Image 3.0 / 3.0 Pro** | 闭源，阿里云百炼 API | ❌ 不可本地部署 | 官方模型页仅提供云端 API（输入图像/文本，输出图像），未开放可下载权重 |
+| **Qwen-Image 3.1** | 已官宣，尚未正式发布，闭源 | ❌ 暂不可 | 目前无公开权重、模型 ID 与 API 价格，等待官方正式发布 |
+
+本机（RTX 5060 Ti 16GB）升级建议：
+
+1. **优先方案：Qwen-Image 2.1 Turbo int8_convrot**。主权重约 7 GB 量级，沿用
+   `text_encoders\qwen3vl_8b_w4a8.safetensors` 与 `vae\qwen_image_2.1_vae_bf16.safetensors`；
+   Turbo 默认约 8 步，速度比标准版 25 步快；显存占用与标准版接近，仍以 1024² 为上限。
+   当前项目只有标准版/未审查版两个本地档位，尚未增加 Turbo 档位与对应 workflow。
+2. **显存紧张时的备选：Turbo GGUF Q4_K_M**（主权重约 4.2 GB，需 ComfyUI-GGUF 并可能部分
+   offload）；速度与画质相对 int8 有损失，16 GB 卡优先用 int8。
+3. **Qwen-Image 3.0 Pro 只能走云端 API**，不要按本地模型下载；Qwen-Image 3.1 等官方发布后再评估。
+4. Qwen4 与 ComfyUI 共用显存：生成 Qwen-Image 图片前先关闭 Qwen4 服务窗口，避免显存不足。
+
+参考来源：
+
+- [Qwen 官方研究页（Qwen-Image 2.1：文生图与图像编辑一体，视觉生成部分 7B）](https://qwen.ai/research)
+- [Qwen-Image 2.1 官方模型卡](https://huggingface.co/Qwen/Qwen-Image-2.1)
+- [Qwen-Image 2.1 Turbo 官方模型卡（8 步蒸馏、同一 7B 架构）](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo)
+- [Unsloth：Qwen-Image 2.1 Turbo 本地运行与显存说明](https://unsloth.ai/docs/models/qwen-image-2.1/qwen-image-2.1-turbo)
+- [阿里云百炼：qwen-image-3.0-pro（云端 API）](https://www.alibabacloud.com/help/zh/model-studio/qwen-image-3-0-pro)
+- [DataLearner：Qwen-Image 3.1 状态（未发布、闭源）](https://www.datalearner.com/ai-models/pretrained-models/qwen-image-3-1)
+
+> 以上为 2026-12-18 核对结果；版本状态会变化，升级前以 Qwen 官方仓库/模型卡和本机
+> `--check` 结果为准。
 
 ## 3. 工作流的两种形态
 
@@ -329,4 +362,4 @@ Remove-Item -LiteralPath "D:\AI\ComfyUI" -Recurse -Force
 | 2026-10-23 | 本文由「安装清单（供 AI 执行）」改写为技术参考：去掉待执行语气，补环境基线、工作流两种形态、运维与升级章节 |
 
 | 2026-12-16 | 复核：本地档位仍是 3 个（`z_image_int8` / `qwen_2_1_i2i` / `qwen_2_1_uc_i2i`），`models.py` 之后的改动都是云端 Seedream（5 档，见 [本地出图工作台](本地出图工作台.md) §2），与本地环境无关 |
-
+| 2026-12-18 | 补充 Qwen-Image 版本现状（2.1/Turbo 可本地部署；3.0 Pro 仅云端 API；3.1 未发布）与 16GB 本机升级建议；本地三档未变 |
