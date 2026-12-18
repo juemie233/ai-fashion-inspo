@@ -88,6 +88,12 @@ class Blogger(_PersonBaseFields, Base):
     douyin_follow_synced_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True
     )
+    # 我的小红书账号是否关注了该博主：None = 未同步/无法判断，
+    # True/False = 最近一次同步「我的关注」列表的结果。
+    xhs_followed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    xhs_follow_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
 
     # 人物组（方案 B）：同一现实人物在多个平台的账号集合。
     # person_group_id 为空 = 独立账号；非空 = 与组内其它账号声明为同一人。

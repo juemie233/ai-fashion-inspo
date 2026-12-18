@@ -135,6 +135,37 @@ async def execute_xhs_follow_sync(db: AsyncSession, task: TaskQueue) -> None:
         if uid and uid not in by_uid:
             by_uid[uid] = blogger
 
+    now = utcnow()
+    followed_uids = {
+        str(row.get("uid") or "").strip()[:128]
+        for row in rows
+        if str(row.get("uid") or "").strip()
+    }
+    if not followed_uids:
+        raise PermanentTaskError(
+            "小红书关注列表未解析到有效 UID：请确认 Chrome 登录态后重试"
+        )
+    followed_existing = 0
+    not_followed = 0
+    unknown_follow = 0
+    # 关注列表是本次同步的当前关注集合；没出现在列表里的旧小红书博主
+    # 标记为未关注，供排期/全量候选按关注口径筛选；缺 UID 的无法判断记 NULL。
+    for blogger in existing_bloggers:
+        blogger.xhs_follow_synced_at = now
+        uid = (
+            str(blogger.platform_user_id or "").strip()
+            or _profile_uid(blogger.profile_url)
+        )
+        if not uid:
+            blogger.xhs_followed = None
+            unknown_follow += 1
+        elif uid in followed_uids:
+            blogger.xhs_followed = True
+            followed_existing += 1
+        else:
+            blogger.xhs_followed = False
+            not_followed += 1
+
     created = 0
     updated = 0
     unchanged = 0
@@ -157,6 +188,8 @@ async def execute_xhs_follow_sync(db: AsyncSession, task: TaskQueue) -> None:
                 platform_user_id=uid,
                 profile_url=profile_url,
                 source="manual",
+                xhs_followed=True,
+                xhs_follow_synced_at=now,
             )
             db.add(blogger)
             by_uid[uid] = blogger
@@ -191,6 +224,9 @@ async def execute_xhs_follow_sync(db: AsyncSession, task: TaskQueue) -> None:
         "updated": updated,
         "unchanged": unchanged,
         "skipped": skipped,
+        "followed": followed_existing + created,
+        "not_followed": not_followed,
+        "unknown": unknown_follow,
         "message": (
             f"关注列表 {len(rows)} 人：新增 {created} 位博主，"
             f"补全 {updated} 位，未变 {unchanged} 位"

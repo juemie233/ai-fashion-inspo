@@ -1201,6 +1201,9 @@ def run_blogger_mode(
             "tags": detail.get("tags") or [],  # 话题存档（scraper_hashtags）
             "hashtags_saved": False,
         }
+        # 任务内立即登记，避免同一轮后续博主/重复列表再次请求详情；
+        # 旧的带 token 源地址不在此集合中，仍会重新抓取以升级为完整详情。
+        existing_source_urls.add(source_url)
 
         img_pairs = [(note_url, u) for u in detail.get("img_urls") or []]
         video_pairs = [(note_url, u) for u in detail.get("video_urls") or []]

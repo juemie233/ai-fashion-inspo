@@ -151,6 +151,11 @@ class PersonServiceBase:
             "douyin_follow_synced_at": getattr(
                 person, "douyin_follow_synced_at", None
             ),
+            # 我的小红书账号是否关注该博主（仅 bloggers 有该字段；models 返回 None）
+            "xhs_followed": getattr(person, "xhs_followed", None),
+            "xhs_follow_synced_at": getattr(
+                person, "xhs_follow_synced_at", None
+            ),
         }
 
     def _link_id_col(self):

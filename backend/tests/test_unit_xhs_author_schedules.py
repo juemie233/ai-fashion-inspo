@@ -25,6 +25,7 @@ async def _blogger(
     uid="uid1",
     profile_url=None,
     source=None,
+    followed=True,
 ) -> int:
     async with async_session() as db:
         blogger = Blogger(
@@ -33,6 +34,7 @@ async def _blogger(
             platform_user_id=uid,
             profile_url=profile_url,
             source=source,
+            xhs_followed=followed,
         )
         db.add(blogger)
         await db.commit()
@@ -98,6 +100,8 @@ async def test_create_list_update_delete_schedule(client):
         assert updated["enabled"] is True
         assert updated["interval_minutes"] == 120
         assert updated["next_run_at"] is not None
+        # 从停用重新启用应立即到期，而不是再等一个完整间隔
+        assert updated["next_run_at"] <= utcnow() + timedelta(seconds=5)
 
         deleted = await svc.delete_schedule(db, created["id"])
         assert deleted["deleted"] == 1
@@ -108,6 +112,7 @@ async def test_create_schedule_validations(client):
     xhs_id = await _blogger(uid="u1")
     douyin_id = await _blogger("抖音博主", platform="douyin", uid="d1")
     no_identity_id = await _blogger("缺身份", uid=None)
+    unfollowed_id = await _blogger("未关注", uid="u2", followed=False)
 
     async with async_session() as db:
         await svc.create_schedule(db, XhsAuthorScheduleCreate(blogger_id=xhs_id))
@@ -126,14 +131,35 @@ async def test_create_schedule_validations(client):
         assert exc.value.status_code == 400
 
         with pytest.raises(HTTPException) as exc:
+            await svc.create_schedule(
+                db, XhsAuthorScheduleCreate(blogger_id=unfollowed_id)
+            )
+        assert exc.value.status_code == 400
+        assert "关注列表" in exc.value.detail
+
+        with pytest.raises(HTTPException) as exc:
             await svc.create_schedule(db, XhsAuthorScheduleCreate(blogger_id=999999))
         assert exc.value.status_code == 404
+
+
+async def test_list_eligible_bloggers_only_returns_followed(client):
+    followed = await _blogger("已关注", uid="u1", followed=True)
+    await _blogger("未关注", uid="u2", followed=False)
+    await _blogger("未同步", uid="u3", followed=None)
+
+    async with async_session() as db:
+        items = await svc.list_eligible_bloggers(db)
+
+    assert [item["id"] for item in items] == [followed]
+    assert items[0]["xhs_followed"] is True
+    assert "xhs_follow_synced_at" in items[0]
 
 
 async def test_bulk_create_schedules_creates_missing_and_enables_existing(client):
     no_schedule = await _blogger("新博主", uid="u2")
     re_enable = await _blogger("重新启用", uid="u3", profile_url="https://www.xiaohongshu.com/user/profile/u3")
     no_identity = await _blogger("缺身份", uid=None)
+    await _blogger("未关注", uid="u4", followed=False)
     await _blogger("抖音", platform="douyin", uid="d1")
     async with async_session() as db:
         schedule = XhsAuthorSchedule(
@@ -264,6 +290,7 @@ async def test_full_history_task_uses_batch_all_history(client, task_state):
     second = await _blogger("第二位", uid="u2")
     await _blogger("自动登记", uid="u3", source="auto_collect")
     await _blogger("缺身份", uid=None)
+    await _blogger("未关注", uid="u4", followed=False)
 
     async with async_session() as db:
         result = await svc.create_full_history_task(db)

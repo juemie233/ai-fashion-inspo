@@ -158,4 +158,30 @@ describe('useXhsAuthorSchedules', () => {
       '已提交 3 位博主全量历史任务；请在「采集任务」页签查看进度',
     )
   })
+
+  it('关注同步轮询超时后提示后台继续，而不是误报失败', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.post.mockResolvedValueOnce({
+        data: { task_id: 99, message: '已提交关注同步' },
+      })
+      mocks.get.mockImplementation(async (url: string) => {
+        if (url === '/tasks/99') {
+          return { data: { id: 99, status: 'running', progress: 10, error: null } }
+        }
+        return { data: null }
+      })
+      const { api } = useComposable()
+      const pending = api.syncFollowing()
+      await vi.runAllTimersAsync()
+      expect(await pending).toBe(true)
+      expect(api.syncMessage.value).toContain('仍在后台执行')
+      expect(mocks.message.warning).toHaveBeenCalledWith(
+        '关注同步仍在后台执行，请稍后在任务中心查看结果',
+      )
+      expect(mocks.message.error).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

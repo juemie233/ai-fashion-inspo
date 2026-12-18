@@ -31,7 +31,7 @@ from app.schemas.scraper import (
 )
 from app.services.scraper.process import has_active_platform_scraper_task
 from app.services.scraper.tasks import create_scraper_task
-from app.utils.time import utcnow
+from app.utils.time import format_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +61,25 @@ def _has_identity(blogger: Blogger) -> bool:
     )
 
 
-def _validate_blogger(blogger: Blogger | None) -> Blogger:
+def _validate_blogger(
+    blogger: Blogger | None, *, require_followed: bool = True
+) -> Blogger:
     if blogger is None:
         raise HTTPException(status_code=404, detail="博主不存在")
     if blogger.platform != "xiaohongshu":
         raise HTTPException(
             status_code=400,
             detail="只有小红书博主可以配置小红书自动采集排期",
+        )
+    if require_followed and blogger.xhs_followed is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="该博主不在最近一次同步的关注列表中，请先同步关注列表并确认关注状态",
+        )
+    if not require_followed and blogger.xhs_followed is False:
+        raise HTTPException(
+            status_code=400,
+            detail="该博主已不在最近一次同步的关注列表中，排期不再执行",
         )
     if not _has_identity(blogger):
         raise HTTPException(
@@ -119,6 +131,7 @@ async def list_eligible_bloggers(db: AsyncSession) -> list[dict]:
                 XhsAuthorSchedule.blogger_id == Blogger.id,
             )
             .where(Blogger.platform == "xiaohongshu")
+            .where(Blogger.xhs_followed.is_(True))
             .order_by(Blogger.name, Blogger.id)
         )
     ).all()
@@ -130,6 +143,8 @@ async def list_eligible_bloggers(db: AsyncSession) -> list[dict]:
             "profile_url": blogger.profile_url,
             "has_schedule": schedule_id is not None,
             "can_schedule": _has_identity(blogger),
+            "xhs_followed": blogger.xhs_followed,
+            "xhs_follow_synced_at": format_utc(blogger.xhs_follow_synced_at),
         }
         for blogger, schedule_id in rows
     ]
@@ -168,11 +183,14 @@ async def create_schedule(
 async def update_schedule(
     db: AsyncSession, schedule_id: int, data: XhsAuthorScheduleUpdate
 ) -> dict:
-    """更新博主排期；停用清空下一次到期，重新启用/改间隔从当前时间重算。"""
+    """更新博主排期；停用清空下一次到期，重新启用立即到期，改间隔从当前时间重算。"""
     schedule = await db.get(XhsAuthorSchedule, schedule_id)
     if schedule is None:
         raise HTTPException(status_code=404, detail="小红书博主排期不存在")
-    blogger = _validate_blogger(await db.get(Blogger, schedule.blogger_id))
+    # 兼容升级前已存在的排期（关注状态为 NULL 时按旧行为继续；明确取关才停止）
+    blogger = _validate_blogger(
+        await db.get(Blogger, schedule.blogger_id), require_followed=False
+    )
     interval_changed = (
         data.interval_minutes is not None
         and data.interval_minutes != schedule.interval_minutes
@@ -184,7 +202,10 @@ async def update_schedule(
     if data.enabled is not None:
         was_enabled = bool(schedule.enabled)
         schedule.enabled = data.enabled
-        if data.enabled and (not was_enabled or interval_changed):
+        if data.enabled and not was_enabled:
+            # 从停用恢复：立即进入下一次调度检查，避免误以为“开启了不跑”
+            schedule.next_run_at = utcnow()
+        elif data.enabled and interval_changed:
             schedule.next_run_at = utcnow() + timedelta(
                 minutes=schedule.interval_minutes
             )
@@ -232,7 +253,9 @@ async def run_schedule_now(db: AsyncSession, schedule_id: int) -> dict:
     schedule = await db.get(XhsAuthorSchedule, schedule_id)
     if schedule is None:
         raise HTTPException(status_code=404, detail="小红书博主排期不存在")
-    blogger = _validate_blogger(await db.get(Blogger, schedule.blogger_id))
+    blogger = _validate_blogger(
+        await db.get(Blogger, schedule.blogger_id), require_followed=False
+    )
     task = await _create_collection_task(db, schedule, blogger)
     now = utcnow()
     schedule.last_run_at = now
@@ -298,7 +321,9 @@ async def run_due_xhs_author_schedules(db: AsyncSession) -> int:
     await db.commit()
 
     try:
-        blogger = _validate_blogger(await db.get(Blogger, schedule.blogger_id))
+        blogger = _validate_blogger(
+            await db.get(Blogger, schedule.blogger_id), require_followed=False
+        )
         task = await _create_collection_task(db, schedule, blogger)
     except HTTPException as exc:
         detail = exc.detail
@@ -345,6 +370,7 @@ async def ensure_schedules_for_bloggers(
                 select(Blogger).where(
                     Blogger.id.in_(blogger_ids),
                     Blogger.platform == "xiaohongshu",
+                    Blogger.xhs_followed.is_(True),
                 )
             )
         )
@@ -401,6 +427,7 @@ async def bulk_create_schedules(
     rows = (
         await db.execute(
             select(Blogger.id).where(Blogger.platform == "xiaohongshu")
+            .where(Blogger.xhs_followed.is_(True))
         )
     ).scalars().all()
     result = await ensure_schedules_for_bloggers(
@@ -426,6 +453,7 @@ async def create_full_history_task(
     """为全部/指定已登记小红书博主创建一次性全量历史采集任务。"""
     stmt = select(Blogger).where(
         Blogger.platform == "xiaohongshu",
+        Blogger.xhs_followed.is_(True),
         or_(Blogger.source.is_(None), Blogger.source != "auto_collect"),
     )
     if blogger_ids:

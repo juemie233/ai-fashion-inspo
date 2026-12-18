@@ -172,7 +172,9 @@ export function useXhsAuthorSchedules() {
       )
       syncMessage.value = data.message || '正在同步关注列表…'
       let task: SyncTaskState | null = null
-      for (let i = 0; i < 120; i += 1) {
+      // 关注同步需要启动浏览器并等待接口，慢的时候可能超过 3 分钟；
+      // 给足 15 分钟轮询，仍超时则不误报失败，提示用户去任务中心查看。
+      for (let i = 0; i < 600; i += 1) {
         if (seq !== syncPollSeq) return false
         const resp = await apiClient.get<SyncTaskState>(`/tasks/${data.task_id}`)
         task = resp.data
@@ -181,7 +183,9 @@ export function useXhsAuthorSchedules() {
         await new Promise((resolve) => setTimeout(resolve, 1500))
       }
       if (!task || ['pending', 'running'].includes(task.status)) {
-        throw new Error('关注同步任务轮询超时，请稍后在任务中心查看')
+        syncMessage.value = '关注同步仍在后台执行，请稍后在任务中心查看结果'
+        Message.warning(syncMessage.value)
+        return true
       }
       if (task.status === 'failed') {
         throw new Error(task.error || '小红书关注列表同步失败')

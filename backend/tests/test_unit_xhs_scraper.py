@@ -989,6 +989,7 @@ def test_run_blogger_mode_skips_existing_notes(monkeypatch):
     monkeypatch.setattr(sx, "extract_note_detail", _fake_extract)
     _capture_downloads(monkeypatch)
 
+    existing_source_urls = {"https://www.xiaohongshu.com/explore/n1"}
     found, added, logs = sx.run_blogger_mode(
         page=None,
         task_id=42,
@@ -1001,7 +1002,7 @@ def test_run_blogger_mode_skips_existing_notes(monkeypatch):
         browser_cookies={},
         existing_url_set=set(),
         content_hash_set=set(),
-        existing_source_urls={"https://www.xiaohongshu.com/explore/n1"},
+        existing_source_urls=existing_source_urls,
     )
 
     assert extracted == ["https://www.xiaohongshu.com/explore/n2"]
@@ -1009,6 +1010,7 @@ def test_run_blogger_mode_skips_existing_notes(monkeypatch):
     assert len(logs) == 2
     assert logs[0]["note"] == "https://www.xiaohongshu.com/explore/n1"
     assert logs[0]["skipped"] == "已入库"
+    assert "https://www.xiaohongshu.com/explore/n2" in existing_source_urls
 
 
 def test_run_blogger_mode_fetch_all_history_passes_unlimited(monkeypatch):

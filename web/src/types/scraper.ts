@@ -149,6 +149,8 @@ export interface XhsEligibleBlogger {
   profile_url: string | null
   has_schedule: boolean
   can_schedule: boolean
+  xhs_followed?: boolean | null
+  xhs_follow_synced_at?: string | null
 }
 
 /** 入库前预览结果（后端 `GET /api/scraper/f2-preview`，与入库共用判重链路）。 */

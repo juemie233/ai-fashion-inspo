@@ -93,6 +93,8 @@
     "style_profile",
     "total_favorited",
     "updated_at",
+    "xhs_follow_synced_at",
+    "xhs_followed",
     "xhs_id"
   ],
   "GET /api/collections": [

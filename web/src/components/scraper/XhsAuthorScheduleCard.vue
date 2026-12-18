@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 小红书博主自动采集卡片：关注同步、按已登记博主配置定时增量采集。 */
+/** 小红书博主自动采集卡片：关注同步、按已关注博主配置定时增量采集。 */
 
 import { computed, h, onMounted, ref } from 'vue'
 import { Button, Message, Popconfirm, Switch, Tag } from '@arco-design/web-vue'
@@ -50,7 +50,7 @@ const formEnabled = ref(true)
 
 async function onCreate() {
   if (!formBlogger.value) {
-    Message.warning('请先选择一位已登记的小红书博主')
+    Message.warning('请先选择一位已关注的小红书博主')
     return
   }
   const ok = await createSchedule({
@@ -222,12 +222,12 @@ onMounted(async () => {
 <template>
   <a-card title="小红书博主自动采集" size="small" style="margin-bottom: 16px">
     <div class="xhsas-intro">
-      仅对已登记的小红书博主生效。点击「同步我的关注列表」可把当前小红书登录账号关注的博主
-      幂等登记到博主库；再点「全部开启自动采集」为已登记且有主页/UID 的博主补齐排期。
+      仅对最近一次同步关注列表中的小红书博主生效。点击「同步我的关注列表」可把当前小红书登录账号
+      关注的博主幂等登记到博主库；再点「全部开启自动采集」为已关注且有主页/UID 的博主补齐排期。
       定时任务需要调试 Chrome 保持可用并已登录小红书（Chrome 空闲自动关闭时任务会跳过并记录错误）；
       已入库的笔记会跳过详情请求，实现增量采集；同一时间只运行一条小红书采集任务。
-      「获取全部历史作品」会串行遍历全部已登记、非自动登记的小红书博主，拉取每人的全部历史
-      笔记（不再受每博主 200 篇上限限制），耗时可能很长，且需要已安装 xhshow。
+      「获取全部历史作品」会串行遍历关注列表中的小红书博主，拉取每人的全部历史 笔记（不再受每博主
+      200 篇上限限制），耗时可能很长，且需要已安装 xhshow。
     </div>
 
     <div class="xhsas-sync">
@@ -243,7 +243,7 @@ onMounted(async () => {
         全部开启自动采集
       </a-button>
       <a-popconfirm
-        content="将遍历全部已登记、非自动登记的小红书博主并拉取全部历史作品（已入库笔记会跳过），耗时较长且会持续访问小红书，确定开始？"
+        content="将遍历关注列表中的小红书博主并拉取全部历史作品（已入库笔记会跳过），耗时较长且会持续访问小红书，确定开始？"
         @ok="onFetchAllHistory"
       >
         <a-button
@@ -272,7 +272,7 @@ onMounted(async () => {
             :options="availableBloggerOptions"
             allow-search
             allow-clear
-            placeholder="选择尚未设置排期的已登记小红书博主"
+            placeholder="选择尚未设置排期的已关注小红书博主"
             style="width: 260px"
           />
         </a-form-item>
@@ -296,7 +296,8 @@ onMounted(async () => {
       </a-form>
 
       <div class="xhsas-count">
-        已配置 {{ schedules.length }} 位；可新增 {{ availableBloggers.length }} 位；已登记小红书博主
+        已配置 {{ schedules.length }} 位；可新增
+        {{ availableBloggers.length }} 位；已同步关注的小红书博主
         {{ eligibleBloggers.filter((item) => item.can_schedule).length }} 位
       </div>
 
