@@ -109,6 +109,16 @@ class _NoTextCard:
         return None
 
 
+class _BlockedPage:
+    """命中风控提示的假页面（只提供 inner_text）。"""
+
+    def goto(self, _url: str, **_kwargs):
+        return None
+
+    def inner_text(self, _selector: str):
+        return "请完成安全验证后继续访问"
+
+
 class _Page:
     def __init__(
         self,
@@ -264,6 +274,14 @@ class TestSearch:
         monkeypatch.setattr(scraper, "login", _noop)
 
         assert await scraper.search("穿搭") == []  # 不抛
+
+    async def test_block_page_raises(self, monkeypatch):
+        """legacy search 命中验证码/登录提示时抛错，不能静默返回空列表。"""
+        scraper = _scraper(_BlockedPage())
+        monkeypatch.setattr(scraper, "login", _noop)
+
+        with pytest.raises(xhs._LegacyXhsBlockedError, match="风控/登录限制"):
+            await scraper.search("穿搭")
 
 
 class TestGetFeed:

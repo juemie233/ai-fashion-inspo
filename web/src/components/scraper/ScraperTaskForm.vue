@@ -63,6 +63,8 @@ const formCdpPort = ref(9222)
 const formSortMode = ref('general') // general | latest | popular（仅小红书搜索生效）
 /** 视频下载开关：抖音全模式 + 小红书搜索模式（默认开启；关闭后仅采图片素材） */
 const formDownloadVideo = ref(true)
+/** 提交中状态：防止快速连续点击创建多条采集任务 */
+const creating = ref(false)
 
 const showVideoSwitch = computed(
   () =>
@@ -233,6 +235,8 @@ function chromeTagColor(t: string): string {
 }
 
 async function createTask() {
+  if (creating.value) return
+  creating.value = true
   try {
     const config: any = {
       platform: formPlatform.value,
@@ -277,6 +281,8 @@ async function createTask() {
     } else {
       Message.error(getApiErrorMessage(e, '创建失败'))
     }
+  } finally {
+    creating.value = false
   }
 }
 </script>
@@ -459,7 +465,9 @@ async function createTask() {
       >
         未开启 CDP：仅能采集搜索结果封面图，无法按博主采集。推荐开启 CDP 走完整通道。
       </a-alert>
-      <a-button type="primary" @click="createTask">开始采集</a-button>
+      <a-button type="primary" :loading="creating" :disabled="creating" @click="createTask">
+        开始采集
+      </a-button>
     </a-form>
   </a-card>
 </template>

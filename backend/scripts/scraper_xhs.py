@@ -693,6 +693,7 @@ def collect_xhs_search_note_refs(
     max_notes: int,
     sort_type: str = "general",
     max_scrolls: int = 10,
+    seen_note_ids: set[str] | None = None,
 ) -> tuple[list[dict], dict]:
     """打开小红书搜索页，滚动收集笔记引用（去重、上限 max_notes）。
 
@@ -723,7 +724,9 @@ def collect_xhs_search_note_refs(
         _human_mouse_move(page)
 
     refs: list[dict] = []
-    seen_note_ids: set[str] = set()
+    # 任务计划可跨关键词/排序复用同一个已见笔记 ID 集合，避免重复请求详情。
+    if seen_note_ids is None:
+        seen_note_ids = set()
     counters: dict = {}
     total_cards = 0
     last_count = -1
@@ -797,6 +800,7 @@ def run_xhs_search_details(
     browser_cookies: dict,
     existing_url_set: set[str],
     content_hash_set: set[str],
+    existing_source_urls: set[str] | None = None,
 ) -> tuple[int, int, list[dict], dict]:
     """逐篇拉取搜索笔记详情并入库（接口优先，失败回退卡片封面）。
 
@@ -810,6 +814,10 @@ def run_xhs_search_details(
     """
     detail_delay = float(config.get("search_detail_delay", 5.0))
     download_video = bool(config.get("download_video", True))
+    api_failure_streak = 0
+    api_disabled = False
+    api_failure_threshold = 3
+    existing_source_urls = existing_source_urls or set()
     items_found = 0
     added = 0
     notes_log: list[dict] = []
@@ -823,6 +831,7 @@ def run_xhs_search_details(
         "detail_failed": 0,
         "cover_fallback": 0,
         "notes_skipped": 0,
+        "notes_existing_skipped": 0,
     }
 
     api = None
@@ -854,7 +863,16 @@ def run_xhs_search_details(
             error = ""
             detail_source = "api"
 
-            if api is not None and note_id:
+            # 已按 token-free 源地址入库的笔记跳过详情请求；旧的带 token
+            # 封面记录不在此集合里，仍可升级为完整轮播图/视频。
+            if source_url in existing_source_urls:
+                skip_stats["notes_existing_skipped"] += 1
+                skip_stats["notes_skipped"] += 1
+                continue
+
+            if api is not None and api_disabled:
+                error = "接口连续失败，已熔断回退封面"
+            elif api is not None and note_id:
                 try:
                     detail = api.note_detail(note_id, xsec_token, xsec_source)
                     if not (detail.get("img_urls") or detail.get("video_urls")):
@@ -872,6 +890,18 @@ def run_xhs_search_details(
                     detail = {}
             elif api is None:
                 error = "接口不可用"
+
+            if api is not None and not api_disabled:
+                if detail:
+                    api_failure_streak = 0
+                else:
+                    api_failure_streak += 1
+                    if api_failure_streak >= api_failure_threshold:
+                        api_disabled = True
+                        print(
+                            f"  接口连续失败 {api_failure_streak} 篇，"
+                            "熔断为封面兜底，停止后续详情请求"
+                        )
 
             if not detail:
                 if cover_url:
@@ -1017,8 +1047,9 @@ def run_blogger_mode(
     1. **站内接口**（首选）：`user_posted` 拿笔记列表 + 详情页 HTML 的
        `noteDetailMap` 拿全量图片。不渲染详情页 → 绕开渲染层风控，且轮播图
        一次拿全（主页卡片只渲染封面）。
-    2. **Playwright 详情页**（回退）：接口不可用/失败时走原路径，行为与改造前
-       完全一致——改造不降低既有采集能力。
+    2. **Playwright 详情页**（仅 xhshow 未安装时回退）：接口调用本身失败
+       （网络/签名/空结果）不再自动打开详情页，避免限流或结构变化时在渲染层
+       继续加压；此时任务直接失败并记录原因。
 
     风控缓解：详情页/接口访问间隔 2~4s（可经 config["detail_delay"] 调整）；
     单条提取失败跳过并记录，不影响其余笔记；致命风控停止整轮（不重试）。
@@ -1057,8 +1088,8 @@ def run_blogger_mode(
     print(f"按博主采集：blogger_id={blogger_id}，目标 {max_notes} 篇笔记")
 
     # 优先走站内接口（scraper_xhs_api）：不渲染详情页 → 绕开渲染层风控，
-    # 且 `noteDetailMap` 含轮播图全量（主页卡片只渲染封面）。接口不可用/失败
-    # 自动回退原有详情页路径；致命风控照常抛出停止整轮。
+    # 且 `noteDetailMap` 含轮播图全量（主页卡片只渲染封面）。仅在 xhshow
+    # 未安装时回退 Playwright；接口调用失败直接失败止损，避免限流时再加压。
     api_result = try_fetch_blogger_notes(
         profile_url,
         config.get("platform_user_id") or "",
@@ -1077,6 +1108,11 @@ def run_blogger_mode(
         note_urls = list(api_notes_by_url)
         print(f"  接口获取 {len(note_urls)} 篇笔记（不打开详情页）")
     else:
+        if xhs_api_available():
+            raise RuntimeError(
+                "小红书站内接口未返回笔记（可能被限流/风控或接口结构变化）；"
+                "为避免自动回退 Playwright 详情页继续加压，本轮已停止"
+            )
         note_urls = collect_blogger_note_urls(
             page, profile_url, max_notes, max_scrolls
         )

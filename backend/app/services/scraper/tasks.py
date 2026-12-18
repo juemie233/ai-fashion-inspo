@@ -23,9 +23,22 @@ from app.services.scraper.process import (
     _safe_launch,
     _scraper_pids,
     _scraper_retry_count,
+    has_active_platform_scraper_task,
+    is_risk_control_error,
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def _ensure_platform_idle(db: AsyncSession, platform: str) -> None:
+    """确保指定平台没有进行中的采集任务，避免并发使用同一平台会话。"""
+    if platform == "xiaohongshu" and await has_active_platform_scraper_task(
+        db, platform
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="已有小红书采集任务正在运行或排队，请等待完成或取消后再试",
+        )
 
 
 async def get_scraper_sources() -> dict:
@@ -123,6 +136,10 @@ async def create_scraper_task(db: AsyncSession, data: ScraperTaskCreate) -> Scra
 
     CDP 模式下会预先检测 Chrome 调试端口，不可用时返回明确的错误提示。
     """
+    # 小红书固定使用同一个 CDP 账号/浏览器；同一时间只允许一条活动任务，
+    # 防止定时/手动/重试并发触发多条搜索与详情请求。
+    await _ensure_platform_idle(db, data.platform)
+
     # CDP 模式：预检 Chrome 调试端口（小红书固定走 CDP；抖音显式传 cdp_port 时走 CDP，
     # 未传则由执行器回退独立浏览器降级路径）。端口探测是阻塞 socket 操作（最长约 3 秒），
     # 放线程池避免卡住事件循环
@@ -342,8 +359,20 @@ async def retry_failed_scraper_tasks(db: AsyncSession) -> dict:
         raise HTTPException(status_code=404, detail="没有失败的采集任务")
 
     retried = 0
+    skipped = 0
+    xhs_slot_used = False
     new_tasks: list[ScraperTask] = []
     for task in failed_tasks:
+        # 小红书：风控失败不自动重试；同一批最多重试一条，且已有活动任务时跳过，
+        # 避免“重试失败”一次拉起多条相同配置的任务。
+        if task.platform == "xiaohongshu":
+            if is_risk_control_error(task.error) or xhs_slot_used:
+                skipped += 1
+                continue
+            if await has_active_platform_scraper_task(db, "xiaohongshu"):
+                skipped += 1
+                continue
+            xhs_slot_used = True
         new_task = ScraperTask(
             platform=task.platform,
             status="pending",
@@ -354,6 +383,12 @@ async def retry_failed_scraper_tasks(db: AsyncSession) -> dict:
         await db.refresh(new_task)
         new_tasks.append(new_task)
         retried += 1
+
+    if not new_tasks:
+        raise HTTPException(
+            status_code=404,
+            detail="没有可重试的失败采集任务（风控失败或已有小红书任务在运行）",
+        )
 
     # 先提交事务，确保子进程能看到新任务记录
     await db.commit()
@@ -369,7 +404,10 @@ async def retry_failed_scraper_tasks(db: AsyncSession) -> dict:
         detail=f"重试 {retried} 个失败的采集任务",
     )
 
-    return {"retried": retried, "message": f"已重新创建 {retried} 个采集任务"}
+    message = f"已重新创建 {retried} 个采集任务"
+    if skipped:
+        message += f"，跳过 {skipped} 个（风控失败/小红书已有活动任务或同批限流）"
+    return {"retried": retried, "skipped": skipped, "message": message}
 
 
 async def retry_single_task(db: AsyncSession, task_id: int) -> dict:
@@ -381,6 +419,7 @@ async def retry_single_task(db: AsyncSession, task_id: int) -> dict:
         raise HTTPException(
             status_code=400, detail=f"仅失败任务可续采（当前状态 {task.status}）"
         )
+    await _ensure_platform_idle(db, task.platform)
 
     task.status = "pending"
     task.error = None

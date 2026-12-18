@@ -31,6 +31,19 @@ logger = logging.getLogger(__name__)
 _scraper_pids: dict[int, int] = {}  # task_id → pid
 _scraper_retry_count: dict[int, int] = {}  # task_id → 自动续采已重试次数
 
+# 自动续采退避基数：首次 30 秒、第二次 60 秒（上限 300 秒）。避免进程异常退出后
+# 在数秒内连续重拉起同一任务，放大平台风控风险。
+AUTO_RETRY_BACKOFF_BASE_SECONDS = 30
+
+# 这些错误词说明账号/平台已进入风控或登录态异常，自动续采只会加重风险。
+_RISK_ERROR_HINTS = ("风控", "验证码", "登录墙", "未登录", "限流", "账号异常", "访问频繁")
+
+
+def is_risk_control_error(message: str | None) -> bool:
+    """判断任务错误文本是否属于不应自动续采的风控/登录类问题。"""
+    text = str(message or "")
+    return any(hint in text for hint in _RISK_ERROR_HINTS)
+
 # Chrome 调试模式启动命令模板（路径从配置读取）
 CHROME_DEBUG_CMD = (
     '"{chrome}" '
@@ -144,8 +157,16 @@ def _maybe_auto_retry(task_id: int) -> None:
         logger.warning(f"自动续采前加载任务失败（放弃本次续采）: {task_id} — {e}")
         return
 
-    # 用户取消的任务不自动重试
-    if task is None or task.status == "cancelled":
+    # 仅 running/pending 的异常退出允许自动续采：
+    # - cancelled：用户主动取消；
+    # - failed：已有明确失败结论（如风控/配置错误），不能自动重试；
+    # - completed：已完成，更不应重跑。
+    if task is None or task.status not in ("pending", "running"):
+        return
+    if is_risk_control_error(getattr(task, "error", None)):
+        logger.warning(
+            f"采集任务 {task_id} 自动续采跳过：错误属于风控/登录类 — {task.error}"
+        )
         return
 
     retried = _scraper_retry_count.get(task_id, 0)
@@ -166,11 +187,24 @@ def _maybe_auto_retry(task_id: int) -> None:
         return
 
     _scraper_retry_count[task_id] = retried + 1
-    logger.warning(
-        f"采集任务 {task_id} 异常退出，自动续采（{retried + 1}/{settings.scraper_task_auto_retry}）"
+    backoff_seconds = min(
+        300, AUTO_RETRY_BACKOFF_BASE_SECONDS * (retried + 1)
     )
-    # 延时片刻，给 ChromeManager 崩溃重启留出时间，避免立刻重连失败
-    time.sleep(3)
+    logger.warning(
+        f"采集任务 {task_id} 异常退出，{backoff_seconds}s 后自动续采（{retried + 1}/{settings.scraper_task_auto_retry}）"
+    )
+    # 退避等待：既给 ChromeManager 崩溃重启留出时间，也避免短期连续拉起同任务
+    time.sleep(backoff_seconds)
+    # 退避期间用户可能取消/删除任务，或已有其它入口重新拉起；启动前再确认一次
+    try:
+        task = asyncio.run(_load())
+    except Exception as e:
+        logger.warning(f"自动续采启动前重新加载任务失败（放弃本次续采）: {task_id} — {e}")
+        return
+    if task is None or task.status not in ("pending", "running"):
+        return
+    if is_risk_control_error(getattr(task, "error", None)):
+        return
     # 期间若已被其它入口（如手动续采）重新拉起，则不再重复启动
     if task_id in _scraper_pids:
         return
@@ -194,6 +228,21 @@ async def has_active_scraper_tasks() -> bool:
             )
         )
         return (result.scalar() or 0) > 0
+
+
+async def has_active_platform_scraper_task(
+    db: AsyncSession, platform: str
+) -> bool:
+    """当前是否存在指定平台进行中的采集任务（供任务准入/互斥使用）。"""
+    result = await db.execute(
+        select(ScraperTask.id)
+        .where(
+            ScraperTask.platform == platform,
+            ScraperTask.status.in_(["running", "pending"]),
+        )
+        .limit(1)
+    )
+    return result.first() is not None
 
 
 async def check_cdp(port: int) -> dict:

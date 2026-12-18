@@ -21,6 +21,41 @@ _SAME_SITE_MAP = {
 }
 
 
+class _LegacyXhsBlockedError(RuntimeError):
+    """legacy Playwright 解析入口的风控/登录限制错误（供调用方止损）。"""
+
+
+_LEGACY_BLOCK_HINTS = {
+    "captcha": ("安全验证", "请完成验证", "拖动滑块", "验证码"),
+    "login_wall": ("登录后查看", "扫码登录", "请先登录", "登录发现更多"),
+    "rate_limit": ("访问频繁", "操作频繁", "请稍后再试"),
+    "account_risk": ("账号异常", "账号存在风险"),
+}
+
+
+def _raise_if_xhs_blocked(page) -> None:
+    """legacy 页面解析前的风控门检（与 scripts/scraper_common 口径对齐）。
+
+    只有页面文本命中明确风控/登录提示时才抛错；读取页面文本失败时
+    保持原有解析容错行为，不误伤正常页面或测试替身。
+    """
+    text = ""
+    try:
+        text = page.inner_text("body")
+    except Exception:
+        try:
+            text = page.content()
+        except Exception as exc:
+            logger.debug("legacy 小红书风控门检读取页面文本失败: %s", exc)
+            return
+    head = str(text or "")[:2000]
+    for kind, hints in _LEGACY_BLOCK_HINTS.items():
+        if any(hint in head for hint in hints):
+            raise _LegacyXhsBlockedError(
+                f"小红书页面触发风控/登录限制（{kind}），已停止本轮"
+            )
+
+
 def normalize_cookies(raw: list[dict]) -> list[dict]:
     """Chrome 扩展导出格式 → Playwright 兼容格式。
 
@@ -60,7 +95,12 @@ def normalize_cookies(raw: list[dict]) -> list[dict]:
 
 
 class XiaohongshuScraper(BaseScraper):
-    """小红书平台爬虫 — 使用 sync Playwright 在 threadpool 中运行。"""
+    """小红书平台爬虫 — 使用 sync Playwright 在 threadpool 中运行。
+
+    ``search`` / ``get_feed`` 为历史 Playwright 解析接口（主采集链路走
+    ``scripts/run_scraper.py`` 的 CDP 通道）；``list_following_sync`` 仍供
+    博主资料补全使用。
+    """
 
     platform = "xiaohongshu"
 
@@ -123,6 +163,7 @@ class XiaohongshuScraper(BaseScraper):
     async def search(
         self, keyword: str, count: int = 20
     ) -> list[RawContent]:
+        """搜索笔记（legacy；主链路请使用 ``scripts/run_scraper.py``）。"""
         await self._ensure_browser()
         await self.login()
 
@@ -140,6 +181,7 @@ class XiaohongshuScraper(BaseScraper):
                 self._page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
                 import time
                 time.sleep(3)
+                _raise_if_xhs_blocked(self._page)
                 # 小红书页面结构：使用多种选择器容错
                 selectors = [
                     "section.note-item", "div.note-item", ".note-item",
@@ -204,6 +246,8 @@ class XiaohongshuScraper(BaseScraper):
                         logger.debug("_search: 忽略异常（预期降级）：%s", exc)
                         continue
             except Exception as e:
+                if isinstance(e, _LegacyXhsBlockedError):
+                    raise
                 logger.exception(f"小红书搜索失败: {e}")
             return results
 
@@ -241,6 +285,7 @@ class XiaohongshuScraper(BaseScraper):
         return fx.fetch_following_list(self._page, max_pages=max_pages)
 
     async def get_feed(self, count: int = 20) -> list[RawContent]:
+        """发现页推荐（legacy；主链路请使用 ``scripts/run_scraper.py``）。"""
         await self._ensure_browser()
 
         def _get_feed() -> list[RawContent]:
@@ -250,6 +295,7 @@ class XiaohongshuScraper(BaseScraper):
                 self._page.goto("https://www.xiaohongshu.com/explore",
                                 wait_until="domcontentloaded", timeout=30000)
                 time.sleep(3)
+                _raise_if_xhs_blocked(self._page)
                 for _ in range(min(count // 10, 5)):
                     self._page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                     time.sleep(2)
@@ -273,6 +319,8 @@ class XiaohongshuScraper(BaseScraper):
                         logger.debug("_get_feed: 忽略异常（预期降级）：%s", exc)
                         continue
             except Exception as e:
+                if isinstance(e, _LegacyXhsBlockedError):
+                    raise
                 logger.exception(f"小红书发现页失败: {e}")
             return results
 

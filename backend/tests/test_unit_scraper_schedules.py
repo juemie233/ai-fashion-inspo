@@ -32,6 +32,14 @@ def launched(monkeypatch):
         started.append(task)
 
     monkeypatch.setattr(sched_module, "_safe_launch", _fake)
+    # 自动到期路径现在会做小红书 CDP 预检；默认视为 Chrome 就绪，
+    # 需要验证预检失败的用例可在测试内再次 monkeypatch 覆盖。
+    monkeypatch.setattr(sched_module, "_check_cdp", lambda _port: (True, "Chrome", True))
+
+    async def _cookie_ok(_platform):
+        return {"state": "valid", "detail": ""}
+
+    monkeypatch.setattr(sched_module, "verify_platform_cookie", _cookie_ok)
     return started
 
 
@@ -321,6 +329,41 @@ class TestRunScheduleNow:
         assert refreshed.next_run_at > utcnow()
         assert launched and launched[0].platform == "xiaohongshu"
 
+    async def test_xiaohongshu_active_task_returns_409(self, client, launched):
+        sched = await _create()
+        async with async_session() as db:
+            db.add(
+                ScraperTask(
+                    platform="xiaohongshu",
+                    status="running",
+                    config="{}",
+                )
+            )
+            await db.commit()
+
+        async with async_session() as db:
+            with pytest.raises(HTTPException) as exc_info:
+                await sched_module.run_schedule_now(db, sched.id)
+
+        assert exc_info.value.status_code == 409
+        assert "已有小红书采集任务" in exc_info.value.detail
+        assert launched == []
+
+    async def test_xiaohongshu_invalid_cookie_returns_400(self, client, launched, monkeypatch):
+        async def _invalid(_platform):
+            return {"state": "invalid", "detail": "登录已过期"}
+
+        monkeypatch.setattr(sched_module, "verify_platform_cookie", _invalid)
+        sched = await _create()
+
+        async with async_session() as db:
+            with pytest.raises(HTTPException) as exc_info:
+                await sched_module.run_schedule_now(db, sched.id)
+
+        assert exc_info.value.status_code == 400
+        assert "Cookie 已失效" in exc_info.value.detail
+        assert launched == []
+
 
 class TestRunDueSchedules:
     async def test_nothing_due_returns_zero(self, client, launched):
@@ -396,3 +439,64 @@ class TestRunDueSchedules:
         async with async_session() as db:
             assert await sched_module.run_due_schedules(db) == 0
         assert launched == []
+
+    async def test_due_schedule_skips_while_xhs_task_active(self, client, launched):
+        """已有小红书活动任务时保留到期状态，等当前任务结束后再触发。"""
+        sched = await _create(enabled=True)
+        async with async_session() as db:
+            row = await db.get(ScraperSchedule, sched.id)
+            due_at = utcnow() - timedelta(minutes=10)
+            row.next_run_at = due_at
+            db.add(
+                ScraperTask(platform="xiaohongshu", status="running", config="{}")
+            )
+            await db.commit()
+
+        async with async_session() as db:
+            assert await sched_module.run_due_schedules(db) == 0
+
+        assert launched == []
+        async with async_session() as db:
+            refreshed = await db.get(ScraperSchedule, sched.id)
+        assert refreshed.next_run_at <= utcnow()  # 保留到期，未被推进丢失
+
+    async def test_due_schedule_cdp_unavailable_advances_without_task(
+        self, client, launched, monkeypatch
+    ):
+        monkeypatch.setattr(
+            sched_module, "_check_cdp", lambda _port: (False, "端口不通", False)
+        )
+        sched = await _create(enabled=True)
+        async with async_session() as db:
+            row = await db.get(ScraperSchedule, sched.id)
+            row.next_run_at = utcnow() - timedelta(minutes=10)
+            await db.commit()
+
+        async with async_session() as db:
+            assert await sched_module.run_due_schedules(db) == 0
+
+        assert launched == []
+        async with async_session() as db:
+            refreshed = await db.get(ScraperSchedule, sched.id)
+        assert refreshed.next_run_at > utcnow()
+
+    async def test_due_schedule_invalid_cookie_advances_without_task(
+        self, client, launched, monkeypatch
+    ):
+        async def _invalid(_platform):
+            return {"state": "invalid", "detail": "登录已过期"}
+
+        monkeypatch.setattr(sched_module, "verify_platform_cookie", _invalid)
+        sched = await _create(enabled=True)
+        async with async_session() as db:
+            row = await db.get(ScraperSchedule, sched.id)
+            row.next_run_at = utcnow() - timedelta(minutes=10)
+            await db.commit()
+
+        async with async_session() as db:
+            assert await sched_module.run_due_schedules(db) == 0
+
+        assert launched == []
+        async with async_session() as db:
+            refreshed = await db.get(ScraperSchedule, sched.id)
+        assert refreshed.next_run_at > utcnow()

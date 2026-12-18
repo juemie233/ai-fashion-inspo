@@ -14,7 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.scraper import ScraperSchedule, ScraperTask
 from app.schemas.scraper import ScraperScheduleCreate, ScraperScheduleUpdate
-from app.services.scraper.process import _check_cdp, _safe_launch
+from app.services.scraper.cookie_verify import verify_platform_cookie
+from app.services.scraper.process import (
+    _check_cdp,
+    _safe_launch,
+    has_active_platform_scraper_task,
+)
 from app.utils.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -150,14 +155,26 @@ async def delete_schedule(db: AsyncSession, schedule_id: int) -> dict:
 async def run_schedule_now(db: AsyncSession, schedule_id: int) -> dict:
     """立即执行一次定时采集计划：创建采集任务并启动。
 
-    小红书计划复用 CDP 预检，Chrome 调试端口不可用时直接返回明确错误，
-    避免前端提示「已触发」但子进程实际连不上 Chrome 而立刻失败。
+    小红书计划复用活动任务互斥、CDP 预检与 Cookie 有效性校验；已有活动任务
+    返回 409，Chrome/ Cookie 不可用时返回明确错误，避免前端提示「已触发」
+    但子进程实际无法采集。
     """
     sched = await db.get(ScraperSchedule, schedule_id)
     if not sched:
         raise HTTPException(status_code=404, detail="定时计划不存在")
 
     if sched.platform == "xiaohongshu":
+        if await has_active_platform_scraper_task(db, "xiaohongshu"):
+            raise HTTPException(
+                status_code=409,
+                detail="已有小红书采集任务正在运行或排队，请等待完成或取消后再执行定时计划",
+            )
+        verify = await verify_platform_cookie("xiaohongshu")
+        if verify and verify.get("state") == "invalid":
+            raise HTTPException(
+                status_code=400,
+                detail=f"小红书 Cookie 已失效: {verify.get('detail', '')}，请重新导入或校验 Cookie",
+            )
         # 端口探测是阻塞 socket 操作（最长约 3 秒），放线程池避免卡住事件循环
         ok, detail, is_chrome = await asyncio.to_thread(
             _check_cdp, settings.chrome_debug_port
@@ -202,8 +219,9 @@ async def run_schedule_now(db: AsyncSession, schedule_id: int) -> dict:
 async def run_due_schedules(db: AsyncSession) -> int:
     """执行所有到期的定时采集计划（由后端调度循环周期性调用）。
 
-    创建任务失败（如 Chrome 未启动）时记录日志并照常推进 next_run_at，
-    避免同一计划反复重试刷屏；具体失败原因可从对应任务记录中查看。
+    小红书存在活动任务时保留到期状态，待当前任务结束后再触发；预检
+    （Chrome 未启动 / Cookie 失效）或创建任务失败时记录日志并照常推进
+    next_run_at，避免同一计划反复重试刷屏。
 
     通过条件 UPDATE（乐观锁）原子推进 next_run_at：仅当 next_run_at 仍为
     本循环读取到的到期值时生效。若「立即执行」已在同一次到期点抢先推进，
@@ -223,6 +241,14 @@ async def run_due_schedules(db: AsyncSession) -> int:
 
     triggered = 0
     for sched in due:
+        # 小红书与手动/立即执行共用同一个 CDP 登录态：已有活动任务时本轮不创建，
+        # 保留到期状态，等当前任务结束后再触发（避免每 tick 都重复建任务）。
+        if sched.platform == "xiaohongshu" and await has_active_platform_scraper_task(
+            db, "xiaohongshu"
+        ):
+            logger.info(f"[定时采集] 已有小红书活动任务，计划 {sched.id} 本轮跳过")
+            continue
+
         # 乐观锁认领：从到期点推进到未来；已被其它入口抢先推进则跳过
         claimed = await db.execute(
             update(ScraperSchedule)
@@ -239,6 +265,28 @@ async def run_due_schedules(db: AsyncSession) -> int:
         )
         if claimed.rowcount == 0:
             continue
+
+        if sched.platform == "xiaohongshu":
+            # 自动到期路径此前没有 preflight；Chrome 未就绪时直接拉起子进程只会
+            # 让任务立刻失败。这里复用与手动作业一致的 CDP 预检；端口不可用则
+            # 记录原因并按既有约定推进 next_run_at，避免每 30 秒刷屏。
+            ok, detail, is_chrome = await asyncio.to_thread(
+                _check_cdp, settings.chrome_debug_port
+            )
+            if not ok or not is_chrome:
+                reason = detail if not ok else f"CDP 必须使用 Google Chrome: {detail}"
+                logger.warning(
+                    f"[定时采集] 计划 {sched.id} 跳过：{reason}；本轮已按失败推进 next_run_at"
+                )
+                await db.commit()
+                continue
+            verify = await verify_platform_cookie("xiaohongshu")
+            if verify and verify.get("state") == "invalid":
+                logger.warning(
+                    f"[定时采集] 计划 {sched.id} 跳过：小红书 Cookie 已失效（{verify.get('detail', '')}）"
+                )
+                await db.commit()
+                continue
 
         launched_id: int | None = None
         try:

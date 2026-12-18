@@ -280,6 +280,87 @@ def test_auto_retry_mark_failed_exception_is_swallowed(monkeypatch):
     assert len(calls) == 2  # 第二次是 _mark_failed（抛错被吞）
 
 
+@pytest.mark.parametrize("status", ["failed", "completed", "cancelled"])
+def test_auto_retry_skips_non_active_status(monkeypatch, status):
+    """已有终态结论的任务不再自动续采（failed 也不能被复活）。"""
+    task = SimpleNamespace(id=11, status=status, error=None)
+
+    def _run_task(coro):
+        coro.close()
+        return task
+
+    monkeypatch.setattr(process.asyncio, "run", _run_task)
+    launched: list[int] = []
+    monkeypatch.setattr(process, "_launch_scraper_process", launched.append)
+
+    process._maybe_auto_retry(11)
+
+    assert launched == []
+
+
+def test_auto_retry_skips_risk_control_error(monkeypatch):
+    """错误文本属于风控/登录类时不自动续采。"""
+    task = SimpleNamespace(
+        id=12, status="running", error="触发验证码风控，停止本轮采集"
+    )
+
+    def _run_task(coro):
+        coro.close()
+        return task
+
+    monkeypatch.setattr(process.asyncio, "run", _run_task)
+    launched: list[int] = []
+    monkeypatch.setattr(process, "_launch_scraper_process", launched.append)
+
+    process._maybe_auto_retry(12)
+
+    assert launched == []
+
+
+def test_auto_retry_uses_increasing_backoff(monkeypatch):
+    """自动续采之间要有递增退避，不能数秒内连续拉起。"""
+    task = SimpleNamespace(id=13, status="running", error=None)
+    sleeps: list[int] = []
+
+    def _run_task(coro):
+        coro.close()
+        return task
+
+    monkeypatch.setattr(process.asyncio, "run", _run_task)
+    monkeypatch.setattr(process.time, "sleep", sleeps.append)
+    launched: list[int] = []
+    monkeypatch.setattr(process, "_launch_scraper_process", launched.append)
+
+    process._maybe_auto_retry(13)
+    process._maybe_auto_retry(13)
+
+    assert launched == [13, 13]
+    assert sleeps == [
+        process.AUTO_RETRY_BACKOFF_BASE_SECONDS,
+        process.AUTO_RETRY_BACKOFF_BASE_SECONDS * 2,
+    ]
+
+
+def test_auto_retry_rechecks_status_after_backoff(monkeypatch):
+    """退避期间任务被取消：重新加载到 cancelled 后不得再启动。"""
+    running = SimpleNamespace(id=14, status="running", error=None)
+    cancelled = SimpleNamespace(id=14, status="cancelled", error=None)
+    loaded = [running, cancelled]
+
+    def _run_task(coro):
+        coro.close()
+        return loaded.pop(0)
+
+    monkeypatch.setattr(process.asyncio, "run", _run_task)
+    monkeypatch.setattr(process.time, "sleep", lambda *_a: None)
+    launched: list[int] = []
+    monkeypatch.setattr(process, "_launch_scraper_process", launched.append)
+
+    process._maybe_auto_retry(14)
+
+    assert launched == []
+
+
 class _FakeSockTimeout:
     def settimeout(self, _timeout):
         pass

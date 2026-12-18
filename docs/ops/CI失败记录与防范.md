@@ -62,6 +62,18 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-18｜本地门禁：小红书采集审查修复的静默 except、只读连接与并行 WIP 用例
+
+- **运行**：本地 `bash scripts/ci/test.sh --no-cache`（小红书采集审查修复批次，无远端 run 链接）。
+- **失败 job/step**：
+  1. 后端 pytest 日志规范用例：`FAILED tests/test_logging_conventions.py::test_静默except必须分类记录`，定位 `app/scrapers/xiaohongshu.py:48`；
+  2. 脚本规范第 7 项：`backend/scripts/run_scraper.py:122 只读用途却以读写方式打开数据库`；
+  3. 一次全量运行还遇到并行会话 WIP 用例 `tests/test_unit_ai_analyze.py::test_video_prompt_suffix_and_version_summary` 失败（期望 2 个视觉请求，实际出现新增嵌入请求），与小红书改动无关。
+- **根因**：legacy 小红书风控门检读取页面文本失败时只有 `return`，未按约定补分类日志；加载已入库 token-free 源地址时用读写连接打开 SQLite；并行会话正在修改视频分析链路导致其测试瞬时失配。
+- **修复**：legacy helper 内层 except 增加 `logger.debug`；`_load_existing_xhs_source_urls` 改为 `sqlite3.connect("file:<path>?mode=ro", uri=True)`；并行 WIP 用例不修改，等待其会话落盘后用相关测试与全量门禁复验。
+- **验证**：`test_logging_conventions.py`、小红书/采集相关后端测试、`check_scripts.py`、`check_docs_drift.py`、`gen_docs_from_code.py --check` 均通过；前端 `type-check`、`lint`、全量 `npm test`（283 文件 / 2,852 条）通过；全量后端门禁复跑仍受并行视频分析 WIP 用例阻塞（见上第 3 点）。
+- **防复发**：新增 except 分支按约定补 `logger.debug`/`logger.exception`；只读查询统一 `mode=ro` URI；多会话并行时先检查 `git status`/staged 文件，只暂存本批相关路径，并以相关测试 + 全量门禁最新结果为准。
+
 ### 2026-12-18｜本地门禁：f2 话题文档引用了不存在的脚本路径
 
 - **运行**：本地 `bash scripts/ci/test.sh --files=<抖音话题写入改动文件> --no-cache`（使用临时迁移库，无远端 run 链接）。

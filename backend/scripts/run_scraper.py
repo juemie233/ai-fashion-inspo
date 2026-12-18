@@ -30,7 +30,6 @@
 # ── 模块导入 ──
 # 抖音函数由 scraper_douyin 提供（常量已在 scraper_common 中统一）
 from .scraper_common import (
-    SORT_TYPES,
     utcnow,
     _rdsleep,
     _human_mouse_move,
@@ -114,6 +113,25 @@ def _update_task_sync(task_id: int, fields: dict) -> None:
     try:
         conn.execute(f"UPDATE scraper_tasks SET {sets} WHERE id = ?", values)
         conn.commit()
+    finally:
+        conn.close()
+
+
+def _load_existing_xhs_source_urls() -> set[str]:
+    """读取已入库的 token-free 小红书详情源地址，用于跳过重复详情请求。"""
+    conn = _sqlite3.connect(
+        f"file:{Path(settings.db_file_path).as_posix()}?mode=ro", uri=True
+    )
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT source_url FROM inspirations "
+            "WHERE source_url LIKE ? AND source_url NOT LIKE '%?%' "
+            "AND deleted_at IS NULL",
+            ("https://www.xiaohongshu.com/explore/%",),
+        ).fetchall()
+        return {str(r[0]) for r in rows if r[0]}
+    except Exception:
+        return set()
     finally:
         conn.close()
 
@@ -230,8 +248,8 @@ def build_search_plan(
     3. **首次运行**：关键词**打乱一次**后按平台展开——
        抖音网页版不支持排序切换，固定综合排序单组合；
        小红书按 ``sort_mode`` 展开：latest/popular/general 各对应一种排序，
-       **默认（未配置）只跑综合**；只有配置了未知取值时才回退到 ``SORT_TYPES``
-       （三种全跑）。
+       **默认（未配置）只跑综合**；未知取值也只回退综合（历史配置也兼容
+       time_descending / popularity_descending 原值），不再静默乘三。
 
     Args:
         keywords: 已清洗的关键词列表。
@@ -266,7 +284,9 @@ def build_search_plan(
             "latest": ["time_descending"],
             "popular": ["popularity_descending"],
             "general": ["general"],
-        }.get(sort_mode, SORT_TYPES)
+            "time_descending": ["time_descending"],
+            "popularity_descending": ["popularity_descending"],
+        }.get(sort_mode, ["general"])
         plan = [{"k": kw, "s": s} for kw in shuffled for s in sorts]
     return SearchPlan(plan=plan, done=0, items_found=0, items_added=0)
 
@@ -407,7 +427,8 @@ def run_scraper_sync(task_id: int):
         return
 
     # ── 断点续采：构建或恢复执行计划（关键词 × 排序） ──
-    # 首次运行：随机打乱关键词一次后展开 ×3 排序，计划随 resume_token 持久化，保证跨重启顺序确定。
+    # 首次运行：随机打乱关键词一次，按 sort_mode 展开（默认只跑综合），
+    # 计划随 resume_token 持久化，保证跨重启顺序确定。
     # 按博主采集不走关键词计划（一轮完成，见下方独立执行分支）。
     resume = None
     if task.resume_token:
@@ -441,6 +462,14 @@ def run_scraper_sync(task_id: int):
     total_skipped_network = 0
     total_skipped_video = 0
     per_search: list[dict] = []  # 每次搜索的漏斗明细
+    # 小红书搜索：跨关键词/排序共享已见 note_id，并预加载已入库源地址，
+    # 避免重复请求接口详情（每日定时 / 多关键词任务尤其明显）。
+    seen_xhs_note_ids: set[str] = set()
+    existing_xhs_source_urls: set[str] = (
+        _load_existing_xhs_source_urls()
+        if platform == "xiaohongshu" and not is_blogger
+        else set()
+    )
 
     def _save_resume(done_idx: int):
         """持久化断点进度（计划 / 已完成数 / 累计计数）— 同步写库，避免事件循环冲突。
@@ -668,7 +697,11 @@ def run_scraper_sync(task_id: int):
                     # 单篇失败回退卡片封面（不打开 Playwright 详情页）。
                     max_notes = max(10, int(remaining * 2))
                     refs, card_funnel = collect_xhs_search_note_refs(
-                        page, kw, max_notes, sort_type
+                        page,
+                        kw,
+                        max_notes,
+                        sort_type,
+                        seen_note_ids=seen_xhs_note_ids,
                     )
                     n_found, n_added, note_logs, skip_stats = (
                         run_xhs_search_details(
@@ -683,6 +716,7 @@ def run_scraper_sync(task_id: int):
                             browser_cookies,
                             existing_url_set,
                             content_hash_set,
+                            existing_source_urls=existing_xhs_source_urls,
                         )
                     )
                     items_found += n_found
@@ -703,6 +737,9 @@ def run_scraper_sync(task_id: int):
                             "detail_ok": skip_stats["detail_ok"],
                             "detail_failed": skip_stats["detail_failed"],
                             "cover_fallback": skip_stats["cover_fallback"],
+                            "notes_existing_skipped": skip_stats[
+                                "notes_existing_skipped"
+                            ],
                             "details": note_logs[-20:],
                         }
                     )

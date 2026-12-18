@@ -474,6 +474,24 @@ def test_collect_xhs_search_note_refs_closed_page_raises():
         sx.collect_xhs_search_note_refs(_FakeSearchPage([], closed=True), "穿搭", 10)
 
 
+def test_collect_xhs_search_note_refs_shares_seen_ids():
+    """跨关键词/排序传入同一 seen_note_ids 时，已见笔记不再收集。"""
+    n1 = _FakeSearchCard(
+        "/explore/n1?xsec_token=T1", [_FakeImg("https://img.example/1.jpg")]
+    )
+    n2 = _FakeSearchCard(
+        "/explore/n2?xsec_token=T2", [_FakeImg("https://img.example/2.jpg")]
+    )
+    seen = {"n1"}
+    refs, funnel = sx.collect_xhs_search_note_refs(
+        _FakeSearchPage([n1, n2]), "穿搭", 10, "general", seen_note_ids=seen
+    )
+
+    assert [r["note_id"] for r in refs] == ["n2"]
+    assert seen == {"n1", "n2"}
+    assert funnel["skipped_dup_note"] >= 1
+
+
 class _StubDetailApi:
     """可注入成功/失败的详情客户端桩。"""
 
@@ -724,6 +742,71 @@ def test_run_xhs_search_details_api_unavailable_uses_cover(monkeypatch):
     assert stats["cover_fallback"] == 1
 
 
+def test_run_xhs_search_details_skips_existing_source_url(monkeypatch):
+    """token-free 源地址已入库的笔记不再请求接口详情。"""
+    api = _StubDetailApi(
+        detail={
+            "img_urls": ["https://img.example/1.jpg"],
+            "video_urls": [],
+            "caption": "",
+            "tags": [],
+        }
+    )
+    _patch_search_api(monkeypatch, api)
+    calls = _capture_downloads(monkeypatch)
+
+    found, added, logs, stats = sx.run_xhs_search_details(
+        [_ref("n1"), _ref("n2")],
+        task_id=42,
+        budget=10,
+        config={"download_video": True},
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={"a1": "v"},
+        existing_url_set=set(),
+        content_hash_set=set(),
+        existing_source_urls={"https://www.xiaohongshu.com/explore/n1"},
+    )
+
+    assert api.calls == [("n2", "T1", "pc_search")]
+    assert stats["notes_existing_skipped"] == 1
+    assert [log["note_id"] for log in logs] == ["n2"]
+    assert len(calls["img"]) == 1
+    assert found == added == 1
+
+
+def test_run_xhs_search_details_circuit_breaker_after_three_failures(monkeypatch):
+    """接口连续失败 3 篇后熔断，后续笔记直接封面兜底、不再发详情请求。"""
+    api = _StubDetailApi(exc=RuntimeError("接口连续异常"))
+    _patch_search_api(monkeypatch, api)
+    calls = _capture_downloads(monkeypatch)
+
+    refs = [_ref(f"n{i}") for i in range(1, 6)]
+    found, added, logs, stats = sx.run_xhs_search_details(
+        refs,
+        task_id=42,
+        budget=10,
+        config={"download_video": True},
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={"a1": "v"},
+        existing_url_set=set(),
+        content_hash_set=set(),
+    )
+
+    assert len(api.calls) == 3
+    assert found == added == 5
+    assert len(logs) == 5
+    assert stats["cover_fallback"] == 5
+    assert stats["detail_failed"] == 5
+    assert "熔断" in logs[-1]["error"]
+    assert len(calls["img"]) == 5
+
+
 # ── 博主采集管线 ──
 
 
@@ -741,6 +824,7 @@ def test_run_blogger_mode_missing_profile_raises():
 def test_run_blogger_mode_profile_url_from_platform_user_id(monkeypatch):
     """无 profile_url 时用 platform_user_id 拼博主主页 URL。"""
     captured = {}
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: False)
 
     def _fake_collect(page, profile_url, max_notes, max_scrolls=15):
         captured["profile_url"] = profile_url
@@ -759,6 +843,7 @@ def test_run_blogger_mode_profile_url_from_platform_user_id(monkeypatch):
 def test_run_blogger_mode_full_pipeline(monkeypatch):
     """博主模式全流程：多图+视频逐笔记入库，caption/博主关联/话题随 meta_map 传递；
     单笔记提取失败跳过不影响其余笔记。"""
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: False)
     monkeypatch.setattr(
         sx, "collect_blogger_note_urls",
         lambda *_a, **_k: [
@@ -840,6 +925,7 @@ def test_run_blogger_mode_full_pipeline(monkeypatch):
 
 def test_run_blogger_mode_empty_note_list(monkeypatch):
     """博主页无笔记：返回全零统计与空日志，不报错。"""
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: False)
     monkeypatch.setattr(sx, "collect_blogger_note_urls", lambda *_a, **_k: [])
     items_found, items_added, notes_log = sx.run_blogger_mode(
         page=None, task_id=1, blogger_id=1,
@@ -849,3 +935,29 @@ def test_run_blogger_mode_empty_note_list(monkeypatch):
         existing_url_set=set(), content_hash_set=set(),
     )
     assert (items_found, items_added, notes_log) == (0, 0, [])
+
+
+def test_run_blogger_mode_api_failure_stops_without_playwright_fallback(monkeypatch):
+    """xhshow 可用但接口失败时直接止损，不再自动打开详情页加压。"""
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: True)
+    monkeypatch.setattr(sx, "try_fetch_blogger_notes", lambda *_a, **_k: None)
+
+    def _should_not_collect(*_a, **_k):
+        raise AssertionError("接口失败不应回退 Playwright 收集")
+
+    monkeypatch.setattr(sx, "collect_blogger_note_urls", _should_not_collect)
+
+    with pytest.raises(RuntimeError, match="站内接口未返回笔记"):
+        sx.run_blogger_mode(
+            page=None,
+            task_id=1,
+            blogger_id=1,
+            config={"profile_url": "https://www.xiaohongshu.com/user/profile/1"},
+            img_dir=None,
+            videos_dir=None,
+            today="2026-08",
+            httpx_module=None,
+            browser_cookies={},
+            existing_url_set=set(),
+            content_hash_set=set(),
+        )

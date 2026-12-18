@@ -11,6 +11,7 @@
 import json
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 from fastapi import HTTPException
 
@@ -107,6 +108,23 @@ async def test_create_task_rejects_invalid_cookie(client, monkeypatch):
 
     assert exc.value.status_code == 400
     assert "Cookie 已失效" in exc.value.detail["error"]
+
+
+async def test_create_xhs_task_rejects_second_active_task(client):
+    """已有小红书活动任务时，新的创建请求返回 409，避免双开 CDP 采集。"""
+    async with async_session() as db:
+        await scraper_tasks.create_scraper_task(db, _payload())
+        with pytest.raises(HTTPException) as exc:
+            await scraper_tasks.create_scraper_task(db, _payload())
+
+    assert exc.value.status_code == 409
+    assert "已有小红书采集任务" in exc.value.detail
+
+
+def test_create_task_rejects_unknown_sort_mode():
+    """sort_mode 只能是 UI 暴露的三种，非法值在请求模型层拒绝。"""
+    with pytest.raises(ValidationError):
+        _payload(sort_mode="time_descending")
 
 
 async def _blogger(**over) -> int:
@@ -285,12 +303,14 @@ async def test_delete_live_task_rejected(client, status):
 async def test_clear_all_keeps_running(client):
     """清空历史时不能删掉正在跑的任务（否则子进程还在写、记录没了）。"""
     async with async_session() as db:
-        running = await scraper_tasks.create_scraper_task(db, _payload())
-        running.status = "running"
         done = await scraper_tasks.create_scraper_task(db, _payload())
         done.status = "success"
         await db.commit()
-        running_id, done_id = running.id, done.id
+        done_id = done.id
+        running = await scraper_tasks.create_scraper_task(db, _payload())
+        running.status = "running"
+        await db.commit()
+        running_id = running.id
 
         result = await scraper_tasks.clear_all_scraper_tasks(db)
 
@@ -348,3 +368,48 @@ async def test_retry_single_non_failed_rejected(client):
         with pytest.raises(HTTPException) as exc:
             await scraper_tasks.retry_single_task(db, task.id)
     assert exc.value.status_code == 400
+
+
+async def test_retry_single_xhs_blocked_when_other_active(client):
+    """手动续采也不能绕过小红书活动任务互斥。"""
+    async with async_session() as db:
+        failed = await scraper_tasks.create_scraper_task(db, _payload())
+        failed.status = "failed"
+        await db.commit()
+        active = await scraper_tasks.create_scraper_task(db, _payload())
+        await db.commit()
+        active_id = active.id
+        failed_id = failed.id
+        with pytest.raises(HTTPException) as exc:
+            await scraper_tasks.retry_single_task(db, failed_id)
+
+    assert exc.value.status_code == 409
+    assert "已有小红书采集任务" in exc.value.detail
+    async with async_session() as db:
+        assert (await db.get(ScraperTask, failed_id)).status == "failed"
+        assert (await db.get(ScraperTask, active_id)).status == "pending"
+
+
+async def test_retry_failed_skips_risk_and_limits_xhs_to_one(client):
+    """批量重试跳过风控失败，并限制同批只创建一条小红书任务。"""
+    async with async_session() as db:
+        risk = await scraper_tasks.create_scraper_task(db, _payload())
+        risk.status = "failed"
+        risk.error = "触发验证码风控，已停止"
+        await db.commit()
+
+        first = await scraper_tasks.create_scraper_task(db, _payload())
+        first.status = "failed"
+        first.error = "进程异常退出"
+        await db.commit()
+
+        second = await scraper_tasks.create_scraper_task(db, _payload())
+        second.status = "failed"
+        second.error = "网络超时"
+        await db.commit()
+
+        result = await scraper_tasks.retry_failed_scraper_tasks(db)
+
+    assert result["retried"] == 1
+    assert result["skipped"] == 2
+    assert "跳过 2 个" in result["message"]

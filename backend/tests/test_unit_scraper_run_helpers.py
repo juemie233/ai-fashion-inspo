@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import random
 import re
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
+from scripts import run_scraper as runner
 from scripts.run_scraper import (
     SearchPlan,
     TaskConfig,
@@ -25,6 +28,33 @@ from scripts.run_scraper import (
     format_funnel_summary,
     parse_task_config,
 )
+
+
+def test_load_existing_xhs_source_urls_skips_deleted_and_token_urls(tmp_path, monkeypatch):
+    """只加载未删除的 token-free 源地址，避免旧带 token 封面记录被误跳过。"""
+    db = tmp_path / "xhs.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE inspirations (source_url TEXT, deleted_at TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO inspirations (source_url, deleted_at) VALUES (?, ?)",
+        [
+            ("https://www.xiaohongshu.com/explore/n1", None),
+            ("https://www.xiaohongshu.com/explore/n2", "2026-12-18"),
+            (
+                "https://www.xiaohongshu.com/explore/n1?xsec_token=old",
+                None,
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(runner, "settings", SimpleNamespace(db_file_path=db))
+
+    assert runner._load_existing_xhs_source_urls() == {
+        "https://www.xiaohongshu.com/explore/n1"
+    }
 
 
 class TestParseTaskConfig:
@@ -170,8 +200,8 @@ class TestBuildSearchPlan:
         assert len(state.plan) == 2
         assert {item["s"] for item in state.plan} == {"general"}
 
-    def test_xiaohongshu_unknown_sort_mode_falls_back_to_all_sorts(self) -> None:
-        """配置了认不出来的排序取值 → 回退 SORT_TYPES（关键词数 × 3）。"""
+    def test_xiaohongshu_unknown_sort_mode_falls_back_to_general(self) -> None:
+        """配置了认不出来的排序取值 → 只回退综合，不再静默跑三种排序。"""
         state = build_search_plan(
             keywords=["通勤", "约会"],
             platform="xiaohongshu",
@@ -180,12 +210,8 @@ class TestBuildSearchPlan:
             resume=None,
         )
 
-        assert len(state.plan) == 6
-        assert {item["s"] for item in state.plan} == {
-            "general",
-            "popularity_descending",
-            "time_descending",
-        }
+        assert len(state.plan) == 2
+        assert {item["s"] for item in state.plan} == {"general"}
 
     @pytest.mark.parametrize(
         ("sort_mode", "expected"),

@@ -25,6 +25,7 @@ from app.services.scraper.process import (
     _scraper_pids,
     _scraper_retry_count,
     check_cdp,
+    has_active_platform_scraper_task,
     has_active_scraper_tasks,
 )
 from app.services.scraper.cookies import (
@@ -93,6 +94,7 @@ __all__ = [
     "_scraper_pids",
     "_scraper_retry_count",
     "check_cdp",
+    "has_active_platform_scraper_task",
     "has_active_scraper_tasks",
     # cookies
     "_COOKIE_PLATFORMS",

@@ -177,4 +177,28 @@ describe('ScraperTaskForm 创建校验', () => {
     await flushPromises()
     expect(lastBody().download_video).toBe(false)
   })
+
+  it('提交中连续点击「开始采集」只发一次请求', async () => {
+    let resolvePost: ((value: unknown) => void) | undefined
+    mocks.clientPost.mockReturnValue(
+      new Promise((resolve) => {
+        resolvePost = resolve
+      }),
+    )
+    const wrapper = mountForm()
+    await flushPromises()
+
+    await setKeywords(wrapper, ['穿搭'])
+    const createBtn = wrapper.findAll('button').find((b) => b.text().includes('开始采集'))
+    expect(createBtn).toBeTruthy()
+    await createBtn!.trigger('click')
+    await flushPromises()
+    await createBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.clientPost).toHaveBeenCalledTimes(1)
+    expect(createBtn!.attributes('disabled')).toBeDefined()
+    resolvePost?.({ data: { id: 1 } })
+    await flushPromises()
+  })
 })
