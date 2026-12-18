@@ -57,6 +57,7 @@ _ALL_TABLES = [
     "tag_aliases",
     "scraper_seen_urls",
     "scraper_schedules",
+    "f2_author_schedules",
     "scraper_tasks",
     "scraper_hashtags",
     # 出图批次：清表隔离「姿势使用次数」等聚合口径（generation_runs 只记历史，

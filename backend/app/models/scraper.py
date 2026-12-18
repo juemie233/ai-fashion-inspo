@@ -72,6 +72,41 @@ class ScraperSchedule(Base):
     )
 
 
+class F2AuthorSchedule(Base):
+    """f2 按博主独立排期：覆盖全局 f2 自动获取的博主级频率与开关。
+
+    与 ``ScraperSchedule`` 分离：关键词计划和小红书/抖音 CDP 采集绑定，f2 博主排期
+    只用于 ``f2_import`` 的 post 模式增量下载；用自己的表避免把两套完全不同的
+    字段硬塞进同一张表。
+
+    - ``author_sec_user_id`` 是稳定身份键；昵称只做展示快照
+    - ``since_days`` 为空表示继承全局 ``F2_FETCH_SINCE_DAYS``，0 表示全历史
+    - 是否到期由该博主最近一次 f2_import 任务时间 + ``interval_minutes`` 计算，
+      因此手动或专属任务都能顺延下一次到期，不单独存 next_run_at
+    """
+
+    __tablename__ = "f2_author_schedules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    author_sec_user_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, unique=True, index=True
+    )
+    author_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=1440)
+    since_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    run_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+
 class ScraperHashtag(Base):
     """采集话题标签存档：详情页正文提取的 #话题 全局去重存档。
 

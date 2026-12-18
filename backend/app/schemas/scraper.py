@@ -107,6 +107,66 @@ class ScraperScheduleOut(BaseModel):
         return format_utc(dt)
 
 
+class F2AuthorScheduleCreate(BaseModel):
+    """为单个 f2 博主创建独立排期。"""
+
+    author_sec_user_id: str = Field(
+        ..., min_length=1, max_length=128, description="f2 博主 sec_user_id（稳定身份键）"
+    )
+    interval_minutes: int = Field(
+        default=1440,
+        ge=30,
+        le=43200,
+        description="执行间隔（分钟）；默认每天，最大 30 天",
+    )
+    since_days: int | None = Field(
+        default=None,
+        ge=0,
+        le=3650,
+        description="日期窗口天数；空=继承全局 F2_FETCH_SINCE_DAYS，0=全历史",
+    )
+    enabled: bool = Field(default=True, description="创建后是否启用")
+
+
+class F2AuthorScheduleUpdate(BaseModel):
+    """更新 f2 博主独立排期（仅更新传入的字段）。"""
+
+    interval_minutes: int | None = Field(
+        default=None, ge=30, le=43200, description="执行间隔（分钟）"
+    )
+    since_days: int | None = Field(
+        default=None,
+        ge=0,
+        le=3650,
+        description="日期窗口天数；显式传 null 表示恢复继承全局",
+    )
+    enabled: bool | None = Field(default=None, description="启用状态")
+
+
+class F2AuthorScheduleOut(BaseModel):
+    """f2 博主独立排期输出。"""
+
+    id: int
+    author_sec_user_id: str
+    author_name: str
+    enabled: bool
+    interval_minutes: int
+    since_days: int | None = None
+    last_run_at: datetime | None = None
+    next_run_at: datetime | None = None
+    last_task_id: int | None = None
+    run_count: int
+    last_error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+    @field_serializer("last_run_at", "next_run_at", "created_at", "updated_at")
+    def serialize_datetime(self, dt: datetime | None, _info: Any) -> str | None:
+        return format_utc(dt)
+
+
 class F2ImportRequest(BaseModel):
     """``POST /api/scraper/f2-import`` 的可选 JSON 请求体（2026-11-27）。
 

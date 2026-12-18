@@ -18,7 +18,7 @@ from app.models.person import (
     PersonGroup,
 )
 from app.models.face import BloggerFaceEmbedding, InspirationFaceDetection
-from app.models.scraper import ScraperSchedule, ScraperTask
+from app.models.scraper import F2AuthorSchedule, ScraperSchedule, ScraperTask
 from app.models.task import PendingVectorBackfill, TaskQueue
 from app.models.task_run_log import TaskRunLog
 from app.models.audit import AuditLog
@@ -50,6 +50,7 @@ __all__ = [
     "InspirationFaceDetection",
     "ScraperTask",
     "ScraperSchedule",
+    "F2AuthorSchedule",
     "TaskQueue",
     "PendingVectorBackfill",
     "TaskRunLog",

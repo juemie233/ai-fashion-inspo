@@ -62,6 +62,26 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-18｜本地门禁：f2 博主排期 composable 导出内部载荷类型触发死代码
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<f2 按博主独立排期改动文件> --no-cache`（使用临时迁移库，无远端 run 链接）。
+- **失败 job/step**：第 11 项「前端死代码基线（ts-prune + Vue 组件引用）」。
+- **报错原文**：`前端新增死代码 2 条：src/composables/useF2AuthorSchedules.ts - F2AuthorScheduleCreatePayload / F2AuthorScheduleUpdatePayload (used in module)`。
+- **根因**：两个载荷接口只在同文件函数签名内使用，却加了 `export`，被 ts-prune 记为未使用导出。
+- **修复**：去掉 `export`，改为模块内 `interface`。
+- **验证**：前端死代码基线通过；复跑默认裁剪门禁通过（见提交信息）。
+- **防复发**：只在本模块使用的类型不要导出；新增导出前确认跨模块消费者。
+
+### 2026-12-18｜本地门禁：f2 博主排期解析非法 schedule_id 静默 except
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<f2 按博主独立排期改动文件> --no-cache`（使用临时迁移库，无远端 run 链接）。
+- **失败 job/step**：后端 pytest 日常集。
+- **报错原文**：`FAILED tests/test_logging_conventions.py::test_静默except必须分类记录`，定位 `app/services/scraper/f2_schedules.py:172`。
+- **根因**：解析历史任务 `f2_schedule_ids` 时把非法 id 的 `except (TypeError, ValueError): continue` 写成静默降级，没有日志分类。
+- **修复**：捕获异常并补 `logger.debug` 后继续，保持历史脏数据不阻断调度。
+- **验证**：后端日志规范用例通过；复跑默认裁剪门禁通过（见提交信息）。
+- **防复发**：新增服务的所有 `except` 至少写 `logger.debug`（预期降级）或 `logger.exception`；提交前跑全量 pytest。
+
 ### 2026-12-18｜本地门禁：Rust 存储深度校验新增静默 except 未记录日志
 
 - **运行**：本地 `bash scripts/ci/test.sh --no-cache`（Rust 深度校验接入批次，无远端 run 链接）。

@@ -288,6 +288,10 @@ onMounted(loadStatus)
         入库后会按抖音收藏夹归位到「抖音入库自动收藏」下的二级收藏夹（一级只当分类、
         不装素材）。收藏模式必须先在下面勾选要同步的收藏夹。
       </div>
+      <div class="f2a-tip f2a-hint">
+        带独立排期的博主由下方「f2 博主独立排期」管理并优先于全局：它们的频率与启停不受本开关
+        影响，也不会进入全局 post 自动获取；停用独立排期即停止该博主自动获取，删除后才恢复全局。
+      </div>
 
       <F2CookieRefresh @refreshed="loadStatus({ silent: true })" />
     </a-spin>

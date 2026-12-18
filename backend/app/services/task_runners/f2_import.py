@@ -29,7 +29,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.task import TaskQueue
@@ -63,6 +63,8 @@ async def create_f2_import_task(
     profiles: list[str] | None = None,
     collect_ids: list[str] | None = None,
     allow_all_collect: bool = False,
+    f2_schedule_ids: list[int] | None = None,
+    f2_schedule_author_sec_user_ids: list[str] | None = None,
 ) -> TaskQueue:
     """创建「f2 一键获取素材」任务记录，返回任务对象。
 
@@ -106,34 +108,47 @@ async def create_f2_import_task(
             （股票/哲学这类）也收进素材库，实测已发生两次（任务 #386、#387），
             所以改成必须显式确认——前端「一键下载全部收藏」按钮会在确认弹窗后
             才把它置为 True。
+        f2_schedule_ids: 由 f2 博主独立排期创建任务时传入的排期 ID；写入
+            ``result.f2_schedule_ids``，供专属排期任务识别与全局到期锚点忽略。
+        f2_schedule_author_sec_user_ids: 同上，记录排期博主的 sec_user_id。
 
     Returns:
         新建的任务对象（total/done 由执行阶段填充）。
     """
+    result: dict[str, Any] = {
+        "authors": list(authors or []),
+        "limit": limit,
+        "skip_live": skip_live,
+        "fetch": fetch,
+        "fetch_limit": fetch_limit,
+        "make_thumbnails": make_thumbnails,
+        "prune_downloads": bool(prune_downloads),
+        "since_days": since_days,
+        "include_unknown_authors": include_unknown_authors,
+        "fetch_mode": fetch_mode,
+        "like_user": like_user,
+        "register_bloggers": personal_registers_bloggers(fetch_mode, register_bloggers),
+        "like_max_counts": like_max_counts,
+        "profiles": list(profiles or []),
+        "collect_ids": list(collect_ids or []),
+        "allow_all_collect": bool(allow_all_collect),
+    }
+    # 只在有值时写入：旧的手动/全局任务结果里没有这两个键，全局到期锚点才能
+    # 通过「无 f2_schedule_ids」把它们与独立排期任务区分开。
+    if f2_schedule_ids:
+        result["f2_schedule_ids"] = list(f2_schedule_ids)
+    if f2_schedule_author_sec_user_ids:
+        result["f2_schedule_author_sec_user_ids"] = list(
+            f2_schedule_author_sec_user_ids
+        )
+
     task = TaskQueue(
         type="f2_import",
         status="pending",
         progress=0,
         total=0,
         done=0,
-        result={
-            "authors": list(authors or []),
-            "limit": limit,
-            "skip_live": skip_live,
-            "fetch": fetch,
-            "fetch_limit": fetch_limit,
-            "make_thumbnails": make_thumbnails,
-            "prune_downloads": bool(prune_downloads),
-            "since_days": since_days,
-            "include_unknown_authors": include_unknown_authors,
-            "fetch_mode": fetch_mode,
-            "like_user": like_user,
-            "register_bloggers": personal_registers_bloggers(fetch_mode, register_bloggers),
-            "like_max_counts": like_max_counts,
-            "profiles": list(profiles or []),
-            "collect_ids": list(collect_ids or []),
-            "allow_all_collect": bool(allow_all_collect),
-        },
+        result=result,
         max_retries=1,  # 下载与入库都幂等，失败可安全重跑
     )
     db.add(task)
@@ -328,11 +343,21 @@ async def _last_f2_task(db: AsyncSession) -> tuple[int | None, datetime | None, 
 
     到期判定以「最近一条任务的创建时间」为锚：手动点过一次之后，当天不会再被
     自动任务重复触发（f2 增量本身也只下新作品，重复触发没有收益）。
+
+    注意：f2 博主独立排期创建的专属任务**不能**作为全局自动获取的锚点，
+    否则某个博主的高频排期会不断把全局间隔往后推；它们仍会占用进行中检查。
     """
+    schedule_ids_expr = func.json_extract(TaskQueue.result, "$.f2_schedule_ids")
     last_row = (
         await db.execute(
             select(TaskQueue.id, TaskQueue.created_at)
-            .where(TaskQueue.type == "f2_import")
+            .where(
+                TaskQueue.type == "f2_import",
+                or_(
+                    TaskQueue.result.is_(None),
+                    schedule_ids_expr.is_(None),
+                ),
+            )
             .order_by(TaskQueue.id.desc())
             .limit(1)
         )
@@ -401,6 +426,43 @@ async def maybe_schedule_auto_import(db: AsyncSession) -> int | None:
         logger.info(f"[f2 自动获取] 跳过本轮：{status['reason']}")
         return None
 
+    # 已配置独立排期的博主（启用或停用都算）不进入全局 post 任务：
+    # - 停用代表「该博主不再自动下载」，不能悄悄回落到全局；
+    # - 只有删除专属排期后才回到全局。
+    # 其它模式（like/collection）是本人列表，不按博主过滤，保持原行为。
+    authors_filter: list[str] | None = None
+    if mode == "post":
+        from app.models.scraper import F2AuthorSchedule
+
+        scheduled_ids = set(
+            (
+                await db.execute(select(F2AuthorSchedule.author_sec_user_id))
+            ).scalars().all()
+        )
+        if scheduled_ids:
+            from app.services import f2
+
+            authors = await asyncio.to_thread(f2.load_f2_authors, f2.DEFAULT_F2_DIR)
+            bloggers = await asyncio.to_thread(f2.load_douyin_bloggers)
+            if bloggers:
+                known, _unknown = f2.select_known_authors(authors, bloggers)
+            else:
+                # 与 f2_import_status 的旧口径一致：没有登记博主时不做白名单
+                known = authors
+            remaining: list[str] = []
+            for author in known:
+                if str(author.get("sec_user_id") or "") in scheduled_ids:
+                    continue
+                name = f2.normalize_author(str(author.get("nickname") or ""))
+                if name:
+                    remaining.append(name)
+            authors_filter = list(dict.fromkeys(remaining))
+            if not authors_filter:
+                logger.info(
+                    "[f2 自动获取] 跳过本轮：所有已登记博主都已配置独立排期"
+                )
+                return None
+
     task, _reused = await create_f2_import_task_if_idle(
         db,
         fetch=True,
@@ -409,6 +471,7 @@ async def maybe_schedule_auto_import(db: AsyncSession) -> int | None:
         fetch_mode=mode,
         like_user=str(settings.f2_like_user or "") or None,
         collect_ids=collect_ids or None,
+        authors=authors_filter,
     )
     if task is None:
         # 锁内复查发现已有进行中任务（手动点击恰好抢先）：本轮静默跳过
@@ -552,6 +615,8 @@ async def execute_f2_import(db: AsyncSession, task: TaskQueue) -> None:
             "profiles",
             "collect_ids",
             "allow_all_collect",
+            "f2_schedule_ids",
+            "f2_schedule_author_sec_user_ids",
         )
         if key in raw_result
     }

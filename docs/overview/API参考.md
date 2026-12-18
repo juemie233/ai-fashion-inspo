@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-18，共 27 个模块 / 374 个端点）。
+> **状态**：自动生成（2026-12-18，共 27 个模块 / 379 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -31,7 +31,7 @@
 | [models](#models) | `/api/models` | 26 |
 | [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
-| [scraper](#scraper) | `/api/scraper` | 47 |
+| [scraper](#scraper) | `/api/scraper` | 52 |
 | [search](#search) | `/api/search` | 6 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
@@ -481,6 +481,11 @@
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/register-bloggers` | `f2_task_results_register_bloggers` | 把本批未绑定博主的来源作者补登记为抖音博主并绑定素材（幂等，可重复点）。 |
 | `PUT` | `/api/scraper/f2-auto` | `set_f2_auto` | 开关 f2 每日自动获取素材（f2 增量下载 → 去重 → 入库）。 |
 | `POST` | `/api/scraper/f2-auto/repair` | `repair_f2_auto` | 检测并修复「每日自动获取」的配置漂移。 |
+| `GET` | `/api/scraper/f2-schedules` | `list_f2_schedules` | 列出 f2 按博主独立排期（每个博主最多一条）。 |
+| `POST` | `/api/scraper/f2-schedules` | `create_f2_schedule` | 为一条已登记 f2 博主创建独立排期。 |
+| `PATCH` | `/api/scraper/f2-schedules/{schedule_id}` | `update_f2_schedule` | 更新 f2 博主排期的间隔/日期窗口/启用状态。 |
+| `DELETE` | `/api/scraper/f2-schedules/{schedule_id}` | `delete_f2_schedule` | 删除 f2 博主排期；删除后该博主回到全局 post 自动获取。 |
+| `POST` | `/api/scraper/f2-schedules/{schedule_id}/run` | `run_f2_schedule_now` | 立即为某个博主执行一次 f2 获取任务。 |
 | `PUT` | `/api/scraper/f2-like-user` | `set_f2_like_user` | 保存「我的喜欢」用的主页链接。 |
 | `PUT` | `/api/scraper/f2-like-max-counts` | `set_f2_like_max_counts` | 保存「我的喜欢」每次最多翻多少条点赞作品。 |
 | `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 采集话题标签存档：详情页提取的 #话题 全局去重统计。 |

@@ -97,6 +97,27 @@ export interface ScraperSchedule {
   created_at: string
 }
 
+/** f2 按博主独立排期（后端 GET /api/scraper/f2-schedules）。 */
+export interface F2AuthorSchedule {
+  id: number
+  /** 稳定身份键（f2 用户库的 sec_user_id） */
+  author_sec_user_id: string
+  /** 创建/运行时快照的 f2 昵称 */
+  author_name: string
+  enabled: boolean
+  interval_minutes: number
+  /** 空=继承全局 F2_FETCH_SINCE_DAYS；0=全历史 */
+  since_days: number | null
+  last_run_at: string | null
+  /** 无历史任务时为空（表示下一次调度检查立即到期） */
+  next_run_at: string | null
+  last_task_id: number | null
+  run_count: number
+  last_error: string | null
+  created_at: string
+  updated_at: string
+}
+
 /** 入库前预览结果（后端 `GET /api/scraper/f2-preview`，与入库共用判重链路）。 */
 export interface F2PreviewResult {
   /** 扫描根目录 */

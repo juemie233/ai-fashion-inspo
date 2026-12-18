@@ -8,6 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.scraper import ScraperSchedule
 from app.schemas.scraper import (
+    F2AuthorScheduleCreate,
+    F2AuthorScheduleOut,
+    F2AuthorScheduleUpdate,
     F2ImportRequest,
     ScraperScheduleCreate,
     ScraperScheduleOut,
@@ -16,6 +19,7 @@ from app.schemas.scraper import (
     ScraperTaskOut,
 )
 from app.services import scraper_service
+from app.services.scraper import f2_schedules
 from app.services.chrome_manager import chrome_manager
 from app.utils.auth import require_api_key
 
@@ -690,6 +694,56 @@ async def repair_f2_auto(
         "repairs": repairs,
         "auto": await get_f2_auto_status(db),
     }
+
+
+@router.get("/f2-schedules", response_model=list[F2AuthorScheduleOut])
+async def list_f2_schedules(db: AsyncSession = Depends(get_db)) -> list[dict]:
+    """列出 f2 按博主独立排期（每个博主最多一条）。"""
+    return await f2_schedules.list_schedules(db)
+
+
+@router.post(
+    "/f2-schedules",
+    response_model=F2AuthorScheduleOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_f2_schedule(
+    data: F2AuthorScheduleCreate, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """为一条已登记 f2 博主创建独立排期。
+
+    只允许 f2 用户库中能匹配到已登记抖音博主的账号；同一账号重复创建返回 409。
+    排期独立于全局 f2 自动获取开关，停用后不再自动下载该作者。
+    """
+    schedule = await f2_schedules.create_schedule(db, data)
+    return await f2_schedules.schedule_to_dict(db, schedule)
+
+
+@router.patch("/f2-schedules/{schedule_id}", response_model=F2AuthorScheduleOut)
+async def update_f2_schedule(
+    schedule_id: int,
+    data: F2AuthorScheduleUpdate,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """更新 f2 博主排期的间隔/日期窗口/启用状态。"""
+    schedule = await f2_schedules.update_schedule(db, schedule_id, data)
+    return await f2_schedules.schedule_to_dict(db, schedule)
+
+
+@router.delete("/f2-schedules/{schedule_id}")
+async def delete_f2_schedule(
+    schedule_id: int, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """删除 f2 博主排期；删除后该博主回到全局 post 自动获取。"""
+    return await f2_schedules.delete_schedule(db, schedule_id)
+
+
+@router.post("/f2-schedules/{schedule_id}/run")
+async def run_f2_schedule_now(
+    schedule_id: int, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """立即为某个博主执行一次 f2 获取任务。"""
+    return await f2_schedules.run_schedule_now(db, schedule_id)
 
 
 @router.put("/f2-like-user")
