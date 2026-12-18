@@ -181,35 +181,38 @@ def apply_import(
             )
 
             # 话题存档：按作品级持久化去重，同一作品多文件只写一次。
-            # 失败只告警，不阻断素材入库（与采集脚本通道口径一致）。
+            # 失败只告警，不阻断素材入库（与采集脚本通道口径一致）；
+            # 只有成功提交后才记入 saved_work_keys，失败时同作品后续文件可重试，
+            # 且 f2_hashtag_works 标记随事务回滚，后续回填/重导不会永久漏计。
             work_key = item.aweme_id or work_hash(item.work_key)
-            if work_key not in saved_work_keys:
-                saved_work_keys.add(work_key)
-                if item.hashtags:
-                    try:
-                        cur = conn.execute(
-                            "INSERT OR IGNORE INTO f2_hashtag_works "
-                            "(work_key, note_url, created_at) VALUES (?, ?, ?)",
-                            (work_key, source_url, now_str),
+            if work_key not in saved_work_keys and item.hashtags:
+                try:
+                    cur = conn.execute(
+                        "INSERT OR IGNORE INTO f2_hashtag_works "
+                        "(work_key, note_url, created_at) VALUES (?, ?, ?)",
+                        (work_key, source_url, now_str),
+                    )
+                    work_saved = 0
+                    if cur.rowcount:
+                        work_saved = upsert_hashtags(
+                            conn,
+                            item.hashtags,
+                            platform="douyin",
+                            source_kind="f2",
+                            source_id=decision.blogger_id,
+                            note_url=source_url,
+                            source_meta_extra={"work_key": work_key},
                         )
-                        if cur.rowcount:
-                            hashtags_saved += upsert_hashtags(
-                                conn,
-                                item.hashtags,
-                                platform="douyin",
-                                source_kind="f2",
-                                source_id=decision.blogger_id,
-                                note_url=source_url,
-                                source_meta_extra={"work_key": work_key},
-                            )
-                        conn.commit()
-                    except Exception as exc:  # noqa: BLE001 —— 话题失败不阻断素材入库
-                        conn.rollback()
-                        logger.warning(
-                            "f2 话题写入失败（不阻断入库）work=%s: %s",
-                            work_key,
-                            exc,
-                        )
+                    conn.commit()
+                    saved_work_keys.add(work_key)
+                    hashtags_saved += work_saved
+                except Exception as exc:  # noqa: BLE001 —— 话题失败不阻断素材入库
+                    conn.rollback()
+                    logger.warning(
+                        "f2 话题写入失败（不阻断入库）work=%s: %s",
+                        work_key,
+                        exc,
+                    )
 
             # 入库已提交 → 可选删除 f2 下载目录里的源文件（默认可不开）。
             # 放在 commit 之后：先保库再删盘，删失败最多留一份冗余文件，不会出现

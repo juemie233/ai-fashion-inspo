@@ -103,6 +103,14 @@ def ensure_hashtag_table(conn) -> None:
                 "ALTER TABLE scraper_hashtags ADD COLUMN "
                 "platform VARCHAR(32) NOT NULL DEFAULT 'other'"
             )
+        # 旧库上 ix_scraper_hashtags_name 可能是全局唯一索引：平台隔离后同名话题
+        # 允许在不同平台各存一行，需先移除旧唯一索引再建非唯一索引（与迁移一致）。
+        for idx in conn.execute("PRAGMA index_list(scraper_hashtags)").fetchall():
+            idx_name = idx[1]
+            is_unique = idx[2]
+            if idx_name == "ix_scraper_hashtags_name" and is_unique:
+                conn.execute("DROP INDEX ix_scraper_hashtags_name")
+                break
         conn.execute(
             "CREATE INDEX IF NOT EXISTS ix_scraper_hashtags_name "
             "ON scraper_hashtags (name)"
@@ -138,17 +146,23 @@ def save_hashtags(conn, meta: dict | None, note_url: str) -> int:
     if not meta or meta.get("hashtags_saved"):
         return 0
     tags = meta.get("tags") or []
-    meta["hashtags_saved"] = True  # 先标记：即使后续失败也不再重复处理
     if not tags:
+        meta["hashtags_saved"] = True
         return 0
-    saved = upsert_hashtags(
-        conn,
-        tags,
-        platform=str(meta.get("platform") or "other"),
-        source_kind=str(meta.get("source_kind") or "blogger"),
-        source_id=meta.get("blogger_id"),
-        note_url=note_url,
-    )
+    try:
+        saved = upsert_hashtags(
+            conn,
+            tags,
+            platform=str(meta.get("platform") or "other"),
+            source_kind=str(meta.get("source_kind") or "blogger"),
+            source_id=meta.get("blogger_id"),
+            note_url=note_url,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 话题失败不阻断采集/入库，稍后可重试
+        print(f"    ⚠ 话题存档失败 {note_url}: {type(exc).__name__}: {str(exc)[:120]}")
+        return 0
+    # 只有本次写入成功才标记已处理：失败时同笔记的后一个文件/下次采集可重试
+    meta["hashtags_saved"] = True
     _HASHTAG_SAVED_COUNT[0] += saved
     return saved
 

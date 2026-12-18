@@ -435,6 +435,32 @@ def test_apply_import_hashtags_deduped_across_reimport(tmp_path):
     conn.close()
 
 
+def test_apply_import_hashtag_failure_leaves_work_retryable(tmp_path, monkeypatch):
+    """话题写入失败不得提交 f2_hashtag_works 标记（否则回填/重试永远跳过该作品）。"""
+    import app.services.f2.apply as apply_module
+
+    root = tmp_path / "f2"
+    _jpeg(root / "A" / "2025-01-01 10-00-00_#jk_标题_image_1.jpg")
+    _jpeg(root / "A" / "2025-01-01 10-00-00_#jk_标题_image_2.jpg", "blue")
+    db = _import_lib(tmp_path)
+    decisions, _, _ = _decisions(f2.scan_directory(root))
+    imports = [d for d in decisions if d.action == "import"]
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(apply_module, "upsert_hashtags", boom)
+    result = f2.apply_import(
+        imports, db_path=db, storage_root=tmp_path / "storage", make_thumbnails=False
+    )
+    assert result["imported"] == 2
+    assert result["hashtags_saved"] == 0
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM f2_hashtag_works").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM scraper_hashtags").fetchone()[0] == 0
+    conn.close()
+
+
 
 def test_apply_import_is_idempotent(tmp_path):
     """重复运行：第二次全部被内容判重挡下，不产生新行。"""

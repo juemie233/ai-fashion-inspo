@@ -142,6 +142,27 @@ def test_save_hashtags_isolates_same_name_by_platform(conn):
     assert rows == [("douyin", 1, "f2"), ("xiaohongshu", 1, "blogger")]
 
 
+def test_save_hashtags_failure_is_atomic_and_retryable(conn):
+    """任一话题写入失败：整批回滚、不标记已保存，后续可重试（不留下部分计数）。"""
+    conn.execute(
+        "CREATE TRIGGER fail_bad BEFORE INSERT ON scraper_hashtags "
+        "WHEN NEW.name = 'bad' BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    )
+    conn.commit()
+    meta = _meta(["good", "bad"])
+
+    assert sd.save_hashtags(conn, meta, "https://x/note/2") == 0
+    assert meta["hashtags_saved"] is False
+    assert conn.execute("SELECT COUNT(*) FROM scraper_hashtags").fetchone()[0] == 0
+
+    conn.execute("DROP TRIGGER fail_bad")
+    conn.commit()
+    assert sd.save_hashtags(conn, meta, "https://x/note/2") == 2
+    conn.commit()
+    assert meta["hashtags_saved"] is True
+    assert conn.execute("SELECT COUNT(*) FROM scraper_hashtags").fetchone()[0] == 2
+
+
 def test_ensure_hashtag_table_matches_real_schema():
     """脚本侧兜底建表 DDL 必须与真实 schema 对齐（尤其 NOT NULL 约束）。
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from typing import Any
 
 from app.utils.time import utcnow
@@ -43,7 +44,9 @@ def upsert_hashtags(
 ) -> int:
     """把话题 upsert 进 ``scraper_hashtags``，返回本次写入的话题记录数。
 
-    调用方负责事务提交；单条话题写入失败只告警并继续，不阻断素材入库。
+    原子性：整批话题在同一 SAVEPOINT 内写入，任一失败会回滚本批并向上抛出，
+    由调用方决定是否回滚外层事务（避免「部分话题写入 + 作品去重标记已提交」
+    导致永久漏计、后续无法重试）。并发撞唯一索引时重试一次按 UPDATE 累加。
     """
     platform_value = str(platform or "other").strip() or "other"
     names = normalize_hashtags(tags)
@@ -51,13 +54,9 @@ def upsert_hashtags(
         return 0
     now_str = utcnow().strftime("%Y-%m-%d %H:%M:%S")
     saved = 0
-    for name in names:
-        try:
-            row = conn.execute(
-                "SELECT seen_count, source_meta FROM scraper_hashtags "
-                "WHERE name = ? AND platform = ?",
-                (name, platform_value),
-            ).fetchone()
+    conn.execute("SAVEPOINT hashtag_upsert")
+    try:
+        for name in names:
             item: dict[str, Any] = {
                 "kind": source_kind,
                 "id": source_id,
@@ -66,24 +65,37 @@ def upsert_hashtags(
             }
             if source_meta_extra:
                 item.update(source_meta_extra)
-            if row is None:
-                conn.execute(
-                    "INSERT INTO scraper_hashtags "
-                    "(name, platform, seen_count, first_seen_at, last_seen_at, "
-                    "source_kind, source_id, note_url, source_meta) "
-                    "VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)",
-                    (
-                        name,
-                        platform_value,
-                        now_str,
-                        now_str,
-                        source_kind,
-                        source_id,
-                        note_url,
-                        json.dumps([item], ensure_ascii=False),
-                    ),
-                )
-            else:
+            for attempt in range(2):
+                row = conn.execute(
+                    "SELECT seen_count, source_meta FROM scraper_hashtags "
+                    "WHERE name = ? AND platform = ?",
+                    (name, platform_value),
+                ).fetchone()
+                if row is None:
+                    try:
+                        conn.execute(
+                            "INSERT INTO scraper_hashtags "
+                            "(name, platform, seen_count, first_seen_at, last_seen_at, "
+                            "source_kind, source_id, note_url, source_meta) "
+                            "VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                            (
+                                name,
+                                platform_value,
+                                now_str,
+                                now_str,
+                                source_kind,
+                                source_id,
+                                note_url,
+                                json.dumps([item], ensure_ascii=False),
+                            ),
+                        )
+                        saved += 1
+                        break
+                    except sqlite3.IntegrityError:
+                        # 并发写入者刚插入同一 (name, platform)：重读后按 UPDATE 累加
+                        if attempt == 0:
+                            continue
+                        raise
                 items: list[Any] = []
                 if row[1]:
                     try:
@@ -113,13 +125,20 @@ def upsert_hashtags(
                         platform_value,
                     ),
                 )
-            saved += 1
-        except Exception as exc:  # noqa: BLE001 —— 单条失败不影响主流程，但必须留痕
-            logger.warning(
-                "话题存档写入失败 %s（platform=%s）：%s: %s",
-                name,
-                platform_value,
-                type(exc).__name__,
-                str(exc)[:120],
-            )
-    return saved
+                saved += 1
+                break
+        conn.execute("RELEASE SAVEPOINT hashtag_upsert")
+        return saved
+    except Exception as exc:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT hashtag_upsert")
+            conn.execute("RELEASE SAVEPOINT hashtag_upsert")
+        except Exception as rollback_exc:  # noqa: BLE001 —— 回滚失败只记录，不掩盖原始异常
+            logger.debug("话题存档 savepoint 回滚失败（忽略）：%s", rollback_exc)
+        logger.warning(
+            "话题存档写入失败（platform=%s）：%s: %s",
+            platform_value,
+            type(exc).__name__,
+            str(exc)[:120],
+        )
+        raise

@@ -22,6 +22,7 @@ from app.services import scraper_service
 from app.services.scraper import f2_schedules
 from app.services.chrome_manager import chrome_manager
 from app.utils.auth import require_api_key
+from app.utils.time import format_utc
 
 router = APIRouter(prefix="/api/scraper", tags=["scraper"])
 
@@ -860,7 +861,7 @@ async def scraper_hashtags(
                 "name": r[0],
                 "platform": r[1],
                 "seen_count": r[2],
-                "last_seen_at": r[3].isoformat() if r[3] else None,
+                "last_seen_at": format_utc(r[3]),
                 "source_kind": r[4],
                 "source_id": r[5],
                 "blogger_name": r[6],

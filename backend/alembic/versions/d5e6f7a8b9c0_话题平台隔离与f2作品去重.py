@@ -44,12 +44,14 @@ def upgrade() -> None:
         )
 
     bind = op.get_bind()
-    # 有来源博主 id 的旧行按博主平台回填（博主表存在时）
+    # 有来源博主 id 的旧行按博主平台回填（博主表存在时）；限定 blogger 来源：
+    # search 行的 source_id 是任务 id，不能拿去和 bloggers.id 对号入座。
     bind.execute(
         sa.text(
             "UPDATE scraper_hashtags SET platform = ("
             "SELECT b.platform FROM bloggers b WHERE b.id = scraper_hashtags.source_id"
-            ") WHERE platform = 'other' AND source_id IS NOT NULL AND EXISTS ("
+            ") WHERE platform = 'other' AND source_kind = 'blogger' "
+            "AND source_id IS NOT NULL AND EXISTS ("
             "SELECT 1 FROM bloggers b WHERE b.id = scraper_hashtags.source_id "
             "AND b.platform IN ('xiaohongshu', 'douyin'))"
         )
@@ -96,6 +98,36 @@ def downgrade() -> None:
     with op.batch_alter_table("f2_hashtag_works", schema=None) as batch_op:
         batch_op.drop_index(batch_op.f("ix_f2_hashtag_works_work_key"))
     op.drop_table("f2_hashtag_works")
+
+    bind = op.get_bind()
+    # 平台隔离后同一 name 可能在多个 platform 各有一行；恢复全局唯一索引前先
+    # 合并为一行（保留 seen_count 最大者、累加总计数），否则 downgrade 会撞唯一约束。
+    duplicate_names = [
+        row[0]
+        for row in bind.execute(
+            sa.text(
+                "SELECT name FROM scraper_hashtags GROUP BY name HAVING COUNT(*) > 1"
+            )
+        ).fetchall()
+    ]
+    for name in duplicate_names:
+        rows = bind.execute(
+            sa.text(
+                "SELECT id, seen_count FROM scraper_hashtags WHERE name = :name "
+                "ORDER BY seen_count DESC, id ASC"
+            ),
+            {"name": name},
+        ).fetchall()
+        keep_id = rows[0][0]
+        total_seen = sum(int(row[1] or 0) for row in rows)
+        bind.execute(
+            sa.text("UPDATE scraper_hashtags SET seen_count = :total WHERE id = :keep_id"),
+            {"total": total_seen, "keep_id": keep_id},
+        )
+        bind.execute(
+            sa.text("DELETE FROM scraper_hashtags WHERE name = :name AND id != :keep_id"),
+            {"name": name, "keep_id": keep_id},
+        )
 
     with op.batch_alter_table("scraper_hashtags", schema=None) as batch_op:
         batch_op.drop_index("ux_scraper_hashtags_name_platform")

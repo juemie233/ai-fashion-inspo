@@ -21,11 +21,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.services.f2.common import HASHTAG_RE, normalize_author  # noqa: E402
-from app.services.scraper.hashtags import upsert_hashtags  # noqa: E402
+from app.services.scraper.hashtags import normalize_hashtags, upsert_hashtags  # noqa: E402
 from app.utils.time import utcnow  # noqa: E402
 from app.config import settings  # noqa: E402
-
-COMMIT_BATCH = 200
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -83,7 +81,11 @@ def _load_blogger_lookup(conn: sqlite3.Connection) -> tuple[dict[str, set[int]],
 
 def backfill(db_path: Path, *, apply: bool, limit: int = 0) -> dict[str, Any]:
     """扫描历史 f2 素材并（可选）写入话题库，返回统计。"""
-    conn = sqlite3.connect(str(db_path))
+    if apply:
+        conn = sqlite3.connect(str(db_path))
+    else:
+        # 预览模式只读打开，避免任何意外写入
+        conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         _check_schema(conn)
@@ -119,14 +121,10 @@ def backfill(db_path: Path, *, apply: bool, limit: int = 0) -> dict[str, Any]:
         existing = {
             row[0] for row in conn.execute("SELECT work_key FROM f2_hashtag_works").fetchall()
         }
-        selected = list(works.items())
-        if limit and limit > 0:
-            selected = selected[:limit]
-
         stats: dict[str, Any] = {
             "inspirations": len(rows),
             "works": len(works),
-            "selected_works": len(selected),
+            "selected_works": 0,
             "works_with_tags": 0,
             "works_no_tags": 0,
             "works_skipped_existing": 0,
@@ -135,9 +133,11 @@ def backfill(db_path: Path, *, apply: bool, limit: int = 0) -> dict[str, Any]:
             "errors": 0,
             "apply": apply,
         }
-        pending_commit = 0
-        for work_key, work in selected:
-            tags = _extract_tags(work["caption"])
+        # 先过滤「无话题 / 已登记」再应用 limit：否则重复 --apply --limit N 永远
+        # 选中同一批已跳过的前 N 个作品，无法推进到后续作品。
+        pending: list[tuple[str, dict[str, Any], list[str]]] = []
+        for work_key, work in works.items():
+            tags = normalize_hashtags(_extract_tags(work["caption"]))
             if not tags:
                 stats["works_no_tags"] += 1
                 continue
@@ -145,9 +145,15 @@ def backfill(db_path: Path, *, apply: bool, limit: int = 0) -> dict[str, Any]:
             if work_key in existing:
                 stats["works_skipped_existing"] += 1
                 continue
+            pending.append((work_key, work, tags))
+        if limit and limit > 0:
+            pending = pending[:limit]
+        stats["selected_works"] = len(pending)
+
+        for work_key, work, tags in pending:
             if not apply:
                 stats["works_written"] += 1
-                stats["hashtags_saved"] += len(dict.fromkeys(tags))
+                stats["hashtags_saved"] += len(tags)
                 continue
 
             blogger_ids: set[int] = set()
@@ -173,20 +179,19 @@ def backfill(db_path: Path, *, apply: bool, limit: int = 0) -> dict[str, Any]:
                         note_url=work["note_url"],
                         source_meta_extra={"work_key": work_key},
                     )
+                    # 每作品提交：upsert 抛错时连 f2_hashtag_works 标记一起回滚，
+                    # 下次运行可重试；统计只在提交成功后累加。
+                    conn.commit()
                     stats["hashtags_saved"] += saved
                     stats["works_written"] += 1
-                    pending_commit += 1
                 else:
-                    stats["works_skipped_existing"] += 1
-                if pending_commit >= COMMIT_BATCH:
+                    # 本次运行内被其它写入者抢先登记：计数为已存在
                     conn.commit()
-                    pending_commit = 0
+                    stats["works_skipped_existing"] += 1
             except Exception as exc:  # noqa: BLE001 —— 单作品失败不阻断整批
                 conn.rollback()
                 stats["errors"] += 1
                 print(f"[warn] work={work_key} 回填失败：{type(exc).__name__}: {exc}")
-        if apply:
-            conn.commit()
         return stats
     finally:
         conn.close()
@@ -203,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{mode}：{stats}")
     if not args.apply:
         print("加 --apply 才真正写入话题库")
-    return 0
+    return 1 if stats.get("errors") else 0
 
 
 if __name__ == "__main__":

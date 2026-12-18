@@ -68,24 +68,36 @@ async function fetchHashtags(platform: string): Promise<HashtagItem[]> {
   }
 }
 
+let hashtagsSeq = 0
+
 async function loadHashtags(platform = formPlatform.value) {
+  const seq = ++hashtagsSeq
   hashtagLoading.value = true
+  // 立即清空旧平台话题，避免请求期间切换平台时旧话题仍可点击加入关键词
+  hashtags.value = []
   try {
-    hashtags.value = await fetchHashtags(platform)
+    const items = await fetchHashtags(platform)
+    if (seq !== hashtagsSeq) return // 过期响应（已切到其它平台）直接丢弃
+    hashtags.value = items
   } finally {
-    hashtagLoading.value = false
+    if (seq === hashtagsSeq) hashtagLoading.value = false
   }
 }
 
 const editHashtags = ref<HashtagItem[]>([])
 const editHashtagLoading = ref(false)
+let editHashtagsSeq = 0
 
 async function loadEditHashtags() {
+  const seq = ++editHashtagsSeq
   editHashtagLoading.value = true
+  editHashtags.value = []
   try {
-    editHashtags.value = await fetchHashtags(editPlatform.value)
+    const items = await fetchHashtags(editPlatform.value)
+    if (seq !== editHashtagsSeq) return
+    editHashtags.value = items
   } finally {
-    editHashtagLoading.value = false
+    if (seq === editHashtagsSeq) editHashtagLoading.value = false
   }
 }
 
@@ -100,6 +112,15 @@ function addHashtagToKeywords(name: string, target: string[]) {
 
 // ===== 编辑弹窗状态 =====
 const showEdit = ref(false)
+
+watch(showEdit, (visible) => {
+  if (!visible) {
+    // 关闭编辑弹窗时作废在途请求，防止旧响应污染下一次打开的话题池
+    editHashtagsSeq += 1
+    editHashtags.value = []
+    editHashtagLoading.value = false
+  }
+})
 const editingId = ref<number | null>(null)
 const editPlatform = ref('xiaohongshu')
 const editKeywords = ref<string[]>([])

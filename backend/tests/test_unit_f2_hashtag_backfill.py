@@ -90,3 +90,65 @@ def test_backfill_apply_is_idempotent_and_attributes_blogger(tmp_path):
         "SELECT seen_count FROM scraper_hashtags WHERE name='jk' AND platform='douyin'"
     ).fetchone()[0] == 1
     conn.close()
+
+
+def test_backfill_limit_advances_across_runs(tmp_path):
+    """--limit 必须先剔除已登记/无话题作品再截断，重复执行才能推进到后续作品。"""
+    db = _make_db(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO inspirations VALUES "
+        "('i4', 'douyin', 'https://www.douyin.com/note/789', '里香', 'f2:789#image1', "
+        "'#通勤', NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    first = bf.backfill(db, apply=True, limit=1)
+    assert first["selected_works"] == 1
+    assert first["works_written"] == 1
+    second = bf.backfill(db, apply=True, limit=1)
+    assert second["selected_works"] == 1
+    assert second["works_written"] == 1
+    assert second["works_skipped_existing"] == 1
+
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM f2_hashtag_works").fetchone()[0] == 2
+    conn.close()
+
+
+def test_backfill_failure_rolls_back_marker_and_can_retry(tmp_path):
+    """upsert 失败时 f2_hashtag_works 标记随事务回滚，重复执行可重试而非永久漏计。"""
+    db = _make_db(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TRIGGER fail_tag BEFORE INSERT ON scraper_hashtags "
+        "WHEN NEW.name = '穿搭' BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    )
+    conn.commit()
+    conn.close()
+
+    failed = bf.backfill(db, apply=True)
+    assert failed["errors"] == 1
+    assert failed["works_written"] == 0
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM f2_hashtag_works").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM scraper_hashtags").fetchone()[0] == 0
+    conn.execute("DROP TRIGGER fail_tag")
+    conn.commit()
+    conn.close()
+
+    retried = bf.backfill(db, apply=True)
+    assert retried["errors"] == 0
+    assert retried["works_written"] == 1
+    assert retried["hashtags_saved"] == 2
+
+
+def test_main_returns_nonzero_when_errors(tmp_path, monkeypatch):
+    db = _make_db(tmp_path)
+    monkeypatch.setattr(
+        bf,
+        "backfill",
+        lambda *_args, **_kwargs: {"errors": 1, "apply": True},
+    )
+    assert bf.main(["--apply", "--db", str(db)]) == 1
