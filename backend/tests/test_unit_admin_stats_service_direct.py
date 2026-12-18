@@ -765,7 +765,78 @@ async def test_integrity_check_python_healthy_library(client, monkeypatch):
     assert result["orphan_files"] == []
     assert result["orphan_count"] == 0
     assert result["orphan_total_size_bytes"] == 0
+    assert result["size_mismatches"] == []
+    assert result["hash_mismatches"] == []
+    assert result["verify_hash"] is False
     assert result["trash_invariants"] == []
+
+
+async def test_integrity_check_python_verify_hash_detects_mismatches(client, monkeypatch):
+    """Python 回退的深度校验：大小不一致与 SHA-256 不一致都能检出。"""
+    import hashlib
+
+    from app.services import storage_audit_service
+
+    async def _unavailable(_paths):
+        return None
+
+    monkeypatch.setattr(storage_audit_service, "run_storage_audit", _unavailable)
+
+    _write("images/good.jpg", b"hello")
+    _write("images/size_bad.jpg", b"123456")
+    _write("images/hash_bad.jpg", b"tampered")
+    good_sha = hashlib.sha256(b"hello").hexdigest()
+    bad_sha = hashlib.sha256(b"original").hexdigest()
+    good = _insp(
+        file_path="images/good.jpg", file_size=5, content_hash=good_sha
+    )
+    size_bad = _insp(file_path="images/size_bad.jpg", file_size=999, content_hash=None)
+    hash_bad = _insp(
+        file_path="images/hash_bad.jpg", file_size=8, content_hash=bad_sha
+    )
+    await _add(good, size_bad, hash_bad)
+
+    async with async_session() as db:
+        result = await stats.integrity_check(db, verify_hash=True)
+
+    assert result["scanner"] == "python"
+    assert result["verify_hash"] is True
+    assert [m["file_path"] for m in result["size_mismatches"]] == ["images/size_bad.jpg"]
+    assert result["size_mismatch_count"] == 1
+    assert result["size_mismatches"][0]["expected_bytes"] == 999
+    assert result["size_mismatches"][0]["actual_bytes"] == 6
+    assert [m["file_path"] for m in result["hash_mismatches"]] == ["images/hash_bad.jpg"]
+    assert result["hash_mismatch_count"] == 1
+    assert result["hash_mismatches"][0]["expected"] == bad_sha
+    assert result["hash_mismatches"][0]["actual"] == hashlib.sha256(b"tampered").hexdigest()
+
+
+async def test_integrity_check_verify_hash_bypasses_cache(client, monkeypatch):
+    """深度校验结果不写入/不命中 30s 缓存，避免文件原地改写后返回过期健康结论。"""
+    from app.services import storage_audit_service
+
+    stats.clear_admin_scan_caches()
+    calls: list[bool] = []
+
+    async def fake_audit(paths, *, verify_hash=False):
+        calls.append(verify_hash)
+        return {"missing": [], "orphans": []}
+
+    monkeypatch.setattr(storage_audit_service, "run_storage_audit", fake_audit)
+    _write("images/a.jpg", b"abc")
+    insp = _insp(file_path="images/a.jpg", file_size=3)
+    await _add(insp)
+
+    async with async_session() as db:
+        normal = await stats.integrity_check(db)
+        deep1 = await stats.integrity_check(db, verify_hash=True)
+        deep2 = await stats.integrity_check(db, verify_hash=True)
+
+    assert normal["verify_hash"] is False
+    assert deep1["verify_hash"] is True
+    assert deep2["verify_hash"] is True
+    # 普通路径 1 次（浅扫描）+ 深度路径 2 次（不命中缓存）
+    assert calls == [False, True, True]
 
 
 # ═══════════════════════════════════════════════════════════════

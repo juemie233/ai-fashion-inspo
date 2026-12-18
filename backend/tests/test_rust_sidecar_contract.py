@@ -297,3 +297,60 @@ async def test_export_zip_via_real_binary_contract(
         assert "manifest.csv" in names and "README.md" in names
         assert any(name.startswith("0001_") for name in names)
         assert archive.read("manifest.csv") == b"id,author\n"
+
+
+async def test_storage_audit_verify_hash_with_real_binary(
+    worker_bin: Path, audit_bin: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实存储审计的 --hash 深度校验：大小/哈希不一致都能被 Rust 报出。"""
+    root = settings.storage_root
+    images = root / "images"
+    images.mkdir(parents=True, exist_ok=True)
+    good = images / "_contract_hash_good.bin"
+    bad = images / "_contract_hash_bad.bin"
+    sized = images / "_contract_hash_size.bin"
+    good.write_bytes(b"good-content")
+    bad.write_bytes(b"tampered-content")
+    sized.write_bytes(b"12345")
+    good_sha = hashlib.sha256(b"good-content").hexdigest()
+    original_sha = hashlib.sha256(b"expected-content").hexdigest()
+    monkeypatch.setattr(settings, "media_worker_bin", str(worker_bin))
+    try:
+        report = await storage_audit_service.run_storage_audit(
+            [
+                {
+                    "path": "images/_contract_hash_good.bin",
+                    "size": good.stat().st_size,
+                    "sha256": good_sha,
+                },
+                {
+                    "path": "images/_contract_hash_bad.bin",
+                    "size": bad.stat().st_size,
+                    "sha256": original_sha,
+                },
+                {
+                    "path": "images/_contract_hash_size.bin",
+                    "size": 999,
+                },
+            ],
+            verify_hash=True,
+        )
+    finally:
+        for path in (good, bad, sized):
+            path.unlink(missing_ok=True)
+
+    assert report is not None
+    assert report["size_mismatches"] == [
+        {
+            "path": "images/_contract_hash_size.bin",
+            "expected": 999,
+            "actual": 5,
+        }
+    ]
+    assert report["hash_mismatches"] == [
+        {
+            "path": "images/_contract_hash_bad.bin",
+            "expected": original_sha,
+            "actual": hashlib.sha256(b"tampered-content").hexdigest(),
+        }
+    ]

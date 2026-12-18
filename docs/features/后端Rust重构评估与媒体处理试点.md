@@ -302,6 +302,20 @@ ZIP 输出大小与条目名完全一致。
 - 管理页完整性卡片显示「Rust 加速 / Python 扫描」来源；
 - 下一步不再扩 pHash/PDF；如需继续 Rust，优先把 ZIP 的 100 张阈值按真实规模调优。
 
+### 深度校验（2026-12-18 接入）
+
+- `GET /api/admin/integrity-check?verify_hash=true` 为深度校验：
+  - Python 生成 manifest 时带上素材主文件的 `size`（`file_size`）与 `sha256`
+    （`content_hash`，仅 64 位十六进制值），Rust 以 `--hash` 开启 rayon 并行 SHA-256；
+  - 响应新增 `size_mismatches` / `size_mismatch_count`、`hash_mismatches` /
+    `hash_mismatch_count`、`verify_hash`；不一致条目带 `inspiration_ids` 映射；
+  - 未配置 sidecar 时 Python 回退同样校验大小与 SHA-256；
+  - 深度校验结果**不走 30s 缓存**（文件原地改写不改目录 mtime，缓存会给出过期健康结论）；
+  - 默认关闭（读全量文件体积大），前端可后续按需加「深度校验」入口。
+- 备份前预检支持 `--verify-hash`（`BACKUP_PREFLIGHT_VERIFY_HASH=1` 时由
+  `backup_data.sh` 透传）；不一致计数写入 `.integrity_preflight.json` 并在 manifest
+  `warnings` 告警（仍只告警、不阻断备份）。
+
 已合并到 `master`，后续在 `master` 维护。
 
 ## 12. 代码统计中的 Rust

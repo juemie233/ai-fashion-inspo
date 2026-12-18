@@ -62,6 +62,26 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-18｜本地门禁：Rust 存储深度校验新增静默 except 未记录日志
+
+- **运行**：本地 `bash scripts/ci/test.sh --no-cache`（Rust 深度校验接入批次，无远端 run 链接）。
+- **失败 job/step**：后端 pytest 日常集；`FAILED tests/test_logging_conventions.py::test_静默except必须分类记录`。
+- **根因**：新增 `_safe_nonneg_int` 的非法数值转换 except 与 `_find_missing` 中 `stat()` 的 `OSError` 分支直接 `return 0` / `continue`，未记录分类日志。
+- **修复**：两处改为 `except ... as exc` 并补 `logger.debug` 分类说明；复跑日志规范与相关测试通过。
+- **验证**：后端全量 pytest（5414 passed）、覆盖率与关键模块地板、ruff/vulture/mypy、文档生成物/漂移、脚本规范均通过；`bash scripts/ci/test.sh --no-cache` 退出码 0。
+- **防复发**：新增 except 分支按约定写 `logger.debug`/`logger.exception`；新模块/新 helper 开发完尽早跑全量后端 pytest（日志约定是 AST 静态扫描，只跑单个新测试发现不了）。
+
+### 2026-12-18｜本地门禁（环境/并发）：并行会话合入 + 本机真实库跨分支迁移 + 仓库根 `CON`
+
+- **运行**：本地 `bash scripts/ci/test.sh --no-cache`（Rust 深度校验批次，无远端 run 链接）。
+- **失败现象**：
+  1. 一次运行在 coverage 阶段报 `app/routers/generate.py 69.92% < 95.0%`（测试数 5403），随后确认并行会话正在把 Qwen4 图生图提交合入当前分支，测试收集与覆盖率在提交切换过程中不完整；
+  2. 一次运行第 6 项「库结构漂移」报 `Can't locate revision identified by 'f2a3b4c5d6e7'`：本机真实库仍带另一分支 garment 的迁移版本，当前分支无该迁移；
+  3. 仓库根两次出现未跟踪文件 `CON`（内容为 git 凭据提示），触发无法识别文件保守全量。
+- **根因**：均为环境/并发原因，不是本批代码回归。
+- **修复/验证**：等待并行提交落盘后重跑；不改动真实库，使用临时库（`ALEMBIC_DB_URL` + `alembic upgrade head`）运行第 6 项；删除 `CON` 残留。最终门禁退出码 0（7/16 项，按改动范围裁剪）。
+- **防复发**：同一仓库多会话时避免同时改/提交；切分支后门禁第 6 项按临时库验证并保留真实库；不在仓库根产生 Windows 保留名文件，门禁失败先检查 `git status`。
+
 ### 2026-12-18｜本地门禁：Qwen4 视觉接口新增导出类型触发死代码基线
 
 - **运行**：本地 `bash scripts/ci/test.sh --files=<Qwen4 图生图接入文件> --no-cache`（无远端 run 链接）。

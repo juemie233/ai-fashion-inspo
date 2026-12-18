@@ -11,6 +11,8 @@ Rust 成功映射 DB 素材 ID 的用例已由 ``tests/test_trash.py`` 的
 ``test_integrity_check_maps_rust_report`` 覆盖，这里不重复。
 """
 
+import sqlite3
+
 import pytest
 
 from app.config import settings
@@ -126,6 +128,71 @@ async def test_integrity_check_rust_missing_without_db_mapping(client, upload, m
     assert body["missing_count"] == 1
     assert body["missing_files"] == [
         {"file_path": "images/not-in-db.jpg", "inspiration_ids": []}
+    ]
+
+
+async def test_integrity_check_verify_hash_passes_manifest_and_maps_mismatches(
+    client, upload, monkeypatch
+):
+    """verify_hash=true：manifest 带 size/sha256 并传 verify_hash=True；报告映射不一致。"""
+    insp_id = upload().json()["id"]
+    file_path = client.get(f"/api/inspirations/{insp_id}").json()["file_path"]
+    sha = "a" * 64
+    conn = sqlite3.connect(str(settings.storage_root.parent / "fashion_inspo.db"))
+    try:
+        conn.execute(
+            "UPDATE inspirations SET file_size = ?, content_hash = ? WHERE id = ?",
+            (123, sha, insp_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    captured: dict = {}
+
+    async def fake_audit(entries, *, verify_hash=False):
+        captured["entries"] = entries
+        captured["verify_hash"] = verify_hash
+        return {
+            "missing": [],
+            "orphans": [],
+            "size_mismatches": [
+                {"path": file_path, "expected": 123, "actual": 100},
+                {"path": 123, "expected": 1, "actual": 2},
+            ],
+            "hash_mismatches": [
+                {"path": file_path, "expected": sha, "actual": "b" * 64},
+                {"path": "images/dirty.jpg", "expected": 1, "actual": "b" * 64},
+            ],
+        }
+
+    monkeypatch.setattr(storage_audit_service, "run_storage_audit", fake_audit)
+
+    resp = client.get("/api/admin/integrity-check?verify_hash=true")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert captured["verify_hash"] is True
+    entries = {item["path"]: item for item in captured["entries"]}
+    assert entries[file_path] == {"path": file_path, "size": 123, "sha256": sha}
+    assert body["scanner"] == "rust"
+    assert body["verify_hash"] is True
+    assert body["size_mismatch_count"] == 1
+    assert body["size_mismatches"] == [
+        {
+            "file_path": file_path,
+            "expected_bytes": 123,
+            "actual_bytes": 100,
+            "inspiration_ids": [insp_id],
+        }
+    ]
+    assert body["hash_mismatch_count"] == 1
+    assert body["hash_mismatches"] == [
+        {
+            "file_path": file_path,
+            "expected": sha,
+            "actual": "b" * 64,
+            "inspiration_ids": [insp_id],
+        }
     ]
 
 

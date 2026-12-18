@@ -263,17 +263,21 @@ async def test_near_duplicate_scan_backfill_visibility(client):
 
 
 def test_integrity_check_force_query_passthrough(client, monkeypatch):
-    """治理页「重新检查」按钮：force=true 透传到 service，默认 false。"""
+    """治理页「重新检查」按钮：force/verify_hash 透传到 service，默认均为 false。"""
     from app.services import admin_stats_service as stats
 
-    calls: list[bool] = []
+    calls: list[tuple[bool, bool]] = []
 
-    async def _fake(db, force=False):
-        calls.append(force)
-        return {"missing_files": [], "force": force}
+    async def _fake(db, force=False, verify_hash=False):
+        calls.append((force, verify_hash))
+        return {"missing_files": [], "force": force, "verify_hash": verify_hash}
 
     monkeypatch.setattr(stats, "integrity_check", _fake)
 
     assert client.get("/api/admin/integrity-check").json()["force"] is False
-    assert client.get("/api/admin/integrity-check?force=true").json()["force"] is True
-    assert calls == [False, True]
+    assert client.get("/api/admin/integrity-check?force=true").json()["verify_hash"] is False
+    assert (
+        client.get("/api/admin/integrity-check?verify_hash=true").json()["verify_hash"]
+        is True
+    )
+    assert calls == [(False, False), (True, False), (False, True)]

@@ -239,9 +239,15 @@ echo ""
 # ── 0. 备份前完整性预检（只读；不阻塞备份）──
 # 优先走 Rust storage-audit；未配置/失败自动回退 Python。预检发现问题只写告警，
 # 不因为源端本来就有缺失/孤立文件而拒绝备份。
+# 设置 BACKUP_PREFLIGHT_VERIFY_HASH=1 时额外比对 DB 中的 file_size/content_hash
+# （Rust 并行 SHA-256；会完整读一遍素材，耗时随体积增长，默认关闭）。
 PREFLIGHT_JSON="$DEST/.integrity_preflight.json"
+PREFLIGHT_ARGS=(--json "$PREFLIGHT_JSON")
+if [ "${BACKUP_PREFLIGHT_VERIFY_HASH:-0}" = "1" ]; then
+  PREFLIGHT_ARGS+=(--verify-hash)
+fi
 echo ">>> [0/5] 备份前存储完整性预检（只读）..."
-if python backend/scripts/storage_audit_preflight.py --json "$PREFLIGHT_JSON"; then
+if python backend/scripts/storage_audit_preflight.py "${PREFLIGHT_ARGS[@]}"; then
   echo "  预检报告: $PREFLIGHT_JSON"
 else
   echo "  ⚠ 预检未生成（不影响本次备份），manifest 会记录 warning"
@@ -580,6 +586,15 @@ else:
         warnings.append(
             f"备份前预检发现 {integrity_preflight['trash_invariant_count']} 条垃圾桶不变量违规"
         )
+    if integrity_preflight.get("verify_hash"):
+        if integrity_preflight.get("size_mismatch_count", 0):
+            warnings.append(
+                f"备份前深度预检发现 {integrity_preflight['size_mismatch_count']} 个文件大小与 DB 不一致"
+            )
+        if integrity_preflight.get("hash_mismatch_count", 0):
+            warnings.append(
+                f"备份前深度预检发现 {integrity_preflight['hash_mismatch_count']} 个文件 SHA-256 与 DB 不一致"
+            )
 
 # 5.1 数据库完整性
 db_path = os.path.join(dest, "fashion_inspo.db")

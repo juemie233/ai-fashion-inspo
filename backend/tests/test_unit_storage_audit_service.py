@@ -177,6 +177,50 @@ async def test_run_storage_audit_success_passes_manifest_and_cleans_tempdir(
     assert not temp_dir.exists()
 
 
+async def test_run_storage_audit_dict_entries_and_verify_hash(
+    audit_env, monkeypatch
+):
+    """深度模式：manifest 带上 size/sha256（非法值丢弃），并追加 --hash。"""
+    report = {"missing": [], "orphans": [], "size_mismatches": [], "hash_mismatches": []}
+    process = _FakeAuditProcess(report=report)
+    record = _install_fake_exec(monkeypatch, process)
+    sha = "A" * 64
+
+    result = await storage_audit_service.run_storage_audit(
+        [
+            {"path": "images/a.jpg", "size": 12, "sha256": sha},
+            {"path": "thumbnails/a.jpg"},
+            {"path": "images/bad.jpg", "size": -1, "sha256": "not-a-sha"},
+            {"path": "  "},
+            "videos/c.mp4",
+        ],
+        verify_hash=True,
+    )
+
+    assert result == report
+    assert record["manifest"] == {
+        "expected": [
+            {"path": "images/a.jpg", "size": 12, "sha256": sha.lower()},
+            {"path": "thumbnails/a.jpg"},
+            {"path": "images/bad.jpg"},
+            {"path": "videos/c.mp4"},
+        ]
+    }
+    assert record["argv"][-1] == "--hash"
+
+
+async def test_run_storage_audit_without_verify_hash_omits_flag(
+    audit_env, monkeypatch
+):
+    process = _FakeAuditProcess(report={"missing": [], "orphans": []})
+    record = _install_fake_exec(monkeypatch, process)
+
+    await storage_audit_service.run_storage_audit(["images/a.jpg"])
+
+    assert "--hash" not in record["argv"]
+    assert record["manifest"] == {"expected": [{"path": "images/a.jpg"}]}
+
+
 async def test_run_storage_audit_returns_none_when_binary_absent(tmp_path, monkeypatch):
     """未配置二进制时直接 None，绝不能起进程（回退由调用方负责）。"""
     monkeypatch.setattr(settings, "storage_root", tmp_path)

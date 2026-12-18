@@ -66,9 +66,19 @@ async def integrity_check(
             "默认 false 时命中缓存，返回结构不变"
         ),
     ),
+    verify_hash: bool = Query(
+        False,
+        description=(
+            "深度校验：比对 DB 中 file_size / content_hash（Rust sidecar 开启 --hash "
+            "并行校验；未配置 sidecar 时 Python 逐文件 SHA-256）。耗时随文件体积增长，"
+            "默认 false；开启时不走缓存"
+        ),
+    ),
 ) -> dict:
-    """数据完整性检查（缺文件 / 孤立文件）；默认短 TTL 缓存，force=true 强制重扫。"""
-    return await admin_stats_service.integrity_check(db, force=force)
+    """数据完整性检查（缺文件 / 孤立文件；可选深度校验大小与 SHA-256）；默认短 TTL 缓存。"""
+    return await admin_stats_service.integrity_check(
+        db, force=force, verify_hash=verify_hash
+    )
 
 
 @router.post("/cleanup-orphans")
