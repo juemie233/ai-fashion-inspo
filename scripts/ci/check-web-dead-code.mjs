@@ -53,7 +53,11 @@ try {
     shell: process.platform === 'win32',
   })
 } catch (e) {
-  raw = `${e.stdout ?? ''}${e.stderr ?? ''}`
+  // 工具执行失败必须判红：此前这里吞掉异常后 current 为空，会静默报告「0 条死代码」
+  // 直接通过——离线/网络抖动/ts-prune 自身报错都会让整道门禁失效。
+  console.error('[fail] ts-prune 执行失败，前端死代码检查无法完成（禁止静默通过）：')
+  console.error(`${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || String(e))
+  process.exit(1)
 }
 
 const current = new Set()

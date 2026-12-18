@@ -7,6 +7,7 @@
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -42,7 +43,13 @@ def test_classify_frontend_and_other_scopes():
     assert gate_scope.classify("browser-extension/background.js") == "browser_ext"
     assert gate_scope.classify("face-service/test_storage.py") == "face_service"
     assert gate_scope.classify("docs/overview/API参考.md") == "docs"
-    assert gate_scope.classify("scripts/ci/test.sh") == "scripts"
+    # 门禁实现/基线文件走独立 tag：强制全量，避免改某道门禁却不跑它守护的检查
+    assert gate_scope.classify("scripts/ci/test.sh") == "gate_impl"
+    assert gate_scope.classify("scripts/ci/tsprune-baseline.txt") == "gate_impl"
+    assert gate_scope.classify("backend/scripts/check_types.py") == "gate_impl"
+    # 普通脚本（非门禁实现）仍走轻量 scripts 作用域
+    assert gate_scope.classify("scripts/ops/status.py") == "scripts"
+    assert gate_scope.classify("backend/scripts/scraper_common.py") == "backend_scripts"
     assert gate_scope.classify(".github/workflows/ci.yml") == "ci_config"
     assert gate_scope.classify("CLAUDE.md") == "root_docs"
     assert gate_scope.classify(".gitignore") == "tooling"
@@ -108,8 +115,24 @@ def test_plan_docs_only_runs_docs_step():
 
 
 def test_plan_scripts_only_runs_ruff_and_script_check():
-    assert gate_scope.build_plan(["scripts/ci/test.sh"]).steps == {2, 7, 16}
+    assert gate_scope.build_plan(["scripts/ops/status.py"]).steps == {2, 7, 16}
     assert gate_scope.build_plan(["backend/scripts/x.py"]).steps == {2, 7, 16}
+
+
+def test_plan_gate_implementation_files_force_full_gate():
+    """改门禁实现/基线文件必须跑全量：否则改 check_types 却不跑 mypy。"""
+    for path in (
+        "scripts/ci/test.sh",
+        "scripts/ci/gate_scope.py",
+        "scripts/ci/tsprune-baseline.txt",
+        "scripts/ci/check-web-dead-code.mjs",
+        "scripts/data/gen_docs_from_code.py",
+        "backend/scripts/check_types.py",
+        "backend/scripts/check_module_coverage.py",
+    ):
+        plan = gate_scope.build_plan([path])
+        assert plan.steps == set(gate_scope.STEP_NAMES), path
+        assert plan.warnings, path
 
 
 def test_plan_unknown_file_falls_back_to_full_and_warns():
@@ -147,10 +170,20 @@ def test_github_outputs_backend_does_not_trigger_scripts_or_docs_jobs():
 
 
 def test_github_outputs_scripts_only_uses_light_scripts_job():
-    outputs = gate_scope.build_plan(["scripts/ci/test.sh"]).github_outputs()
+    outputs = gate_scope.build_plan(["scripts/ops/status.py"]).github_outputs()
 
     assert outputs["scripts"] is True
     assert outputs["backend"] is False
+
+
+def test_github_outputs_gate_impl_runs_all_jobs():
+    outputs = gate_scope.build_plan(["scripts/ci/test.sh"]).github_outputs()
+
+    assert outputs["full"] is True
+    assert outputs["backend"] is True
+    assert outputs["web"] is True
+    assert outputs["mobile"] is True
+    assert outputs["subprojects"] is True
 
 
 def test_github_outputs_docs_only_uses_docs_job():
@@ -206,3 +239,39 @@ def test_render_text_lists_run_and_skip_reasons():
 
 def test_self_test_passes():
     assert gate_scope.self_test() == 0
+
+
+def test_main_git_collect_failure_falls_back_to_full(monkeypatch, capsys):
+    """采集 git 改动失败绝不能变成空计划直接放行，必须保守回退全量 16 项。"""
+
+    def boom(**_kwargs):
+        raise RuntimeError("simulated git failure")
+
+    monkeypatch.setattr(gate_scope, "collect_changed_files", boom)
+    monkeypatch.setattr(gate_scope, "detect_base", lambda _explicit=None: "origin/master")
+
+    assert gate_scope.main(["--format=json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload["steps"]) == 16
+    assert all(step["run"] for step in payload["steps"])
+    assert payload["conservative"] is True
+    assert payload["empty"] is False
+
+
+def test_main_invalid_explicit_base_falls_back_to_full(monkeypatch, capsys):
+    """显式 --base 无效时不能退化成「只看工作区」；工作区干净就会静默通过。"""
+    called = {"collect": False}
+
+    def boom(**_kwargs):
+        called["collect"] = True
+        return []
+
+    monkeypatch.setattr(gate_scope, "detect_base", lambda _explicit=None: None)
+    monkeypatch.setattr(gate_scope, "collect_changed_files", boom)
+
+    assert gate_scope.main(["--base=does-not-exist", "--format=json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert called["collect"] is False
+    assert payload["conservative"] is True
+    assert all(step["run"] for step in payload["steps"])
+    assert any("指定的基准" in warning for warning in payload["warnings"])

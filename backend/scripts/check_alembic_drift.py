@@ -133,6 +133,23 @@ def main() -> int:
         )
         return 1
 
+    if "Can't locate revision identified by" in output:
+        print(
+            "[fail] 数据库记录的 alembic 版本在当前代码分支不存在"
+            "（常见于切换自含新迁移的分支后回到旧分支）：\n"
+            f"  {output.strip().splitlines()[-1] if output.strip() else '未知 revision'}\n"
+            "检查环境：如确为本机真实库，请确认当前分支是否应包含该迁移；"
+            "只想验证当前分支结构时可用临时库（见脚本顶部注释）。"
+        )
+        return 1
+
+    if "Detected" not in output:
+        # alembic check 本身报错（配置/连接/语法问题）：如实输出原始错误，
+        # 不要把「工具没跑起来」误报成「结构漂移」。
+        print(f"[fail] alembic check 执行失败（退出码 {result.returncode}）：")
+        print(output.strip() or "（无输出）")
+        return 1
+
     print("[fail] ORM 与数据库结构存在漂移，先生成并裁剪迁移再提交：")
     for line in output.splitlines():
         if "Detected" in line:

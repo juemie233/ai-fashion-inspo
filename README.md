@@ -257,7 +257,7 @@ chrome_debug_port: int = 9222
 ### 门禁与测试体系（10-20）
 
 - `scripts/ci/test.sh` 现在是 **16 项**门禁：ruff、pytest+覆盖率+关键模块地板、迁移链空库自检、ORM/库漂移、**脚本规范（`scripts/ci/check_scripts.py`：只读连接 + argparse 入口）**、vue-tsc、vitest+覆盖率、eslint、死代码基线、改动文件格式、移动端 tsc+jest+覆盖率、子项目测试、**文档生成物一致性（`scripts/data/gen_docs_from_code.py --check`）**、**文档漂移（`scripts/ci/check_docs_drift.py`）**；`--e2e` 为可选附加档。
-- **覆盖率棘轮** 67 → **69**（当前 70%）；**mypy 棘轮** 9 个模块（`check_types.py`）；**eslint 警告** 73 → 34（`--max-warnings 34`）；**死代码基线** 279 → **275** 条（`MAX_BASELINE` 上限，只降不升；跨平台路径归一化两次修正：`1b34a1c`、`8d74fd6`）。
+- **覆盖率棘轮** 67 → **69 → 82.9**（当前 82.9%，`precision=2`；CI 同步为 82.9% 并执行关键模块地板）；**mypy 棘轮** 16 个模块（`check_types.py`）；**eslint 警告** 73 → 34（`--max-warnings 34`）；**死代码基线** 279 → **275** 条（`MAX_BASELINE` 上限，只降不升；跨平台路径归一化两次修正：`1b34a1c`、`8d74fd6`）。
 - 测试补齐：垃圾桶服务层 10 条（覆盖率 30%→91%）、素材创建 8 条（48%→63%）、标签 CRUD/打标/更新 11 条（顺带修「归一化后重名」500）。
 
 ### 文档（10-20 ~ 10-21）

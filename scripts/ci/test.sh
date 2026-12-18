@@ -9,7 +9,7 @@
 #   bash scripts/ci/test.sh                 按改动范围执行（默认）
 #   bash scripts/ci/test.sh --all           强制全量 16 项（推送前/发版/大改）
 #   bash scripts/ci/test.sh --dry-run       只打印「本次会跑哪几项」，不执行
-#   bash scripts/ci/test.sh --base=<ref>    指定对比基准（默认 origin/master → origin/main → 工作区）
+#   bash scripts/ci/test.sh --base=<ref>    指定对比基准（默认 origin/master → origin/main → master → main；都找不到/无效时保守回退全量）
 #   bash scripts/ci/test.sh --staged        只看暂存区（pre-commit 场景）
 #   bash scripts/ci/test.sh --files=a,b     显式指定改动文件（排查/脚本化场景）
 #   bash scripts/ci/test.sh --cov           后端额外输出行级覆盖率报告（term-missing）
@@ -61,6 +61,7 @@ SLOW=0
 DRY_RUN=0
 NO_CACHE=0
 PLANNER_ARGS=()
+FORMAT_ARGS=()
 for arg in "$@"; do
   case "$arg" in
     --cov) COV="--cov" ;;
@@ -68,8 +69,21 @@ for arg in "$@"; do
     --e2e) RUN_E2E=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --no-cache) NO_CACHE=1 ;;
-    --all|--staged|--no-worktree) PLANNER_ARGS+=("$arg") ;;
-    --base=*|--files=*) PLANNER_ARGS+=("$arg") ;;
+    --all|--no-worktree) PLANNER_ARGS+=("$arg") ;;
+    --staged)
+      PLANNER_ARGS+=("$arg")
+      FORMAT_ARGS+=("--staged")
+      ;;
+    --base=*)
+      PLANNER_ARGS+=("$arg")
+      FORMAT_ARGS+=("${arg#--base=}")
+      ;;
+    --files=*)
+      PLANNER_ARGS+=("$arg")
+      IFS=',' read -r -a _fmt_files <<< "${arg#--files=}"
+      FORMAT_ARGS+=(--files "${_fmt_files[@]}")
+      unset _fmt_files
+      ;;
     *)
       echo "未知参数：$arg" >&2
       echo "支持：--all / --dry-run / --no-cache / --base=<ref> / --staged / --files=a,b / --cov / --slow / --e2e" >&2
@@ -87,13 +101,34 @@ fi
 # ── 运行锁：同一时刻只允许一个门禁 ─────────────────────────────────────
 # 两个并发门禁（常见于多个会话各自后台跑）会互相擦除 coverage 数据、抢 CPU，
 # 导致假红进而触发更多重跑；这里让后来者排队，把并发变成串行。
-LOCK_DIR="$ROOT/.git/dsh-gate.lock"
+# 状态目录放在 git 公共目录（linked worktree 的 `.git` 是文件而非目录，需用
+# `--git-common-dir` 定位真实的 git 目录；无法定位时退回系统临时目录）。
+GIT_COMMON_DIR="$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+if [[ -n "$GIT_COMMON_DIR" ]]; then
+  case "$GIT_COMMON_DIR" in
+    /*|[A-Za-z]:*) ;;
+    *) GIT_COMMON_DIR="$ROOT/$GIT_COMMON_DIR" ;;
+  esac
+fi
+if [[ -n "$GIT_COMMON_DIR" && -d "$GIT_COMMON_DIR" ]]; then
+  GATE_STATE_DIR="$GIT_COMMON_DIR"
+else
+  GATE_STATE_DIR="${TMPDIR:-/tmp}/fashion-inspo-gate-$(basename "$ROOT")"
+  mkdir -p "$GATE_STATE_DIR" 2>/dev/null || true
+fi
+LOCK_DIR="$GATE_STATE_DIR/dsh-gate.lock"
 GATE_LOCK_WAIT="${GATE_LOCK_WAIT:-900}"
 release_gate_lock() { rm -rf "$LOCK_DIR" 2>/dev/null || true; }
-trap release_gate_lock EXIT INT TERM
+trap release_gate_lock EXIT
+trap 'release_gate_lock; exit 130' INT
+trap 'release_gate_lock; exit 143' TERM
 acquire_gate_lock() {
   local waited=0 other_pid other_started now
   while true; do
+    if (( waited >= GATE_LOCK_WAIT )); then
+      echo "❌ 等待门禁锁超时（${GATE_LOCK_WAIT}s）；如确认无其他门禁在跑，可删除 $LOCK_DIR 后重试。" >&2
+      exit 3
+    fi
     if mkdir "$LOCK_DIR" 2>/dev/null; then
       echo "$$" > "$LOCK_DIR/pid"
       date +%s > "$LOCK_DIR/started"
@@ -105,6 +140,7 @@ acquire_gate_lock() {
     if [[ -z "$other_pid" ]]; then
       # mkdir 与写 pid 之间的瞬时窗口；2 秒后仍无 pid 视为崩溃残留
       sleep 2
+      waited=$((waited + 2))
       if [[ -z "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" ]]; then
         echo "⚠️ 清理无主门禁锁" >&2
         rm -rf "$LOCK_DIR"
@@ -125,10 +161,6 @@ acquire_gate_lock() {
     fi
     sleep 5
     waited=$((waited + 5))
-    if (( waited >= GATE_LOCK_WAIT )); then
-      echo "❌ 等待门禁锁超时（${GATE_LOCK_WAIT}s）；如确认无其他门禁在跑，可删除 $LOCK_DIR 后重试。" >&2
-      exit 3
-    fi
     # 对方 bash 已退出却来不及清理锁（被强杀/断电/测试场景）：直接清理。
     # 锁里存的是 bash 自己的 MSYS pid，kill -0 可靠，且持有者退出后 pid 不会
     # 在几秒内被复用，因此不必等 5 分钟。
@@ -141,10 +173,10 @@ acquire_gate_lock() {
 }
 acquire_gate_lock
 
-if ! PLAN_OUT="$("$PY" "$ROOT/scripts/ci/gate_scope.py" --format=bash ${PLANNER_ARGS[@]+"${PLANNER_ARGS[@]}"} 2>&1)"; then
-  # 识别失败时宁可贵一点也要跑全：门禁的价值是拦住问题，不是省时间
+if ! PLAN_OUT="$("$PY" "$ROOT/scripts/ci/gate_scope.py" --format=bash ${PLANNER_ARGS[@]+"${PLANNER_ARGS[@]}"})"; then
+  # 识别失败时宁可贵一点也要跑全：门禁的价值是拦住问题，不是省时间。
+  # 注意不合并 stderr：stderr 只用于终端报错，不能混进下面 eval 的文本。
   echo "⚠️ 改动范围识别失败，回退全量门禁：" >&2
-  echo "$PLAN_OUT" >&2
   PLAN_OUT="$("$PY" "$ROOT/scripts/ci/gate_scope.py" --all --format=bash)"
 fi
 eval "$PLAN_OUT"
@@ -193,7 +225,7 @@ if [[ "${GATE_RUN_COUNT:-16}" == "0" ]]; then
 fi
 
 # ── 同状态缓存：完全相同的改动内容 + 计划 + 门禁实现 → 上次全过则秒过 ──────
-CACHE_FILE="$ROOT/.git/dsh-gate-cache.key"
+CACHE_FILE="$GATE_STATE_DIR/dsh-gate-cache.key"
 CACHE_KEY=""
 if [[ "${GATE_FULL:-0}" != "1" && "$NO_CACHE" != "1" ]]; then
   PLAN_SIG=""
@@ -251,7 +283,7 @@ if step_enabled 2; then
   cd "$ROOT/backend"
   # 脚本目录也纳入：2026-10-28 在 fetch_xhs_following.py 里发现「def 被注释吞掉」的
   # 真损坏（模块能导入、函数却不存在），正是「脚本不 lint」才会潜伏下来的问题
-  "$PY" -m ruff check app scripts ../scripts
+  "$PY" -m ruff check app scripts ../scripts --exclude ../scripts/archive
 else
   skip_step 2
 fi
@@ -334,7 +366,7 @@ fi
 if step_enabled 12; then
   run_header 12 "前端格式（只查改动文件）"
   cd "$ROOT"
-  node scripts/ci/check-web-format.mjs
+  node scripts/ci/check-web-format.mjs ${FORMAT_ARGS[@]+"${FORMAT_ARGS[@]}"}
 else
   skip_step 12
 fi
@@ -345,7 +377,8 @@ if step_enabled 13; then
   # 移动端没有独立的 lint 脚本，类型检查用 tsc；测试含「非 <Text> 节点下不许有裸字符串」
   # 的断言，专门防只有原生 RN 才会拦的白屏（见 CLAUDE.md）
   node node_modules/typescript/bin/tsc --noEmit
-  node node_modules/jest/bin/jest.js --ci --coverage
+  # 与 CI 一致固定 UTC：移动端有按 UTC 字面量写的断言，本地 +08:00 会掩盖问题
+  TZ=UTC node node_modules/jest/bin/jest.js --ci --coverage
 else
   skip_step 13
 fi
@@ -354,9 +387,15 @@ if step_enabled 14; then
   run_header 14 "子项目最低测试（浏览器插件 / 人脸子服务）"
   cd "$ROOT"
   node --test browser-extension/test-extract-images.mjs
+  FACE_PY=""
   if [[ -x "$ROOT/face-service/.venv/Scripts/python.exe" ]]; then
+    FACE_PY="$ROOT/face-service/.venv/Scripts/python.exe"
+  elif [[ -x "$ROOT/face-service/.venv/bin/python" ]]; then
+    FACE_PY="$ROOT/face-service/.venv/bin/python"
+  fi
+  if [[ -n "$FACE_PY" ]]; then
     cd "$ROOT/face-service"
-    .venv/Scripts/python.exe -m unittest -q test_storage.py
+    "$FACE_PY" -m unittest -q test_storage.py
   else
     echo "[skip] face-service/.venv 不存在；CI 的 subprojects job 会覆盖该测试"
   fi

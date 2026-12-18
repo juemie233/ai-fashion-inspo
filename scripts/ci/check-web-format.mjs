@@ -9,6 +9,7 @@
  * 用法：
  *   node scripts/ci/check-web-format.mjs                 # 检查未提交改动 + 相对 origin/master 的改动
  *   node scripts/ci/check-web-format.mjs origin/master   # 指定基线分支
+ *   node scripts/ci/check-web-format.mjs --staged        # 只查暂存区改动
  *   node scripts/ci/check-web-format.mjs --files a.vue b.ts   # 只查指定文件（排查用）
  *
  * 退出码：0=通过或无文件；1=有文件未格式化（打印文件名与 prettier 建议）。
@@ -23,14 +24,38 @@ const PRETTIER = path.join(ROOT, 'web/node_modules/prettier/bin/prettier.cjs')
 const EXT = new Set(['.ts', '.tsx', '.vue', '.js', '.mjs', '.cjs', '.css', '.json', '.md'])
 
 const argv = process.argv.slice(2)
-const filesFlag = argv.indexOf('--files')
+let filesCandidate = null
+let staged = false
+let explicitBase = null
+for (let i = 0; i < argv.length; i += 1) {
+  const arg = argv[i]
+  if (arg === '--files') {
+    filesCandidate = []
+    while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+      i += 1
+      filesCandidate.push(argv[i])
+    }
+    continue
+  }
+  if (arg === '--staged') {
+    staged = true
+    continue
+  }
+  if (arg.startsWith('-')) continue
+  explicitBase = arg
+}
 
 function git(args) {
-  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' })
+  // core.quotepath=false：中文路径直接输出 UTF-8，避免被转义成 "\346\226\207"
+  // 后无法匹配 web/src 前缀而漏检
+  return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  })
 }
 
 /** 收集「文件变更」候选：未提交（含暂存/未跟踪）+ 相对基线的已提交改动。 */
-function changedFiles(base) {
+function changedFiles(base, onlyStaged) {
   const out = new Set()
   const add = (text) =>
     text
@@ -39,6 +64,10 @@ function changedFiles(base) {
       .filter(Boolean)
       .forEach((l) => out.add(l))
 
+  if (onlyStaged) {
+    add(git(['diff', '--cached', '--name-only', '--diff-filter=ACMR']))
+    return [...out]
+  }
   try {
     add(git(['diff', '--name-only', '--diff-filter=ACMR', 'HEAD']))
   } catch {
@@ -53,6 +82,11 @@ function changedFiles(base) {
     try {
       add(git(['diff', '--name-only', '--diff-filter=ACMR', `${base}...HEAD`]))
     } catch {
+      if (explicitBase) {
+        // 显式指定的基线解析失败不能静默跳过，否则 CI/手动基线写错会放行
+        console.error(`[fail] 指定的基线 ${base} 不存在或无法解析（或浅克隆）`)
+        process.exit(1)
+      }
       console.log(`[skip] 基线 ${base} 不存在（或浅克隆），只检查未提交改动`)
     }
   }
@@ -60,11 +94,11 @@ function changedFiles(base) {
 }
 
 let candidates
-if (filesFlag >= 0) {
-  candidates = argv.slice(filesFlag + 1)
+if (filesCandidate !== null) {
+  candidates = filesCandidate
 } else {
-  const base = argv.find((a) => !a.startsWith('-')) || 'origin/master'
-  candidates = changedFiles(base)
+  const base = explicitBase || 'origin/master'
+  candidates = changedFiles(base, staged)
 }
 
 const target = candidates

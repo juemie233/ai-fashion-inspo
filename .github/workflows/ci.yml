@@ -6,18 +6,20 @@ name: CI
 #   changes job 先算「这次改了哪几类文件」，其余 job 只在命中时运行。
 #   - 只改后端 → backend job；只改前端 → web job；只改 docs → docs job；
 #   - 只改 scripts/ 或 .github/ → 轻量 scripts job（不装后端依赖）；
+#   - 改门禁实现/基线文件（gate_impl）→ 回退全量（所有 job 照常执行）；
 #   - 无法识别的文件 / 识别失败 → 回退全量（安全兜底）。
 #   完全没命中任何 job 的改动（如只改 README）只跑 changes job，整体为绿。
 #
 # Job 分工：
 #   changes     改动范围识别（scripts/ci/gate_scope.py，本地门禁同一份逻辑）
-#   backend     ruff 零告警 + vulture + mypy 棘轮 + 迁移链自检 + 脚本规范
-#               + pytest 全量 + 覆盖率棘轮（≥82.9%）+ 关键模块地板
-#               + 文档生成物一致性（API参考 / 数据模型 / 配置项参考）+ 文档漂移（手写文档引用的路径/端点）
-#   web         ESLint（棘轮）+ vitest + vue-tsc + 死代码基线（ts-prune，只拦新增）
+#   backend     ruff 零告警 + vulture + mypy 棘轮 + 迁移链自检 + 库结构漂移（临时库）
+#               + 脚本规范 + pytest 全量 + 覆盖率棘轮（≥82.9%）+ 关键模块覆盖率地板
+#               + 文档生成物一致性（API参考 / 数据模型 / 配置项参考）
+#   web         ESLint（棘轮）+ 前端格式（改动文件）+ vitest + vue-tsc + 死代码基线（ts-prune，只拦新增）
 #   mobile      tsc 类型检查 + jest-expo 单测（含「非 <Text> 节点下不许有裸字符串」断言）
 #   subprojects browser-extension 纯函数测试 / face-service 存储层测试（按改动拆分）
-#   docs        docs/ 改动但后端未动时，只校验文档生成物与文档漂移（纯 AST/正则，秒级）
+#   docs        docs/ 改动但后端未动时，校验文档生成物（纯 AST，秒级）
+#   docs-drift  文档漂移（路径 / 端点 / 链接 / 索引 / 状态），任何非空改动都跑（纯正则，秒级）
 #   scripts     scripts/ 或 .github/ 改动时，只跑脚本规范 + ruff + 门禁计划自检
 #
 # 任何一步失败即标红，把「人肉漏检」变成「机器必抓」。
@@ -28,7 +30,7 @@ name: CI
 #
 # ⚠️ 只有 GitHub 镜像会触发本工作流：`origin` 指向 gitee，gitee 侧没有 CI。
 # 推送 gitee 前请先在本地跑 `bash scripts/ci/test.sh`（默认按改动裁剪）——
-# 那是唯一能在推送前拦住问题的门。发版/大改前建议 `--all` 跑满 15 项。
+# 那是唯一能在推送前拦住问题的门。发版/大改前建议 `--all` 跑满 16 项。
 #
 # 开发阶段约定：项目当前仅在本地运行（npm run dev + uvicorn），尚未进入
 # 部署阶段，CI 不做产物构建（vite build）——只保留能抓问题的 lint / 类型
@@ -59,6 +61,7 @@ jobs:
       docs: ${{ steps.plan.outputs.docs }}
       scripts: ${{ steps.plan.outputs.scripts }}
       full: ${{ steps.plan.outputs.full }}
+      empty: ${{ steps.plan.outputs.empty }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -100,6 +103,9 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 需要 base commit 才能按改动文件检查 Prettier 格式
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -108,10 +114,28 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: 安装依赖
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: ESLint
         run: npm run lint
+
+      - name: 前端格式（改动文件）
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE="$(git rev-parse HEAD^ 2>/dev/null || git rev-parse HEAD)"
+          fi
+          # 强推等场景可能取不到 before 提交：退回到可用基准，避免格式检查因基线失效误红
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            BASE="$(git rev-parse origin/master 2>/dev/null || git rev-parse HEAD^ 2>/dev/null || git rev-parse HEAD)"
+          fi
+          node scripts/ci/check-web-format.mjs "$BASE"
 
       - name: 单元测试 + 覆盖率（vitest）
         run: npm run test:coverage
@@ -191,7 +215,7 @@ jobs:
 
       # 后端 lint：与本地 `scripts/ci/test.sh` 同一道门禁（存量已于 2026-10 清零）
       - name: ruff（零告警：app + 脚本目录）
-        run: python -m ruff check app scripts ../scripts
+        run: python -m ruff check app scripts ../scripts --exclude ../scripts/archive
 
       # 后端死代码：置信度 80 下必须 0 条（2026-10 已清零，见 docs/archive/代码检查.md）
       - name: vulture（死代码）
@@ -205,6 +229,15 @@ jobs:
       # 迁移链自检：临时空库 → `alembic upgrade head` → 结构必须与 ORM 一致。
       - name: 迁移链自检（空库 → 与 ORM 一致）
         run: python scripts/check_fresh_migrations.py
+
+      # 库结构漂移：CI 无本地真实库，用临时库跑完整迁移后校验 ORM 与部分索引谓词
+      - name: 库结构漂移（临时库：ORM + 部分索引谓词）
+        env:
+          ALEMBIC_DB_URL: sqlite:////tmp/ci.db
+        run: |
+          rm -f /tmp/ci.db /tmp/ci.db-wal /tmp/ci.db-shm
+          python -m alembic upgrade head
+          python scripts/check_alembic_drift.py
 
       # 脚本目录的静态守卫：只读用途的 sqlite 连接必须 mode=ro，入口必须用 argparse。
       # ⚠️ 必须显式指定工作目录：本 job 默认 `working-directory: backend`，
@@ -221,17 +254,18 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python scripts/data/gen_docs_from_code.py --check
 
-      # 手写文档漂移：文档里写的仓库路径 / HTTP 端点必须能在代码里解析出来
-      - name: 文档漂移（手写文档引用的路径 / 端点）
-        working-directory: ${{ github.workspace }}
-        run: python scripts/ci/check_docs_drift.py
+      # 手写文档漂移由独立 docs-drift job 全量检查（所有 job 共享同一道门禁）
 
       # 覆盖率是**棘轮底线**（只能往上调）：测试被误删/跳过时这里会红。
       - name: pytest 全量 + 覆盖率棘轮（≥82.9%）
         run: |
-          python -m pytest -q --tb=long --cov --cov-fail-under=82 \
+          python -m pytest -q --tb=long --cov --cov-fail-under=82.9 \
             --cov-report=term:skip-covered 2>&1 | tee pytest.log
           exit ${PIPESTATUS[0]}
+
+      # 关键模块覆盖率地板：与本地 test.sh 第 1 步一致，防全局均值掩盖薄弱模块
+      - name: 关键模块覆盖率地板
+        run: python scripts/check_module_coverage.py
 
       # 失败时把完整 pytest 输出上传为 artifact，便于下载排查
       - name: 上传 pytest 日志
@@ -288,7 +322,7 @@ jobs:
           python -m unittest -q test_storage.py
 
   docs:
-    name: 文档（生成物 + 漂移，docs-only 改动）
+    name: 文档（生成物一致性，docs-only 改动）
     needs: changes
     if: always() && needs.changes.outputs.docs != 'false'
     runs-on: ubuntu-latest
@@ -297,11 +331,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      # 生成器是纯 AST、漂移检查是纯正则（都不 import app），因此不需要装后端依赖
+      # 生成器是纯 AST（不 import app），因此不需要装后端依赖
       - name: 文档生成物一致性（API / 数据模型 / 配置项）
         run: python scripts/data/gen_docs_from_code.py --check
 
-      - name: 文档漂移（手写文档引用的路径 / 端点）
+  docs-drift:
+    name: 文档漂移（全量检查）
+    needs: changes
+    # 本地门禁对所有非空改动都会跑第 16 项；CI 放在独立 job，避免 web/mobile/
+    # subprojects/scripts 改动时漏检（changes job 失败导致 outputs 为空时也照常执行）
+    if: always() && needs.changes.outputs.empty != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 文档漂移（路径 / 端点 / 链接 / 索引 / 状态）
         run: python scripts/ci/check_docs_drift.py
 
   scripts:
@@ -314,12 +360,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: 安装 ruff（脚本目录 lint 用，不装后端运行依赖）
-        run: python -m pip install --upgrade pip ruff
+      - name: 安装 ruff（版本与 backend/requirements-dev.txt 一致，不装后端运行依赖）
+        run: python -m pip install --upgrade pip "$(grep -E '^ruff==' backend/requirements-dev.txt)"
       - name: 脚本规范（只读连接 / CLI 入口）
         run: python scripts/ci/check_scripts.py
       - name: 门禁计划自检
         run: python scripts/ci/gate_scope.py --self-test
       - name: ruff（scripts + backend/scripts）
         working-directory: backend
-        run: python -m ruff check scripts ../scripts
+        run: python -m ruff check scripts ../scripts --exclude ../scripts/archive

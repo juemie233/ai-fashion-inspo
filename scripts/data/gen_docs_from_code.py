@@ -33,8 +33,12 @@ CONFIG_PY = BACKEND_APP / "config.py"
 OUT_CONFIG = ROOT / "docs" / "overview" / "配置项参考.md"
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
-# ai_* 子路由无前缀，统一挂在 /api/ai 下（见 routers/ai.py 的 include_router）
-AI_PREFIX = "/api/ai"
+ROUTERS_DIR = ROUTERS
+MAIN_PY = BACKEND_APP / "main.py"
+INCLUDE_RE = re.compile(
+    r"(?P<outer>\w+)\.include_router\(\s*(?P<mod>\w+)\.(?P<var>\w+)"
+    r"(?:\s*,\s*prefix\s*=\s*[\"'](?P<prefix>[^\"']*)[\"'])?"
+)
 
 
 def _docline(node: ast.AST) -> str:
@@ -66,8 +70,44 @@ def _router_prefixes(tree: ast.Module) -> dict[str, str]:
     return out
 
 
+def _enclosing_prefixes() -> dict[str, str]:
+    """解析 include_router 聚合链，返回 模块 stem → 外层附加前缀。
+
+    从 `main.py` 与各 router 文件的 `xxx.include_router(mod.var, prefix=...)`
+    迭代传播（父级外层前缀 + 父 router 自身前缀 + include 参数前缀）。取代原先
+    硬编码 `AI_PREFIX`，新增嵌套子路由或改挂载前缀时生成文档自动跟随代码。
+    """
+    decls: dict[str, dict[str, str]] = {}
+    edges: list[tuple[str, str, str, str]] = []
+    files = list(ROUTERS_DIR.glob("*.py"))
+    if MAIN_PY.exists():
+        files.append(MAIN_PY)
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        stem = "main" if path == MAIN_PY else path.stem
+        if stem == "main":
+            decls["main"] = {"app": ""}
+        else:
+            decls[stem] = _router_prefixes(tree)
+        for m in INCLUDE_RE.finditer(text):
+            edges.append((stem, m.group("outer"), m.group("mod"), m.group("prefix") or ""))
+
+    enclosing: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for parent, outer, child, arg_prefix in edges:
+            base = enclosing.get(parent, "") + decls.get(parent, {}).get(outer, "") + arg_prefix
+            if enclosing.get(child) != base:
+                enclosing[child] = base
+                changed = True
+    return enclosing
+
+
 def collect_api() -> list[tuple[str, str, list[tuple[str, str, str, str]]]]:
     """返回 [(模块名, 完整前缀, [(方法, 完整路径, 函数名, 说明)])]。"""
+    enclosing = _enclosing_prefixes()
     modules = []
     for path in sorted(ROUTERS.glob("*.py")):
         name = path.stem
@@ -75,9 +115,7 @@ def collect_api() -> list[tuple[str, str, list[tuple[str, str, str, str]]]]:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         prefixes = _router_prefixes(tree)
-
-        # 子路由（ai_* / quality_learner）挂在 /api/ai 之下；父级前缀由各自的 APIRouter 声明
-        extra = AI_PREFIX if (name.startswith("ai_") or name == "quality_learner") else ""
+        outer_prefix = enclosing.get(name, "")
 
         endpoints: list[tuple[str, str, str, str]] = []
         for node in ast.walk(tree):
@@ -96,12 +134,18 @@ def collect_api() -> list[tuple[str, str, list[tuple[str, str, str, str]]]]:
                 if dec.args and isinstance(dec.args[0], ast.Constant):
                     route = str(dec.args[0].value)
                 # 每个 router 变量用自己的前缀（face_scan 文件里 router 与 match_router 前缀不同）
-                full = extra + prefixes[router_obj] + route
+                full = outer_prefix + prefixes[router_obj] + route
                 method = "WS" if attr == "websocket" else attr.upper()
                 endpoints.append((method, full or "（根）", node.name, _docline(node)))
         if endpoints:
             shown = "、".join(
-                sorted({extra + p for p in prefixes.values() if p or extra})
+                sorted(
+                    {
+                        outer_prefix + p
+                        for p in prefixes.values()
+                        if outer_prefix + p
+                    }
+                )
             ) or "（无前缀）"
             modules.append((name, shown, endpoints))
     return modules
@@ -386,7 +430,9 @@ def main() -> int:
 
     api_md = render_api(collect_api())
     model_md = render_models(collect_models())
-    config_md = render_config(collect_settings())
+    setting_groups = collect_settings()
+    config_md = render_config(setting_groups)
+    has_ungrouped = any(group == "未分组" for group, _ in setting_groups)
 
     docs = ((OUT_API, api_md), (OUT_MODEL, model_md), (OUT_CONFIG, config_md))
     stale = []
@@ -409,6 +455,13 @@ def main() -> int:
             for p in stale:
                 print(f"过期：{p.relative_to(ROOT)}", file=sys.stderr)
             print("请重跑：python scripts/data/gen_docs_from_code.py", file=sys.stderr)
+            return 1
+        if has_ungrouped:
+            print(
+                "存在未匹配 CONFIG_GROUPS 的配置项（已归入「未分组」）；请先在 "
+                "scripts/data/gen_docs_from_code.py 的 CONFIG_GROUPS 登记对应分组",
+                file=sys.stderr,
+            )
             return 1
         print("文档与代码一致")
         return 0

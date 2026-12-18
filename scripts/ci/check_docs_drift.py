@@ -43,6 +43,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).resolve().parent / "docs_drift_allowlist.txt"
@@ -261,9 +262,11 @@ def find_broken_links(docs: list[Path]) -> list[str]:
     bad: list[str] = []
     for doc in docs:
         for tgt in extract_md_links(doc.read_text(encoding="utf-8", errors="replace")):
-            if tgt.startswith(("http://", "https://", "/")):
+            if tgt.startswith(("http://", "https://", "/", "mailto:")):
                 continue
-            if not path_in_clean_checkout((doc.parent / tgt).resolve()):
+            # Markdown 链接里的中文/空格可能被 URL 编码（%E6%96%87），按解码后的路径判断
+            resolved = (doc.parent / unquote(tgt)).resolve()
+            if not path_in_clean_checkout(resolved):
                 bad.append(f"{doc.relative_to(ROOT).as_posix()} -> {tgt}")
     return sorted(set(bad))
 
@@ -341,8 +344,8 @@ def load_allowlist() -> tuple[set[str], set[str], set[str], set[str], set[str]]:
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t")
-        if len(parts) < 3:
-            print(f"[warn] 豁免行格式不对（需 kind/claim/原因 三段）：{line}", file=sys.stderr)
+        if len(parts) < 3 or not parts[2].strip():
+            print(f"[warn] 豁免行格式不对（需 kind/claim/原因 三段且原因非空）：{line}", file=sys.stderr)
             continue
         kind, claim = parts[0].strip(), parts[1].strip()
         if kind == "path":
@@ -352,9 +355,9 @@ def load_allowlist() -> tuple[set[str], set[str], set[str], set[str], set[str]]:
         elif kind == "doc":
             docs.add(claim.replace("\\", "/"))
         elif kind == "index":
-            index_allow.add(claim)
+            index_allow.add(claim.replace("\\", "/"))
         elif kind == "status":
-            status_allow.add(claim)
+            status_allow.add(claim.replace("\\", "/"))
         else:
             print(f"[warn] 未知豁免类型 {kind}：{line}", file=sys.stderr)
     return paths, endpoints, docs, index_allow, status_allow

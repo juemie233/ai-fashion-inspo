@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 chcp 936 >nul
 
-rem 注意：本脚本只跑后端 pytest + 前端 vue-tsc/vitest；完整 13 项门禁用 bash scripts/ci/test.sh
+rem 注意：本脚本只跑后端 pytest + 前端 vue-tsc/vitest；完整 16 项门禁用 bash scripts/ci/test.sh
 rem ==============================================
 rem AI 穿搭素材库 — 一键运行自动化测试（Windows 批处理版）
 rem 用法: scripts\test.bat

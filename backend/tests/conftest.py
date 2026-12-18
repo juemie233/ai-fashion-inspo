@@ -29,6 +29,10 @@ for _sub in (
 # 否则测试会读写/清空真实 backend/storage/lancedb（历史事故：向量「几乎全部缺失」）
 os.environ["LANCEDB_DIR"] = f"{_TMP}/storage/lancedb"
 os.environ["API_KEY"] = ""  # 显式空值覆盖本机 backend/.env 的真实密钥；认证测试自行设置
+# 外部若设置了 ALEMBIC_DB_URL（如本地排查/临时库验证），alembic 会优先用它而不是
+# 测试临时库，导致测试库走 create_all、缺迁移里的 server_default 并污染真实排查库；
+# 测试一律以 DATABASE_URL 指向的临时库为准。
+os.environ.pop("ALEMBIC_DB_URL", None)
 
 atexit.register(lambda: shutil.rmtree(_TMP, ignore_errors=True))
 

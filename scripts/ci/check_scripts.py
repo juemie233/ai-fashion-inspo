@@ -48,8 +48,8 @@ PS1_DIRS = (ROOT / "scripts" / "ci",)
 
 CONNECT_RE = re.compile(r"(?:_?sqlite3)\.connect\(\s*([^)]*)\)")
 
-# `if __name__ == "__main__":` 之后到文件结尾视为入口块
-MAIN_BLOCK_RE = re.compile(r"^if __name__ == [\"']__main__[\"']:\s*$", re.M)
+# `if __name__ == "__main__":` 之后到文件结尾视为入口块（允许缩进与行尾注释）
+MAIN_BLOCK_RE = re.compile(r"^\s*if __name__ == [\"']__main__[\"']:\s*(?:#.*)?$", re.M)
 ARGV_INDEX_RE = re.compile(r"sys\.argv\s*\[")
 ARGV_SLICE_RE = re.compile(r"sys\.argv\s*\[\s*1\s*:\s*\]")
 

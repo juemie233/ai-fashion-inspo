@@ -80,7 +80,8 @@ TAG_NAMES: dict[str, str] = {
     "face_service": "face-service/",
     "docs": "docs/",
     "scripts": "scripts/",
-    "ci_config": ".github/ 或 scripts/ci/",
+    "ci_config": ".github/",
+    "gate_impl": "门禁实现或基线文件（强制全量）",
     "root_docs": "仓库说明文档",
     "tooling": "仓库工具配置",
     "unknown": "无法识别的文件",
@@ -105,6 +106,10 @@ TAG_STEPS: dict[str, frozenset[int]] = {
     "docs": frozenset({15, 16}),
     "scripts": frozenset({2, 7, 16}),
     "ci_config": frozenset({7, 16}),
+    # 门禁实现/基线文件自身变更时，必须跑全量——否则「改了某道门禁」却不会执行
+    # 它守门的那一项（例如改 check_types.py 的 mypy 棘轮清单却不跑 mypy、
+    # 改 tsprune-baseline.txt 却不跑死代码检查）。
+    "gate_impl": ALL_STEPS,
     "root_docs": frozenset({16}),
     "tooling": frozenset(),
 }
@@ -118,6 +123,27 @@ _SUB_GROUPS = frozenset({"browser_ext", "face_service"})
 _ROOT_DOC_FILES = frozenset({"CLAUDE.md", "README.md", "README.en.md", "TODO.md", "LICENSE"})
 _TOOLING_FILES = frozenset(
     {".gitignore", ".gitattributes", ".mailmap", ".dsh-ignore", ".editorconfig", ".prettierrc"}
+)
+# 门禁实现、基线/白名单文件：任一项变更都强制跑全量，确保改动被它守护的门禁本身验证。
+_GATE_IMPL_FILES = frozenset(
+    {
+        "scripts/ci/test.sh",
+        "scripts/ci/test.bat",
+        "scripts/ci/gate_scope.py",
+        "scripts/ci/check_scripts.py",
+        "scripts/ci/check_docs_drift.py",
+        "scripts/ci/docs_drift_allowlist.txt",
+        "scripts/ci/check-web-dead-code.mjs",
+        "scripts/ci/check-web-format.mjs",
+        "scripts/ci/check-web-unused-components.mjs",
+        "scripts/ci/tsprune-baseline.txt",
+        "scripts/ci/web-component-allowlist.txt",
+        "scripts/data/gen_docs_from_code.py",
+        "backend/scripts/check_module_coverage.py",
+        "backend/scripts/check_types.py",
+        "backend/scripts/check_fresh_migrations.py",
+        "backend/scripts/check_alembic_drift.py",
+    }
 )
 
 
@@ -135,6 +161,8 @@ def classify(path: str) -> str:
         p = p[2:]
     if not p:
         return "unknown"
+    if p in _GATE_IMPL_FILES:
+        return "gate_impl"
     if p.startswith("backend/rust/"):
         return "rust"
     if p.startswith("backend/tests/"):
@@ -197,7 +225,7 @@ class Plan:
     def github_outputs(self) -> dict[str, bool]:
         """映射成 CI 的 job 开关（与本地 16 步分开，避免脚本改动拉起整个后端依赖安装）。"""
         tags = set(self.tags)
-        if self.full or self.conservative:
+        if self.full or self.conservative or "gate_impl" in tags:
             return {
                 "backend": True,
                 "web": True,
@@ -264,6 +292,13 @@ def build_plan(paths: list[str], *, force_all: bool = False) -> Plan:
             "检测到无法识别的文件，保守回退全量门禁："
             + "、".join(tags["unknown"][:5])
             + (" 等" if len(tags["unknown"]) > 5 else "")
+        )
+    if "gate_impl" in tags:
+        plan.steps = set(ALL_STEPS)
+        plan.warnings.append(
+            "门禁实现或基线文件变更，强制执行全量 16 项门禁："
+            + "、".join(tags["gate_impl"][:5])
+            + (" 等" if len(tags["gate_impl"]) > 5 else "")
         )
     if "rust" in tags:
         plan.warnings.append(
@@ -344,8 +379,13 @@ def _split_lines(text: str) -> list[str]:
 
 
 def detect_base(explicit: str | None) -> str | None:
-    """探测对比基准 ref；都找不到时返回 None（仅工作区模式）。"""
-    candidates = [explicit] if explicit else ["origin/master", "origin/main"]
+    """探测对比基准 ref；返回 None 表示不存在。
+
+    显式传入 ``explicit`` 时只验证该 ref（由调用方决定「无效即保守全量」）；
+    默认依次探测 ``origin/master → origin/main → master → main``，兼容没有
+    远程仓库或远程跟踪分支尚未创建的本地仓库。
+    """
+    candidates = [explicit] if explicit else ["origin/master", "origin/main", "master", "main"]
     for ref in candidates:
         if ref is None:
             continue
@@ -453,10 +493,38 @@ def _impl_hash() -> str:
     return digest.hexdigest()[:32]
 
 
+def _file_digest(path: Path) -> str:
+    """计算文件内容 sha256；不存在/不可读返回空串。"""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _file_fingerprint(path: Path) -> str:
+    """文件大小 + mtime 指纹（用于可能很大的本地数据库，避免整库哈希）。"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return ""
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
 def current_cache_key() -> str:
-    """读当前仓库状态并算出缓存键（CLI ``--cache-key`` 用）。"""
+    """读当前仓库状态并算出缓存键（CLI ``--cache-key`` 用）。
+
+    除 git 状态外还纳入被 gitignore 的本地运行时输入（``backend/.env`` 内容、
+    默认 SQLite 库及其 WAL 的大小/mtime），避免「代码没变但本地配置/库变了」
+    仍命中旧通过缓存（第 6 项库漂移与依赖配置的测试）。
+    """
     head, diff, untracked = collect_cache_inputs()
-    return compute_cache_key(head, diff, untracked, {"impl": _impl_hash()})
+    extra = {
+        "impl": _impl_hash(),
+        "backend_env": _file_digest(ROOT / "backend" / ".env"),
+        "local_db": _file_fingerprint(ROOT / "backend" / "fashion_inspo.db"),
+        "local_db_wal": _file_fingerprint(ROOT / "backend" / "fashion_inspo.db-wal"),
+    }
+    return compute_cache_key(head, diff, untracked, extra)
 
 
 # ── 输出 ────────────────────────────────────────────────────────────────
@@ -581,7 +649,13 @@ def self_test() -> int:
         "browser-extension/background.js": "browser_ext",
         "face-service/test_storage.py": "face_service",
         "docs/overview/API参考.md": "docs",
-        "scripts/ci/test.sh": "scripts",
+        "scripts/ci/test.sh": "gate_impl",
+        "scripts/ci/gate_scope.py": "gate_impl",
+        "scripts/ci/tsprune-baseline.txt": "gate_impl",
+        "scripts/ci/check-web-dead-code.mjs": "gate_impl",
+        "scripts/data/gen_docs_from_code.py": "gate_impl",
+        "backend/scripts/check_types.py": "gate_impl",
+        "scripts/ops/status.py": "scripts",
         ".github/workflows/ci.yml": "ci_config",
         "./CLAUDE.md": "root_docs",
         "README.md": "root_docs",
@@ -607,7 +681,10 @@ def self_test() -> int:
     check("shared", steps(["shared/types/api.ts"]), {8, 9, 10, 13, 16})
     check("subprojects", steps(["browser-extension/x.js"]), {14, 16})
     check("docs-only", steps(["docs/overview/API参考.md"]), {15, 16})
-    check("scripts-only", steps(["scripts/ci/test.sh"]), {2, 7, 16})
+    check("scripts-only", steps(["scripts/ops/status.py"]), {2, 7, 16})
+    check("gate-impl-is-full", steps(["scripts/ci/test.sh"]), set(STEP_NAMES))
+    check("gate-impl-baseline-is-full", steps(["scripts/ci/tsprune-baseline.txt"]), set(STEP_NAMES))
+    check("gate-impl-check-types-is-full", steps(["backend/scripts/check_types.py"]), set(STEP_NAMES))
     check("ci-config", steps([".github/workflows/ci.yml"]), {7, 16})
     check("root-docs", steps(["README.md"]), {16})
     check("rust-only", steps(["backend/rust/media-worker/src/main.rs"]), {16})
@@ -634,9 +711,15 @@ def self_test() -> int:
     check("web.github-web", web_plan.github_outputs()["web"], True)
     check("web.github-scripts", web_plan.github_outputs()["scripts"], False)
 
-    scripts_plan = build_plan(["scripts/ci/test.sh"])
+    scripts_plan = build_plan(["scripts/ops/status.py"])
     check("scripts.github-scripts", scripts_plan.github_outputs()["scripts"], True)
     check("scripts.github-backend", scripts_plan.github_outputs()["backend"], False)
+
+    gate_plan = build_plan(["scripts/ci/test.sh"])
+    check("gate-impl.github-full", gate_plan.github_outputs()["full"], True)
+    check("gate-impl.github-backend", gate_plan.github_outputs()["backend"], True)
+    check("gate-impl.github-web", gate_plan.github_outputs()["web"], True)
+    check("gate-impl.warning", len(gate_plan.warnings) > 0, True)
 
     docs_plan = build_plan(["docs/overview/API参考.md"])
     check("docs.github-docs", docs_plan.github_outputs()["docs"], True)
@@ -682,7 +765,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="按本次改动范围决定 16 项质量门禁中哪些需要执行（只读，不跑门禁）"
     )
-    parser.add_argument("--base", default=None, help="对比基准 ref，默认 origin/master → origin/main → 仅工作区")
+    parser.add_argument(
+        "--base",
+        default=None,
+        help="对比基准 ref，默认 origin/master → origin/main → master → main；都找不到则保守回退全量",
+    )
     parser.add_argument("--staged", action="store_true", help="只检查 staged 改动（pre-commit 场景）")
     parser.add_argument("--no-worktree", action="store_true", help="不把未暂存/未跟踪文件计入（CI 用）")
     parser.add_argument("--files", default=None, help="显式改动文件，逗号分隔（跳过 git diff）")
@@ -712,17 +799,38 @@ def main(argv: list[str] | None = None) -> int:
         paths = [part.strip() for part in args.files.split(",") if part.strip()]
         plan = build_plan(paths, force_all=args.all)
     else:
-        base = None if args.all else detect_base(args.base)
-        if base is None and not args.all:
-            warnings.append("未找到 origin/master / origin/main，退化为「只看工作区改动」")
-        try:
-            paths = collect_changed_files(
-                base=base, staged=args.staged, include_worktree=not args.no_worktree
-            )
-        except RuntimeError as exc:
-            paths = []
-            warnings.append(f"采集 git 改动失败，保守回退全量：{exc}")
-        plan = build_plan(paths, force_all=args.all)
+        base: str | None = None
+        git_error: str | None = None
+        if not args.all:
+            if args.staged:
+                base = None  # 只看暂存区，不需要对比基准
+            elif args.base is not None:
+                base = detect_base(args.base)
+                if base is None:
+                    git_error = f"指定的基准 --base={args.base} 不存在或无法解析"
+            else:
+                base = detect_base(None)
+                if base is None:
+                    git_error = (
+                        "未找到可用的对比基准（origin/master、origin/main、master、main），"
+                        "无法确定改动范围"
+                    )
+        paths = []
+        if git_error is None:
+            try:
+                paths = collect_changed_files(
+                    base=base, staged=args.staged, include_worktree=not args.no_worktree
+                )
+            except RuntimeError as exc:
+                git_error = f"采集 git 改动失败：{exc}"
+        if git_error is not None:
+            # 任何「无法确定改动范围」都必须保守回退全量，绝不能变成空计划直接放行。
+            warnings.append(f"{git_error}，保守回退全量门禁")
+            plan = build_plan([], force_all=True)
+            plan.full = False
+            plan.conservative = True
+        else:
+            plan = build_plan(paths, force_all=args.all)
     plan.warnings = warnings + plan.warnings
 
     if args.format == "json":
