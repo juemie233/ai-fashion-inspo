@@ -350,6 +350,80 @@ async def _parse_and_save_tags(
 
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+# 视频主色聚合：每帧前 3 个主色按名次加权（1.0 / 0.6 / 0.3）累计总分；
+# 同一颜色跨帧出现会自然累积，换装片段的各段主色也参与竞争，取总分前 3。
+_VIDEO_COLOR_RANK_WEIGHTS = (1.0, 0.6, 0.3)
+
+
+def _clean_dominant_colors(tags_data: dict) -> list[str]:
+    """清洗一帧的主色：只保留合法 #RRGGBB、去重并最多保留 3 个。"""
+    if not isinstance(tags_data, dict):
+        return []
+    raw_colors = tags_data.get("dominant_colors")
+    if not isinstance(raw_colors, list):
+        return []
+    clean_colors: list[str] = []
+    for c in raw_colors:
+        if not isinstance(c, str):
+            continue
+        # 去除 // 注释和括号描述
+        c = c.split("//")[0].strip()
+        c = re.sub(r"[（(][^)）]*[)）]", "", c).strip()
+        if _HEX_COLOR_RE.match(c) and c.upper() not in clean_colors:
+            clean_colors.append(c.upper())
+    return clean_colors[:3]
+
+
+def _aggregate_video_dominant_colors(frame_colors: list[list[str]]) -> list[str]:
+    """按帧聚合视频主色调：名次加权总分 + 出现帧数，取前 3 个。"""
+    scores: dict[str, float] = {}
+    frame_counts: dict[str, int] = {}
+    first_seen: dict[str, int] = {}
+    for colors in frame_colors:
+        seen_in_frame: set[str] = set()
+        for rank, color in enumerate(colors[:3]):
+            if not isinstance(color, str):
+                continue
+            normalized = color.strip().upper()
+            if not _HEX_COLOR_RE.match(normalized):
+                continue
+            weight = (
+                _VIDEO_COLOR_RANK_WEIGHTS[rank]
+                if rank < len(_VIDEO_COLOR_RANK_WEIGHTS)
+                else _VIDEO_COLOR_RANK_WEIGHTS[-1]
+            )
+            scores[normalized] = scores.get(normalized, 0.0) + weight
+            first_seen.setdefault(normalized, len(first_seen))
+            if normalized not in seen_in_frame:
+                frame_counts[normalized] = frame_counts.get(normalized, 0) + 1
+                seen_in_frame.add(normalized)
+    ranked = sorted(
+        scores,
+        key=lambda color: (
+            -round(scores[color], 4),
+            -frame_counts.get(color, 0),
+            first_seen[color],
+        ),
+    )
+    return ranked[:3]
+
+
+async def _set_dominant_colors(
+    db: AsyncSession, inspiration_id: str, colors: list[str]
+) -> None:
+    """把已清洗的主色（最多 3 个）写入素材字段；空列表跳过。"""
+    if not colors:
+        return
+    # 只为写一个字符串字段，不要 ORM 加载整条素材（会触发 tags/analysis_logs 等
+    # 集合的 selectin 预加载）；直接 UPDATE 单列。
+    from sqlalchemy import update
+
+    await db.execute(
+        update(Inspiration)
+        .where(Inspiration.id == inspiration_id)
+        .values(dominant_colors=json.dumps(colors[:3], ensure_ascii=False))
+    )
+    await db.flush()
 
 
 async def _update_dominant_colors(
@@ -360,29 +434,10 @@ async def _update_dominant_colors(
     不能把模型输出的 "N/A"、"米白色" 等任意字符串写进 dominant_colors：
     上传链路用 image_utils 生成的是 hex，混合格式会让主色调筛选和统计失效。
     """
-    if not isinstance(tags_data.get("dominant_colors"), list):
-        return
-    clean_colors: list[str] = []
-    for c in tags_data["dominant_colors"]:
-        if not isinstance(c, str):
-            continue
-        # 去除 // 注释和括号描述
-        c = c.split("//")[0].strip()
-        c = re.sub(r"[（(][^)）]*[)）]", "", c).strip()
-        if _HEX_COLOR_RE.match(c) and c.upper() not in clean_colors:
-            clean_colors.append(c.upper())
+    clean_colors = _clean_dominant_colors(tags_data)
     if not clean_colors:
         return
-    # 只为写一个字符串字段，不要 ORM 加载整条素材（会触发 tags/analysis_logs 等
-    # 集合的 selectin 预加载）；直接 UPDATE 单列。
-    from sqlalchemy import update
-
-    await db.execute(
-        update(Inspiration)
-        .where(Inspiration.id == inspiration_id)
-        .values(dominant_colors=json.dumps(clean_colors[:3], ensure_ascii=False))
-    )
-    await db.flush()
+    await _set_dominant_colors(db, inspiration_id, clean_colors)
 
 
 async def _write_analysis_log(
@@ -804,6 +859,126 @@ def _merge_video_frame_tags(
     return fused, details
 
 
+async def _verify_video_frame_tags(
+    frames: list[tuple[int, str, dict]],
+    model_cfg: dict,
+    used_model: str,
+    inspiration_id: str,
+) -> list[tuple[int, str, dict]]:
+    """视频多帧高风险二次验证：按风险分组选代表帧调用一次，组内共享同一判定。
+
+    - 袜类：按帧内「高风险袜类集合」签名分组（如黑色过膝袜 vs 白色大腿袜分开），
+      每组只挑首个帧作为代表调用一次定向验证，再把同一判定应用到组内所有帧，
+      避免逐帧重复调用与同一视频内结论不一致；
+    - 腿部姿态：所有满足高风险门控（归一化后只剩 双腿并拢）的帧共享一次代表帧
+      判定；判定缺失（裁剪/调用/解析失败）按保守口径统一丢弃并拢标签；
+    - 无高风险帧不产生额外模型调用；任一验证器出现未预期异常时沿用该组第一轮
+      结果，不阻断整段视频分析。
+    """
+    if not frames:
+        return []
+    verified = list(frames)
+
+    try:
+        from app.services.ai_service.sock_verify import (
+            apply_sock_verdict,
+            find_risky_sock_types,
+            request_sock_verdict,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 验证器故障不能阻断分析主流程
+        logger.exception("加载袜类验证器失败，沿用第一轮结果: %s", exc)
+    else:
+        sock_groups: dict[tuple[str, ...], list[int]] = {}
+        for position, (_idx, _path, tags_data) in enumerate(verified):
+            try:
+                risky = find_risky_sock_types(tags_data)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "视频袜类风险识别异常（沿用第一轮结果）%s: %s",
+                    inspiration_id,
+                    exc,
+                )
+                continue
+            if risky:
+                signature = tuple(sorted(set(risky)))
+                sock_groups.setdefault(signature, []).append(position)
+        for signature, positions in sock_groups.items():
+            rep_idx, rep_path, _rep_data = verified[positions[0]]
+            try:
+                verdict = await request_sock_verdict(
+                    rep_path, model_cfg, used_model, f"{inspiration_id}#f{rep_idx}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "视频袜类二次验证异常，沿用第一轮结果 %s: %s",
+                    inspiration_id,
+                    exc,
+                )
+                continue
+            logger.info(
+                "视频袜类二次验证: 代表帧=%s 组=%s 命中=%s 帧 → 判定=%s",
+                rep_idx,
+                signature,
+                len(positions),
+                verdict,
+            )
+            for position in positions:
+                idx, path, data = verified[position]
+                verified[position] = (
+                    idx,
+                    path,
+                    apply_sock_verdict(data, verdict, inspiration_id),
+                )
+
+    try:
+        from app.services.ai_service.leg_posture_verify import (
+            apply_leg_posture_verdict,
+            needs_leg_posture_verification,
+            request_leg_posture_verdict,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("加载腿部姿态验证器失败，沿用第一轮结果: %s", exc)
+    else:
+        leg_positions: list[int] = []
+        for position, (_idx, _path, tags_data) in enumerate(verified):
+            try:
+                if needs_leg_posture_verification(tags_data):
+                    leg_positions.append(position)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "视频腿部姿态风险识别异常（沿用第一轮结果）%s: %s",
+                    inspiration_id,
+                    exc,
+                )
+        if leg_positions:
+            rep_idx, rep_path, _rep_data = verified[leg_positions[0]]
+            try:
+                verdict = await request_leg_posture_verdict(
+                    rep_path, model_cfg, used_model, f"{inspiration_id}#f{rep_idx}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "视频腿部姿态二次验证异常，沿用第一轮结果 %s: %s",
+                    inspiration_id,
+                    exc,
+                )
+            else:
+                logger.info(
+                    "视频腿部姿态二次验证: 代表帧=%s 命中=%s 帧 → 判定=%s",
+                    rep_idx,
+                    len(leg_positions),
+                    "valid" if verdict is not None else "fallback-drop",
+                )
+                for position in leg_positions:
+                    idx, path, data = verified[position]
+                    verified[position] = (
+                        idx,
+                        path,
+                        apply_leg_posture_verdict(data, verdict),
+                    )
+    return verified
+
+
 async def analyze_video_detail(
     db: AsyncSession,
     inspiration_id: str,
@@ -822,9 +997,12 @@ async def analyze_video_detail(
       类别按加权票数决定（详见 :func:`_merge_video_frame_tags`）；
       全部帧融合完成后**一次性**清旧写新——不能逐帧调 save_tags（其先清
       后写语义会导致后一帧覆盖前一帧的标签）；
-    - 主色调：取首个产出了主色调的帧的结果；
+    - 高风险二次验证：袜类/腿部姿态不逐帧调用，而是按风险分组选代表帧验证一次，
+      同组帧共享判定（详见 :func:`_verify_video_frame_tags`）；
+    - 主色调：按帧聚合（前 3 色按名次加权累计 + 出现帧数排序取前 3），而非取首个
+      有值帧；换装片段各段主色都参与权重竞争；
     - 日志：整个视频只写一条分析日志（raw_response 按帧拼接并在末尾追加
-      ``[融合摘要]`` JSON，含每标签命中帧/支持率/后缀版本；processing_time 为
+      ``[融合摘要]`` JSON，含每标签命中帧/支持率/后缀版本/聚合主色；processing_time 为
       全部帧总耗时），快照记录融合后的标签集合。
 
     参数:
@@ -861,8 +1039,10 @@ async def analyze_video_detail(
     model_cfg = get_model_config(used_model)
 
     fused: dict[str, tuple[str, float]] = {}
-    tags_data_list: list[dict] = []  # 各帧解析结果（主色调取用）
+    tags_data_list: list[dict] = []  # 经二次验证后的各帧解析结果（主色调/标签融合）
     frame_tag_batches: list[tuple[int, list[tuple[str, str, float]]]] = []
+    frame_records: list[tuple[int, str, dict]] = []  # (帧序号, 帧路径, 原始解析结果)
+    aggregated_colors: list[str] = []
     raw_parts: list[str] = []  # 各帧原始输出（日志留痕）
     frame_errors: list[str] = []
     ok_frames = 0
@@ -884,30 +1064,26 @@ async def analyze_video_detail(
                     frame_errors.append(f"第 {idx} 帧: AI 响应无法解析为 JSON")
                     logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧解析失败 {inspiration_id}")
                     continue
-                # 与图片路径一致的二次验证（逐帧）：日志 raw_parts 保留模型原始输出，
-                # 验证只改写落库标签；异常沿用该帧第一轮结果（_verify_frame_tags 内兜底）。
-                tags_data = await _verify_frame_tags(
-                    frame_rel,
-                    tags_data,
-                    model_cfg,
-                    used_model,
-                    f"{inspiration_id}#f{idx}",
-                )
                 ok_frames += 1
                 raw_parts.append(f"[帧 {idx}] {raw_response}")
-                tags_data_list.append(tags_data)
-                frame_tag_batches.append((
-                    idx,
-                    list(
-                        iter_extracted_tags(
-                            tags_data, color_prefixes=color_prefixes
-                        )
-                    ),
-                ))
+                # 二次验证延后到全部帧解析完成：按风险分组只验证代表帧（避免逐帧调用
+                # 与帧间结论不一致），且 raw_parts 始终保留模型原始输出。
+                frame_records.append((idx, frame_rel, tags_data))
             except Exception as e:
                 frame_errors.append(f"第 {idx} 帧: {e}")
                 logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧分析失败 {inspiration_id}: {e}")
 
+        verified_frames = await _verify_video_frame_tags(
+            frame_records, model_cfg, used_model, inspiration_id
+        )
+        tags_data_list = [data for _idx, _path, data in verified_frames]
+        frame_tag_batches = [
+            (idx, list(iter_extracted_tags(data, color_prefixes=color_prefixes)))
+            for idx, _path, data in verified_frames
+        ]
+        aggregated_colors = _aggregate_video_dominant_colors(
+            [_clean_dominant_colors(data) for data in tags_data_list]
+        )
         fused, tag_merge_details = _merge_video_frame_tags(
             frame_tag_batches,
             ok_frames=ok_frames,
@@ -921,6 +1097,7 @@ async def analyze_video_detail(
                 "frame_errors": frame_errors,
                 "prompt_suffix_version": _prompt_version(suffix_text),
                 "min_frame_support": getattr(settings, "video_tag_min_frame_support", 1),
+                "dominant_colors": aggregated_colors,
                 "tags": tag_merge_details,
             }
             raw_parts.append(
@@ -954,15 +1131,10 @@ async def analyze_video_detail(
                 for name, (category, confidence) in fused.items():
                     tag = await get_or_create_tag(db, name, category, "ai_generated")
                     await link_tag(db, inspiration_id, tag.id, confidence=confidence)
-                # 主色调：取首个产出了合法 hex 的帧；与标签合并同受 apply_tags 控制
-                # （组合分析 apply_tags=False 时不得改素材主色调）。
-                for tags_data in tags_data_list:
-                    if (
-                        isinstance(tags_data.get("dominant_colors"), list)
-                        and tags_data["dominant_colors"]
-                    ):
-                        await _update_dominant_colors(db, inspiration_id, tags_data)
-                        break
+                # 主色调：跨帧名次加权聚合（与标签合并同受 apply_tags 控制，
+                # 组合分析 apply_tags=False 时不得改素材主色调）。
+                if aggregated_colors:
+                    await _set_dominant_colors(db, inspiration_id, aggregated_colors)
             else:
                 # 不应用模式也要确保标签存在于 tags 表，否则快照 resolve_tag_ids
                 # 查不到新标签，组合分析的视频快照会静默缺失。

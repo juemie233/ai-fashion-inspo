@@ -125,31 +125,23 @@ def _parse_verdict(raw: str) -> str | None:
     return sock if sock in ("过膝袜", "大腿袜", "长筒袜", "连裤袜", "无袜子", "不确定") else None
 
 
-async def maybe_verify_socks(
+async def request_sock_verdict(
     file_path: str,
-    tags_data: dict,
     model_cfg: dict,
     model_name: str,
     inspiration_id: str,
-) -> dict:
-    """对含高风险袜类的解析结果做二次验证；无风险或验证失败返回原数据。
+) -> str | None:
+    """跑一次袜类定向验证并返回判定词；裁剪/调用/解析失败返回 None（保守）。
 
-    改写语义（与验证答案一一对应）：
-    - 过膝袜/大腿袜 → 保持原样（模型确认了膝上袜口证据）；
-    - 长筒袜 → 改写为「{颜色}长筒袜」（膝下筒袜，降级细分）；
-    - 连裤袜 → 改写为「{颜色}连裤袜」（本轮最大收益：过膝袜误报纠正为连裤袜）；
-    - 无袜子 → 删除该 item（验证发现根本没穿袜子，整图阶段是幻觉）；
-    - 不确定 / 解析失败 / 请求异常 → 保持原样（保守，不误伤）。
+    视频多帧分析对同一风险签名只选代表帧调用一次本函数，再把判定应用到
+    同组所有帧（见 ``analyze._verify_video_frame_tags``），避免逐帧重复调用
+    与帧间结论不一致。
     """
-    risky = find_risky_sock_types(tags_data)
-    if not risky:
-        return tags_data
-
     try:
         crop_data = await _crop_lower_body(file_path)
     except Exception as e:
         logger.warning(f"袜类验证裁剪失败（跳过验证，按原结果保存）{inspiration_id}: {e}")
-        return tags_data
+        return None
 
     try:
         from app.services.ai_service.analyze import _call_ollama_vision
@@ -164,16 +156,21 @@ async def maybe_verify_socks(
         )
     except Exception as e:
         logger.warning(f"袜类验证调用失败（跳过验证，按原结果保存）{inspiration_id}: {e}")
-        return tags_data
+        return None
 
     verdict = _parse_verdict(raw)
     if verdict is None:
         logger.info(f"袜类验证无有效判定（保持原样）{inspiration_id}: {raw[:120]}")
-        return tags_data
-    logger.info(
-        f"袜类二次验证 {inspiration_id}: 原始={risky} → 判定={verdict}"
-    )
+        return None
+    return verdict
 
+
+def apply_sock_verdict(
+    tags_data: dict, verdict: str | None, inspiration_id: str = ""
+) -> dict:
+    """把袜类判定应用到一条解析结果；``None``/非 dict/items 异常时原样返回。"""
+    if verdict is None or not isinstance(tags_data, dict):
+        return tags_data
     items = tags_data.get("items")
     if not isinstance(items, list):
         return tags_data
@@ -206,6 +203,34 @@ async def maybe_verify_socks(
                 new_items.append(it)
         else:
             new_items.append(it)
-    tags_data = dict(tags_data)
-    tags_data["items"] = new_items
-    return tags_data
+    result = dict(tags_data)
+    result["items"] = new_items
+    return result
+
+
+async def maybe_verify_socks(
+    file_path: str,
+    tags_data: dict,
+    model_cfg: dict,
+    model_name: str,
+    inspiration_id: str,
+) -> dict:
+    """对含高风险袜类的解析结果做二次验证；无风险或验证失败返回原数据。
+
+    改写语义（与验证答案一一对应）：
+    - 过膝袜/大腿袜 → 保持原样（模型确认了膝上袜口证据）；
+    - 长筒袜 → 改写为「{颜色}长筒袜」（膝下筒袜，降级细分）；
+    - 连裤袜 → 改写为「{颜色}连裤袜」（本轮最大收益：过膝袜误报纠正为连裤袜）；
+    - 无袜子 → 删除该 item（验证发现根本没穿袜子，整图阶段是幻觉）；
+    - 不确定 / 解析失败 / 请求异常 → 保持原样（保守，不误伤）。
+    """
+    risky = find_risky_sock_types(tags_data)
+    if not risky:
+        return tags_data
+    verdict = await request_sock_verdict(
+        file_path, model_cfg, model_name, inspiration_id
+    )
+    if verdict is None:
+        return tags_data
+    logger.info(f"袜类二次验证 {inspiration_id}: 原始={risky} → 判定={verdict}")
+    return apply_sock_verdict(tags_data, verdict, inspiration_id)

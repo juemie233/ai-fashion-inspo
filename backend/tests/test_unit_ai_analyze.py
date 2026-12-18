@@ -921,29 +921,34 @@ async def test_video_apply_tags_false_does_not_change_dominant_colors(_fake_http
 
 
 async def test_video_frames_run_same_second_verification(_fake_http, monkeypatch):
-    """视频多帧路径逐帧接入袜类/腿部姿态二次验证；日志保留模型原始输出。"""
+    """视频高风险二次验证按风险组选代表帧调用一次，并将同一判定应用到组内所有帧。"""
     await _insp("v-verify", media_type="video")
+    risky = {
+        "items": [{"type": "黑色过膝袜"}],
+        "attributes": ["全身"],
+        "leg_posture": ["并拢"],
+    }
     _fake_http["client"] = _FakeOllama([
-        _Resp({"message": {"content": json.dumps({"style": ["原始风格"]}, ensure_ascii=False)}}),
-        _Resp({"message": {"content": json.dumps({"style": ["原始风格"]}, ensure_ascii=False)}}),
+        _Resp({"message": {"content": json.dumps(risky, ensure_ascii=False)}}),
+        _Resp({"message": {"content": json.dumps(risky, ensure_ascii=False)}}),
     ])
 
     from app.services.ai_service import leg_posture_verify, sock_verify
 
     calls: list[tuple[str, str]] = []
 
-    async def _fake_sock(file_path, tags_data, model_cfg, model_name, inspiration_id):
+    async def _fake_sock_verdict(file_path, model_cfg, model_name, inspiration_id):
         calls.append(("sock", file_path))
-        data = dict(tags_data)
-        data["style"] = ["验证后风格"]
-        return data
+        return "连裤袜"
 
-    async def _fake_leg(file_path, tags_data, model_cfg, model_name, inspiration_id):
+    async def _fake_leg_verdict(file_path, model_cfg, model_name, inspiration_id):
         calls.append(("leg", file_path))
-        return tags_data
+        return {"legs_visible": "full", "leg_relation": "together", "confidence": 0.9}
 
-    monkeypatch.setattr(sock_verify, "maybe_verify_socks", _fake_sock)
-    monkeypatch.setattr(leg_posture_verify, "maybe_verify_leg_posture", _fake_leg)
+    monkeypatch.setattr(sock_verify, "request_sock_verdict", _fake_sock_verdict)
+    monkeypatch.setattr(
+        leg_posture_verify, "request_leg_posture_verdict", _fake_leg_verdict
+    )
 
     async with async_session() as db:
         outcome = await az.analyze_video_detail(
@@ -951,12 +956,8 @@ async def test_video_frames_run_same_second_verification(_fake_http, monkeypatch
         )
 
     assert outcome.success is True
-    assert calls == [
-        ("sock", "kf/1.jpg"),
-        ("leg", "kf/1.jpg"),
-        ("sock", "kf/2.jpg"),
-        ("leg", "kf/2.jpg"),
-    ]
+    # 两帧风险签名完全相同：袜类/腿部姿态各只调用一次，且选择首个帧作为代表帧
+    assert calls == [("sock", "kf/1.jpg"), ("leg", "kf/1.jpg")]
     from app.models.inspiration import AIAnalysisTag
     from app.models.tag import Tag
 
@@ -969,7 +970,10 @@ async def test_video_frames_run_same_second_verification(_fake_http, monkeypatch
                 .where(AIAnalysisTag.log_id == log_id)
             )
         ).scalars().all()
-    assert "验证后风格" in tags_rows
+    # 判定“连裤袜”已应用到两帧，融合后标签为连裤袜而不是高风险过膝袜
+    assert "连裤袜" in tags_rows
+    assert "过膝袜" not in tags_rows
+    assert "双腿并拢" in tags_rows  # 腿部验证保留高置信度并拢
     async with async_session() as db:
         raw = (
             await db.execute(
@@ -978,14 +982,50 @@ async def test_video_frames_run_same_second_verification(_fake_http, monkeypatch
                 )
             )
         ).scalar_one() or ""
-    assert "原始风格" in raw  # 日志保留原始输出，不被二次验证改写
+    assert "黑色过膝袜" in raw  # 日志保留模型原始输出，不被二次验证改写
+
+
+async def test_video_verification_distinct_sock_signatures_use_separate_representatives(
+    monkeypatch,
+):
+    """不同高风险袜类签名（不同颜色/款式）各自选代表帧验证，组内共享判定。"""
+    from app.services.ai_service import sock_verify
+
+    frames = [
+        (1, "kf/1.jpg", {"items": [{"type": "黑色过膝袜"}]}),
+        (2, "kf/2.jpg", {"items": [{"type": "黑色过膝袜"}]}),
+        (3, "kf/3.jpg", {"items": [{"type": "白色大腿袜"}]}),
+    ]
+    calls: list[str] = []
+
+    async def _fake_verdict(file_path, model_cfg, model_name, inspiration_id):
+        calls.append(file_path)
+        return "连裤袜"
+
+    monkeypatch.setattr(sock_verify, "request_sock_verdict", _fake_verdict)
+    verified = await az._verify_video_frame_tags(frames, {}, "m", "insp")
+    types = [[it["type"] for it in data["items"]] for _idx, _path, data in verified]
+
+    assert calls == ["kf/1.jpg", "kf/3.jpg"]
+    assert types == [["黑色连裤袜"], ["黑色连裤袜"], ["白色连裤袜"]]
 
 
 async def test_video_verification_exception_keeps_first_round_result(_fake_http, monkeypatch):
     """二次验证异常只记录并沿用第一轮结果，不打断整段视频分析。"""
     await _insp("v-verify-err", media_type="video")
     _fake_http["client"] = _FakeOllama([
-        _Resp({"message": {"content": json.dumps({"items": [{"type": "阔腿裤"}]}, ensure_ascii=False)}})
+        _Resp({
+            "message": {
+                "content": json.dumps(
+                    {
+                        "items": [{"type": "黑色过膝袜"}],
+                        "attributes": ["全身"],
+                        "leg_posture": ["并拢"],
+                    },
+                    ensure_ascii=False,
+                )
+            }
+        })
     ])
 
     from app.services.ai_service import leg_posture_verify, sock_verify
@@ -993,8 +1033,8 @@ async def test_video_verification_exception_keeps_first_round_result(_fake_http,
     async def _boom(*args, **kwargs):
         raise RuntimeError("验证器故障")
 
-    monkeypatch.setattr(sock_verify, "maybe_verify_socks", _boom)
-    monkeypatch.setattr(leg_posture_verify, "maybe_verify_leg_posture", _boom)
+    monkeypatch.setattr(sock_verify, "request_sock_verdict", _boom)
+    monkeypatch.setattr(leg_posture_verify, "request_leg_posture_verdict", _boom)
 
     async with async_session() as db:
         outcome = await az.analyze_video_detail(
@@ -1003,3 +1043,86 @@ async def test_video_verification_exception_keeps_first_round_result(_fake_http,
     assert outcome.success is True
     logs = await _logs("v-verify-err")
     assert logs and logs[0].error is None
+    from app.models.inspiration import AIAnalysisTag
+    from app.models.tag import Tag
+
+    async with async_session() as db:
+        tags_rows = (
+            await db.execute(
+                select(Tag.name)
+                .join(AIAnalysisTag, AIAnalysisTag.tag_id == Tag.id)
+                .where(AIAnalysisTag.log_id == logs[0].id)
+            )
+        ).scalars().all()
+    # 验证器异常时保留第一轮结果（不改写过膝袜、不删除双腿并拢）
+    assert "过膝袜" in tags_rows
+    assert "双腿并拢" in tags_rows
+
+
+def test_aggregate_video_dominant_colors_weights_ranks_and_frames():
+    result = az._aggregate_video_dominant_colors([
+        ["#000000"],
+        ["#FFFFFF", "#000000"],
+        ["#FFFFFF"],
+        ["#FF0000", "#FFFFFF", "#000000"],
+    ])
+    # 白: 1.0+1.0+0.6=2.6；黑: 1.0+0.6+0.3=1.9；红: 1.0
+    assert result == ["#FFFFFF", "#000000", "#FF0000"]
+    assert az._aggregate_video_dominant_colors([["#aabbcc", "#AABBCC", "bad"]]) == [
+        "#AABBCC"
+    ]
+    assert az._aggregate_video_dominant_colors([]) == []
+
+
+async def test_analyze_video_aggregates_dominant_colors_across_frames(_fake_http):
+    await _insp("v-color-agg", media_type="video")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({"message": {"content": json.dumps({"style": ["极简"], "dominant_colors": ["#000000"]}, ensure_ascii=False)}}),
+        _Resp({"message": {"content": json.dumps({"style": ["极简"], "dominant_colors": ["#FFFFFF", "#000000"]}, ensure_ascii=False)}}),
+        _Resp({"message": {"content": json.dumps({"style": ["极简"], "dominant_colors": ["#FFFFFF"]}, ensure_ascii=False)}}),
+    ])
+
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(
+            db, "v-color-agg", ["kf/1.jpg", "kf/2.jpg", "kf/3.jpg"]
+        )
+
+    assert outcome.success is True
+    async with async_session() as db:
+        insp = await db.get(Inspiration, "v-color-agg")
+    assert json.loads(insp.dominant_colors) == ["#FFFFFF", "#000000"]
+    async with async_session() as db:
+        raw = (
+            await db.execute(
+                select(AIAnalysisLog.raw_response).where(
+                    AIAnalysisLog.inspiration_id == "v-color-agg"
+                )
+            )
+        ).scalar_one()
+    summary = json.loads(raw.split("[融合摘要] ", 1)[1])
+    assert summary["dominant_colors"] == ["#FFFFFF", "#000000"]
+
+
+async def test_video_leg_verification_failure_drops_together_for_all_group_frames(
+    monkeypatch,
+):
+    """代表帧验证失败（None）时按保守口径统一丢弃组内所有高风险并拢标签。"""
+    from app.services.ai_service import leg_posture_verify
+
+    frames = [
+        (1, "kf/1.jpg", {"attributes": ["全身"], "leg_posture": ["并拢"]}),
+        (2, "kf/2.jpg", {"attributes": ["全身"], "leg_posture": ["并拢"]}),
+    ]
+    calls: list[str] = []
+
+    async def _none_verdict(file_path, model_cfg, model_name, inspiration_id):
+        calls.append(file_path)
+        return None
+
+    monkeypatch.setattr(
+        leg_posture_verify, "request_leg_posture_verdict", _none_verdict
+    )
+    verified = await az._verify_video_frame_tags(frames, {}, "m", "insp")
+
+    assert calls == ["kf/1.jpg"]
+    assert [data["leg_posture"] for _idx, _path, data in verified] == [[], []]

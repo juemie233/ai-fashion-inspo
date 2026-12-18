@@ -193,25 +193,37 @@ def filter_leg_posture_by_verdict(tags_data: dict, verdict: dict) -> dict:
     return _copy_leg_values(tags_data) if keep else _remove_together(tags_data)
 
 
-async def maybe_verify_leg_posture(
-    file_path: str,
-    tags_data: dict,
-    model_cfg: dict,
-    model_name: str,
-    inspiration_id: str,
-) -> dict:
-    """对高风险 `双腿并拢` 做裁剪二次验证；任何失败都丢弃该标签。"""
+def needs_leg_posture_verification(tags_data: dict) -> bool:
+    """规则门控：归一化后是否恰好只剩高风险 `双腿并拢`，需要裁剪二次验证。"""
     if not isinstance(tags_data, dict):
-        return tags_data
-
-    # 先跑规则门控：归一化后不是恰好 `双腿并拢` 时，后续不会落该标签，不必调用 VLM。
+        return False
     normalized = normalize_leg_posture(
         _leg_values(tags_data),
         tags_data.get("attributes"),
     )
-    if normalized != [LEG_POSTURE_TAG]:
-        return tags_data
+    return normalized == [LEG_POSTURE_TAG]
 
+
+def apply_leg_posture_verdict(tags_data: dict, verdict: dict | None) -> dict:
+    """应用腿部姿态验证判定；判定缺失（裁剪/调用/解析失败）按保守口径丢弃并拢。
+
+    视频多帧分析对代表帧调用一次 ``request_leg_posture_verdict``，再把同一判定
+    应用到全部高风险帧，避免逐帧调用与帧间结论不一致。
+    """
+    if not isinstance(tags_data, dict):
+        return tags_data
+    if verdict is None:
+        return _remove_together(tags_data)
+    return filter_leg_posture_by_verdict(tags_data, verdict)
+
+
+async def request_leg_posture_verdict(
+    file_path: str,
+    model_cfg: dict,
+    model_name: str,
+    inspiration_id: str,
+) -> dict | None:
+    """跑一次腿部姿态裁剪验证并返回解析后的判定；任何失败返回 None。"""
     try:
         crop_data = await _crop_lower_body(file_path)
     except Exception as exc:
@@ -221,7 +233,7 @@ async def maybe_verify_leg_posture(
             exc,
             exc_info=True,
         )
-        return _remove_together(tags_data)
+        return None
 
     try:
         raw = await _call_ollama_vision(
@@ -239,7 +251,7 @@ async def maybe_verify_leg_posture(
             exc,
             exc_info=True,
         )
-        return _remove_together(tags_data)
+        return None
 
     verdict = _parse_verdict(raw)
     if verdict is None:
@@ -248,17 +260,34 @@ async def maybe_verify_leg_posture(
             inspiration_id,
             (raw or "")[:120],
         )
-        return _remove_together(tags_data)
+        return None
+    return verdict
 
-    original_has_together = has_high_risk_leg_tag(tags_data)
-    result = filter_leg_posture_by_verdict(tags_data, verdict)
-    removed = original_has_together and not has_high_risk_leg_tag(result)
-    logger.info(
-        "腿部姿态二次验证 %s: visible=%s relation=%s confidence=%s removed_together=%s",
-        inspiration_id,
-        verdict["legs_visible"],
-        verdict["leg_relation"],
-        verdict["confidence"],
-        removed,
+
+async def maybe_verify_leg_posture(
+    file_path: str,
+    tags_data: dict,
+    model_cfg: dict,
+    model_name: str,
+    inspiration_id: str,
+) -> dict:
+    """对高风险 `双腿并拢` 做裁剪二次验证；任何失败都丢弃该标签。"""
+    if not needs_leg_posture_verification(tags_data):
+        return tags_data
+
+    verdict = await request_leg_posture_verdict(
+        file_path, model_cfg, model_name, inspiration_id
     )
+    original_has_together = has_high_risk_leg_tag(tags_data)
+    result = apply_leg_posture_verdict(tags_data, verdict)
+    if verdict is not None:
+        removed = original_has_together and not has_high_risk_leg_tag(result)
+        logger.info(
+            "腿部姿态二次验证 %s: visible=%s relation=%s confidence=%s removed_together=%s",
+            inspiration_id,
+            verdict["legs_visible"],
+            verdict["leg_relation"],
+            verdict["confidence"],
+            removed,
+        )
     return result
