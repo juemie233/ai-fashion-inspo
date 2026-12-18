@@ -59,6 +59,7 @@ vi.mock('@arco-design/web-vue', async () => {
 })
 
 import GovernanceView from '../GovernanceView.vue'
+import { API_DEEP_VERIFY_TIMEOUT_MS } from '@/constants/api'
 
 /** 完整性卡片替身：只记录父组件传入的 prop，并允许触发 recheck。 */
 const IntegrityStub = defineComponent({
@@ -69,8 +70,12 @@ const IntegrityStub = defineComponent({
     orphanBytes: { type: Number, default: 0 },
     checking: { type: Boolean, default: false },
     scanner: { type: String, default: '' },
+    sizeMismatches: { type: Array, default: () => [] },
+    hashMismatches: { type: Array, default: () => [] },
+    verifying: { type: Boolean, default: false },
+    verifyHash: { type: Boolean, default: false },
   },
-  emits: ['recheck', 'cleanOrphans'],
+  emits: ['recheck', 'cleanOrphans', 'verifyHash'],
   template: '<div data-test="integrity-stub" />',
 })
 
@@ -131,6 +136,14 @@ async function clickRecheck(wrapper: ViewWrapper) {
   const child = integrityChild(wrapper)
   expect(child.exists()).toBe(true)
   child.vm.$emit('recheck')
+  await flushPromises()
+}
+
+/** 模拟子组件二次确认后触发深度校验 → 父组件 loadIntegrity(false, true)。 */
+async function clickVerifyHash(wrapper: ViewWrapper) {
+  const child = integrityChild(wrapper)
+  expect(child.exists()).toBe(true)
+  child.vm.$emit('verifyHash')
   await flushPromises()
 }
 
@@ -258,6 +271,112 @@ describe('GovernanceView 完整性检查扫描器来源回填', () => {
     expect(child.props('orphanFiles')).toHaveLength(1)
     expect(child.props('orphanBytes')).toBe(4096)
     expect(child.props('checking')).toBe(false)
+  })
+
+  it('深度校验：调用 verify_hash=true 带长超时，回填大小/哈希不一致与已深度校验标记', async () => {
+    const sizeMismatch = {
+      file_path: 'images/size.jpg',
+      expected_bytes: 10,
+      actual_bytes: 9,
+      inspiration_ids: ['i-1'],
+    }
+    const hashMismatch = {
+      file_path: 'images/hash.jpg',
+      expected: 'a'.repeat(64),
+      actual: 'b'.repeat(64),
+      inspiration_ids: ['i-2'],
+    }
+    mocks.get.mockImplementation((url: string) => {
+      if (url.startsWith('/admin/stats')) return Promise.resolve(statsPayload())
+      if (url.startsWith('/admin/largest-files')) return Promise.resolve({ data: [] })
+      if (url.includes('verify_hash=true')) {
+        return Promise.resolve(
+          integrityPayload({
+            scanner: 'rust',
+            verify_hash: true,
+            size_mismatches: [sizeMismatch],
+            hash_mismatches: [hashMismatch],
+          }),
+        )
+      }
+      if (url.startsWith('/admin/integrity-check')) {
+        return Promise.resolve(integrityPayload({ scanner: 'rust', verify_hash: false }))
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickVerifyHash(wrapper)
+
+    expect(mocks.get).toHaveBeenLastCalledWith('/admin/integrity-check?verify_hash=true', {
+      timeout: API_DEEP_VERIFY_TIMEOUT_MS,
+    })
+    const child = integrityChild(wrapper)
+    expect(child.props('sizeMismatches')).toEqual([sizeMismatch])
+    expect(child.props('hashMismatches')).toEqual([hashMismatch])
+    expect(child.props('verifyHash')).toBe(true)
+    expect(child.props('verifying')).toBe(false)
+  })
+
+  it('深度校验失败：提示「深度校验失败」并复位 verifying', async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url.startsWith('/admin/stats')) return Promise.resolve(statsPayload())
+      if (url.startsWith('/admin/largest-files')) return Promise.resolve({ data: [] })
+      if (url.includes('verify_hash=true')) return Promise.reject(new Error('timeout'))
+      if (url.startsWith('/admin/integrity-check')) {
+        return Promise.resolve(integrityPayload({ scanner: 'rust' }))
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickVerifyHash(wrapper)
+
+    expect(mocks.message.error).toHaveBeenCalledWith('深度校验失败')
+    expect(integrityChild(wrapper).props('verifying')).toBe(false)
+  })
+
+  it('深度校验后再点普通「重新检查」：清空不一致结果与已深度校验标记', async () => {
+    let deep = true
+    mocks.get.mockImplementation((url: string) => {
+      if (url.startsWith('/admin/stats')) return Promise.resolve(statsPayload())
+      if (url.startsWith('/admin/largest-files')) return Promise.resolve({ data: [] })
+      if (url.includes('verify_hash=true')) {
+        return Promise.resolve(
+          integrityPayload({
+            scanner: 'rust',
+            verify_hash: true,
+            size_mismatches: [
+              {
+                file_path: 'images/s.jpg',
+                expected_bytes: 2,
+                actual_bytes: 1,
+                inspiration_ids: [],
+              },
+            ],
+          }),
+        )
+      }
+      if (url.startsWith('/admin/integrity-check')) {
+        if (!deep) return Promise.resolve(integrityPayload({ scanner: 'rust', verify_hash: false }))
+        return Promise.resolve(integrityPayload({ scanner: 'rust' }))
+      }
+      return Promise.resolve({ data: {} })
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickVerifyHash(wrapper)
+    expect(integrityChild(wrapper).props('verifyHash')).toBe(true)
+    expect(integrityChild(wrapper).props('sizeMismatches')).toHaveLength(1)
+
+    deep = false
+    await clickRecheck(wrapper)
+    expect(integrityChild(wrapper).props('verifyHash')).toBe(false)
+    expect(integrityChild(wrapper).props('sizeMismatches')).toEqual([])
+    expect(integrityChild(wrapper).props('hashMismatches')).toEqual([])
   })
 
   it('重新检查返回 scanner=python：原样透传', async () => {

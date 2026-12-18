@@ -311,7 +311,7 @@ ZIP 输出大小与条目名完全一致。
     `hash_mismatch_count`、`verify_hash`；不一致条目带 `inspiration_ids` 映射；
   - 未配置 sidecar 时 Python 回退同样校验大小与 SHA-256；
   - 深度校验结果**不走 30s 缓存**（文件原地改写不改目录 mtime，缓存会给出过期健康结论）；
-  - 默认关闭（读全量文件体积大），前端可后续按需加「深度校验」入口。
+  - 默认关闭（读全量文件体积大）；管理页完整性卡片已加「深度校验」按钮（二次确认，单独 10 分钟超时），展示大小/哈希不一致表格与「已深度校验」标记。
 - 备份前预检支持 `--verify-hash`（`BACKUP_PREFLIGHT_VERIFY_HASH=1` 时由
   `backup_data.sh` 透传）；不一致计数写入 `.integrity_preflight.json` 并在 manifest
   `warnings` 告警（仍只告警、不阻断备份）。

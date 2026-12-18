@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ArcoVue from '@arco-design/web-vue'
 
-import type { MissingFile, OrphanFile } from '@/types/admin'
+import type { HashMismatchFile, MissingFile, OrphanFile, SizeMismatchFile } from '@/types/admin'
 import AdminIntegrityCheck from '../AdminIntegrityCheck.vue'
 
 const MISSING_FILES: MissingFile[] = [
@@ -28,6 +28,24 @@ const MISSING_FILES: MissingFile[] = [
 
 const ORPHAN_FILES: OrphanFile[] = [{ file_path: 'storage/images/orphan-a.jpg', size_bytes: 2048 }]
 
+const SIZE_MISMATCHES: SizeMismatchFile[] = [
+  {
+    file_path: 'storage/images/size-bad.jpg',
+    expected_bytes: 2048,
+    actual_bytes: 1024,
+    inspiration_ids: ['ins-9'],
+  },
+]
+
+const HASH_MISMATCHES: HashMismatchFile[] = [
+  {
+    file_path: 'storage/images/hash-bad.jpg',
+    expected: 'a'.repeat(64),
+    actual: 'b'.repeat(64),
+    inspiration_ids: ['ins-8', 'ins-7'],
+  },
+]
+
 interface MountOptions {
   missingFiles?: MissingFile[]
   orphanFiles?: OrphanFile[]
@@ -36,6 +54,10 @@ interface MountOptions {
   /** 是否显式传入 scanner（区分「不传」与「传空串」两种旧数据形态） */
   withScanner?: boolean
   scanner?: string
+  sizeMismatches?: SizeMismatchFile[]
+  hashMismatches?: HashMismatchFile[]
+  verifying?: boolean
+  verifyHash?: boolean
 }
 
 function mountCard(options: MountOptions = {}) {
@@ -44,6 +66,10 @@ function mountCard(options: MountOptions = {}) {
     orphanFiles: options.orphanFiles ?? [],
     orphanBytes: options.orphanBytes ?? 0,
     checking: options.checking ?? false,
+    sizeMismatches: options.sizeMismatches ?? [],
+    hashMismatches: options.hashMismatches ?? [],
+    verifying: options.verifying ?? false,
+    verifyHash: options.verifyHash ?? false,
     ...(options.withScanner ? { scanner: options.scanner } : {}),
   }
   return mount(AdminIntegrityCheck, {
@@ -172,12 +198,57 @@ describe('AdminIntegrityCheck 既有展示不受来源标签影响', () => {
 
     // Popconfirm 的确认按钮渲染在弹出层里（Teleport 到 body），这里直接触发确认事件，
     // 验证卡片「确认后才清理」的接线，避免依赖弹出层的 DOM 结构。
-    const popconfirm = wrapper.findComponent({ name: 'Popconfirm' })
-    expect(popconfirm.exists()).toBe(true)
-    popconfirm.vm.$emit('ok')
+    // 卡片头部现在还有「深度校验」的 Popconfirm，按文案定位清理孤立文件那一个。
+    const popconfirm = wrapper
+      .findAllComponents({ name: 'Popconfirm' })
+      .find((item) => String(item.props('content')).includes('孤立文件'))
+    expect(popconfirm).toBeTruthy()
+    popconfirm!.vm.$emit('ok')
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('cleanOrphans')).toHaveLength(1)
     expect(wrapper.emitted('recheck')).toBeUndefined()
+  })
+})
+
+describe('AdminIntegrityCheck 深度校验', () => {
+  it('点击「深度校验」经 Popconfirm 二次确认后 emit verifyHash', async () => {
+    const wrapper = mountCard()
+
+    const verifyButton = findButtonByText(wrapper, '深度校验')
+    expect(verifyButton).toBeDefined()
+    const popconfirm = wrapper.findComponent({ name: 'Popconfirm' })
+    expect(popconfirm.exists()).toBe(true)
+    expect(popconfirm.props('content')).toContain('SHA-256')
+
+    popconfirm.vm.$emit('ok')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('verifyHash')).toHaveLength(1)
+  })
+
+  it('verifying=true 时「深度校验」按钮 loading，且不显示空状态', () => {
+    const wrapper = mountCard({ verifying: true })
+
+    expect(findButtonByText(wrapper, '深度校验')?.classes()).toContain('arco-btn-loading')
+    expect(wrapper.text()).not.toContain('数据完整，未发现缺失或孤立文件')
+  })
+
+  it('渲染大小不一致与内容哈希不一致表格及计数', () => {
+    const wrapper = mountCard({ sizeMismatches: SIZE_MISMATCHES, hashMismatches: HASH_MISMATCHES })
+
+    expect(wrapper.text()).toContain('大小不一致 (1)')
+    expect(wrapper.text()).toContain('storage/images/size-bad.jpg')
+    expect(wrapper.text()).toContain('2 KB')
+    expect(wrapper.text()).toContain('1 KB')
+    expect(wrapper.text()).toContain('内容哈希不一致 (1)')
+    expect(wrapper.text()).toContain('storage/images/hash-bad.jpg')
+    expect(wrapper.findAll('tbody .arco-table-tr')).toHaveLength(2)
+  })
+
+  it('verifyHash=true 且无问题时显示已深度校验标签与通过文案', () => {
+    const wrapper = mountCard({ withScanner: true, scanner: 'rust', verifyHash: true })
+
+    expect(wrapper.text()).toContain('已深度校验')
+    expect(wrapper.text()).toContain('深度校验通过，未发现缺失、孤立或大小/哈希不一致文件')
   })
 })

@@ -5,3 +5,10 @@
  * 仅用于明确的长扫描请求，避免全局超时失效掩盖普通接口卡死。
  */
 export const API_SCAN_TIMEOUT_MS = 120_000
+
+/** 深度校验（全库逐文件大小/SHA-256）的超时。
+ *
+ * 深度校验需要完整读取全部素材文件（数十 GB），即使 Rust sidecar 并行哈希也可能
+ * 超过普通扫描的 120 秒；单独放宽到 10 分钟，仅用于 `verify_hash=true` 请求。
+ */
+export const API_DEEP_VERIFY_TIMEOUT_MS = 600_000

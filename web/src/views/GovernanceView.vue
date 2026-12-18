@@ -6,7 +6,7 @@ import { getApiErrorMessage } from '@/utils/apiError'
 import { useRouter, useRoute } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import apiClient from '@/api/client'
-import { API_SCAN_TIMEOUT_MS } from '@/constants/api'
+import { API_DEEP_VERIFY_TIMEOUT_MS, API_SCAN_TIMEOUT_MS } from '@/constants/api'
 import { formatSize } from '@/utils/format'
 import { useAdminTask } from '@/composables/useAdminTask'
 import type {
@@ -14,6 +14,8 @@ import type {
   LargeFile,
   MissingFile,
   OrphanFile,
+  SizeMismatchFile,
+  HashMismatchFile,
   DuplicateGroup,
   DedupResult,
 } from '@/types/admin'
@@ -63,7 +65,11 @@ const largestFiles = ref<LargeFile[]>([])
 const missingFiles = ref<MissingFile[]>([])
 const orphanFiles = ref<OrphanFile[]>([])
 const orphanSize = ref(0)
+const sizeMismatches = ref<SizeMismatchFile[]>([])
+const hashMismatches = ref<HashMismatchFile[]>([])
 const integrityScanner = ref('')
+const integrityVerifyHash = ref(false)
+const deepChecking = ref(false)
 const duplicates = ref<DuplicateGroup[]>([])
 const dupCount = ref(0)
 const dupSize = ref(0)
@@ -167,27 +173,45 @@ async function loadAll() {
 /** 完整性巡检结果是否已加载过：懒加载去重，避免来回切 Tab 重复扫描全库 */
 let integrityLoaded = false
 
-async function loadIntegrity(force = false) {
-  checking.value = true
+async function loadIntegrity(force = false, verifyHash = false) {
+  if (verifyHash) deepChecking.value = true
+  else checking.value = true
   try {
-    // 首次/懒加载走普通请求（后端可走缓存）；只有用户手动「重新检查」才 force 全扫
-    const url = force ? '/admin/integrity-check?force=true' : '/admin/integrity-check'
-    const res = await apiClient.get(url)
+    // 首次/懒加载走普通请求（后端可走缓存）；手动「重新检查」才 force 全扫；
+    // 深度校验（verify_hash=true）不走缓存且需读全库文件，单独放宽超时。
+    let res
+    if (verifyHash) {
+      res = await apiClient.get('/admin/integrity-check?verify_hash=true', {
+        timeout: API_DEEP_VERIFY_TIMEOUT_MS,
+      })
+    } else {
+      const url = force ? '/admin/integrity-check?force=true' : '/admin/integrity-check'
+      res = await apiClient.get(url)
+    }
     missingFiles.value = res.data.missing_files
     orphanFiles.value = res.data.orphan_files
     orphanSize.value = res.data.orphan_total_size_bytes
+    sizeMismatches.value = res.data.size_mismatches ?? []
+    hashMismatches.value = res.data.hash_mismatches ?? []
+    integrityVerifyHash.value = Boolean(res.data.verify_hash)
     integrityScanner.value = res.data.scanner || 'python'
     integrityLoaded = true
   } catch {
-    Message.error('完整性检查失败')
+    Message.error(verifyHash ? '深度校验失败' : '完整性检查失败')
   } finally {
-    checking.value = false
+    if (verifyHash) deepChecking.value = false
+    else checking.value = false
   }
 }
 
 /** 手动「重新检查」：强制后端重新扫描（首次进入 Tab 不强制） */
 function recheckIntegrity() {
   void loadIntegrity(true)
+}
+
+/** 深度校验：比对全库文件大小与 SHA-256（耗时较长，由卡片二次确认后发起） */
+function verifyIntegrityHash() {
+  void loadIntegrity(false, true)
 }
 
 /** 进入「数据完整性」Tab 时懒加载一次巡检（挂载时初始 Tab 就是 integrity 也触发） */
@@ -371,8 +395,13 @@ onUnmounted(() => {
           :orphan-bytes="orphanSize"
           :checking="checking"
           :scanner="integrityScanner"
+          :size-mismatches="sizeMismatches"
+          :hash-mismatches="hashMismatches"
+          :verifying="deepChecking"
+          :verify-hash="integrityVerifyHash"
           @recheck="recheckIntegrity"
           @clean-orphans="cleanOrphans"
+          @verify-hash="verifyIntegrityHash"
         />
       </a-tab-pane>
 

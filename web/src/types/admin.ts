@@ -40,6 +40,20 @@ export interface OrphanFile {
   file_path: string
   size_bytes: number
 }
+/** 深度校验：磁盘文件实际字节数与数据库 file_size 不一致 */
+export interface SizeMismatchFile {
+  file_path: string
+  expected_bytes: number
+  actual_bytes: number
+  inspiration_ids: string[]
+}
+/** 深度校验：文件 SHA-256 与数据库 content_hash 不一致（内容损坏/被改写） */
+export interface HashMismatchFile {
+  file_path: string
+  expected: string
+  actual: string
+  inspiration_ids: string[]
+}
 /** 重复文件组：相同哈希的多个文件 */
 export interface DuplicateGroup {
   hash: string
