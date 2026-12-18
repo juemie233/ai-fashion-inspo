@@ -115,6 +115,7 @@ def verify(
     sample: int = DEFAULT_SAMPLE,
     seed: int = 0,
     full: bool = False,
+    live_source: bool = False,
 ) -> dict:
     """抽样（或全量）比对两端文件的内容哈希。
 
@@ -124,24 +125,31 @@ def verify(
         sample: 抽样数量；<=0 表示关闭（只统计文件数）。
         seed: 抽样随机种子（固定 → 可复现同一组样本）。
         full: 为 True 时忽略 sample，比对源端全部文件（Python 回退全量校验用）。
+        live_source: 源端是实时写入的：快照后源端新增文件归入 ``source_only``、
+          同大小但源端 mtime 更新的内容差异归入 ``changed``，均不判失败；
+          源端已删除的文件归入 ``extra``。
 
     Returns:
         ``{"total": 源端文件数, "sample": 实际抽样数, "checked": 成功比对数,
         "missing": [备份端缺失（最多 20 条样例）],
-        "corrupt": [大小相同但内容不一致（最多 20 条样例）],
-        "changed": [大小已变=备份后源端又写了（最多 20 条样例）],
-        "missing_count": int, "corrupt_count": int, "changed_count": int,
-        "ok": bool}``
+        "source_only": [live_source 下源端新增/仅源端存在的文件],
+        "corrupt": [大小相同但内容不一致且非源端更新（最多 20 条样例）],
+        "changed": [大小已变或源端 mtime 更新（最多 20 条样例）],
+        "extra": [目标端存在但源端已不存在（live_source）],
+        "missing_count": int, "source_only_count": int, "corrupt_count": int,
+        "changed_count": int, "extra_count": int, "ok": bool}``
 
     为什么要区分 ``corrupt`` 与 ``changed``：备份是**时点快照**，复制完成后后台任务
     仍在往源端写入是正常现象。若把「源端变了」也当损坏，日常备份会天天空报警；
-    而「大小一模一样、内容却不同」才是真正的静默损坏（坏道/中断写入）。
+    而「大小一模一样、内容却不同」且源端并未更新才是真正的静默损坏（坏道/中断写入）。
     """
     rel_files = collect_files(src_root)
     picked = list(range(len(rel_files))) if full else pick_sample(len(rel_files), sample, seed)
     missing: list[str] = []
+    source_only: list[str] = []
     corrupt: list[str] = []
     changed: list[str] = []
+    extra: list[str] = []
     checked = 0
     for index in picked:
         rel = rel_files[index]
@@ -149,16 +157,34 @@ def verify(
         dest_file = dest_root / rel
         try:
             if not dest_file.exists():
-                missing.append(rel.as_posix())
+                if live_source:
+                    # 备份快照后源端新增的文件：不算备份缺失
+                    source_only.append(rel.as_posix())
+                else:
+                    missing.append(rel.as_posix())
                 continue
-            if src_file.stat().st_size != dest_file.stat().st_size:
+            src_stat = src_file.stat()
+            dest_stat = dest_file.stat()
+            if src_stat.st_size != dest_stat.st_size:
                 # 备份后源端又被写过：属正常现象，不计失败
                 changed.append(rel.as_posix())
                 continue
             if sha256_file(src_file) != sha256_file(dest_file):
-                corrupt.append(rel.as_posix())
+                if live_source and src_stat.st_mtime_ns > dest_stat.st_mtime_ns:
+                    changed.append(rel.as_posix())
+                else:
+                    corrupt.append(rel.as_posix())
             else:
                 checked += 1
+        except FileNotFoundError:
+            if live_source:
+                if dest_file.exists():
+                    # 扫描后源端删除，备份端仍有：等价于 extra
+                    extra.append(rel.as_posix())
+                else:
+                    source_only.append(rel.as_posix())
+            else:
+                missing.append(rel.as_posix())
         except OSError:
             missing.append(rel.as_posix())
     return {
@@ -166,11 +192,15 @@ def verify(
         "sample": len(picked),
         "checked": checked,
         "missing": missing[:20],
+        "source_only": source_only[:20],
         "corrupt": corrupt[:20],
         "changed": changed[:20],
+        "extra": extra[:20],
         "missing_count": len(missing),
+        "source_only_count": len(source_only),
         "corrupt_count": len(corrupt),
         "changed_count": len(changed),
+        "extra_count": len(extra),
         "ok": not missing and not corrupt,
     }
 
@@ -187,6 +217,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="全量比对源端所有文件（忽略 --sample；Python 回退路径）",
     )
+    parser.add_argument(
+        "--live-source",
+        action="store_true",
+        help="源端为实时写入：新增文件/备份后更新归 changed 类，不判失败",
+    )
     parser.add_argument("--json", type=Path, default=None, help="把结果另存为 JSON")
     args = parser.parse_args(argv)
 
@@ -197,13 +232,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[错误] 备份端不存在：{args.dest}")
         return 2
 
-    result = verify(args.src, args.dest, sample=args.sample, seed=args.seed, full=args.full)
+    result = verify(
+        args.src,
+        args.dest,
+        sample=args.sample,
+        seed=args.seed,
+        full=args.full,
+        live_source=args.live_source,
+    )
     label = "全量哈希校验" if args.full else "抽样哈希校验"
     scope = "全量" if args.full else f"抽 {result['sample']} 个"
     print(
         f"{label}：源端 {result['total']} 个文件，{scope}，"
         f"通过 {result['checked']}，缺失 {result['missing_count']}，"
         f"内容不一致 {result['corrupt_count']}，备份后已变 {result['changed_count']}"
+        + (
+            f"，快照后源端新增 {result['source_only_count']}，"
+            f"目标端多出 {result['extra_count']}"
+            if args.live_source
+            else ""
+        )
     )
     for rel in result["missing"]:
         print(f"  ✗ 缺失 {rel}")

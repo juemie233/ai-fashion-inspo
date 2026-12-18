@@ -547,7 +547,8 @@ fi
 # 注意 `|| true`：校验失败不该中断备份流程，结果会由下面的 python 转成 errors 并决定退出码。
 if [ "$VERIFY_HASH" -eq 0 ] && [ "$VERIFY_SAMPLE" -gt 0 ] && [ -d "$DEST/storage" ]; then
   echo ">>> 抽样哈希校验（${VERIFY_SAMPLE} 个文件，抓「大小相同内容不同」）..."
-  python backend/scripts/verify_backup_sample.py --src "$STORAGE_DIR" --dest "$DEST/storage" --sample "$VERIFY_SAMPLE" --seed 0 --json "$DEST/.hash_sample.json" || true
+  # --live-source：备份是时点快照，抽样时源端新增/备份后被改写的文件不算损坏
+  python backend/scripts/verify_backup_sample.py --src "$STORAGE_DIR" --dest "$DEST/storage" --sample "$VERIFY_SAMPLE" --seed 0 --live-source --json "$DEST/.hash_sample.json" || true
 else
   echo ">>> 抽样哈希校验：跳过（已开全量哈希或抽样数为 0）"
 fi
@@ -903,6 +904,7 @@ if hash_verify:
         f"verify_engine={hash_verify.get('verify_engine')} "
         f"checked={hv.get('checked', 0)}/{hv.get('total', 0)} "
         f"missing={hv.get('missing_count', 0)} "
+        f"source_only={hv.get('source_only_count', 0)} "
         f"corrupt={hv.get('corrupt_count', 0)} "
         f"changed={hv.get('changed_count', 0)}"
     )

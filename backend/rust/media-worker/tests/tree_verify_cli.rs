@@ -158,7 +158,8 @@ fn verify_copy_reports_all_categories_with_live_source() {
     assert_eq!(report["checked"], 1);
     assert_eq!(report["corrupt"], json!(["images/corrupt.bin"]));
     assert_eq!(report["changed"], json!(["images/changed.bin"]));
-    assert_eq!(report["missing"], json!(["images/missing.bin"]));
+    assert_eq!(report["missing"], json!([]));
+    assert_eq!(report["source_only"], json!(["images/missing.bin"]));
     assert_eq!(report["extra"], json!(["images/extra.bin"]));
     assert_eq!(report["errors"], json!([]));
     assert_eq!(
@@ -209,6 +210,26 @@ fn verify_copy_without_live_source_fails_on_size_mismatch() {
     ]));
     assert_eq!(ok_report["ok"], true);
     assert_eq!(ok_report["checked"], 2);
+}
+
+#[test]
+fn verify_copy_without_live_source_reports_source_only_as_missing() {
+    let dir = TempDir::new("verify-copy-strict-missing");
+    let src = dir.path().join("src");
+    let dest = dir.path().join("dest");
+    write_file(&src, "images/good.bin", b"good");
+    write_file(&dest, "images/good.bin", b"good");
+    write_file(&src, "images/new.bin", b"new");
+    let report = parse_stdout(&run(&[
+        "verify-copy",
+        src.to_str().unwrap(),
+        dest.to_str().unwrap(),
+        "--dirs",
+        "images",
+    ]));
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["missing"], json!(["images/new.bin"]));
+    assert_eq!(report["source_only"], json!([]));
 }
 
 #[test]

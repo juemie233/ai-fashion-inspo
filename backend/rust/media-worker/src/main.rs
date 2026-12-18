@@ -1,11 +1,14 @@
 //! media-worker v0：给 Python 后端调用的媒体计算 sidecar。
 //!
-//! 本阶段只提供两个无业务状态的能力：
+//! 提供无业务状态的能力：
 //! - `hash`：流式 SHA-256
 //! - `thumbnail`：等比缩略图（不放大、不拉伸、输出 JPEG）
+//! - `batch`：常驻批量模式
+//! - `archive`：流式 ZIP
+//! - `hash-tree` / `verify-copy`：并行目录树哈希与双目录全量比对（备份/恢复校验）
 //!
 //! 刻意不接数据库、不读业务配置、不处理 pHash/视频。失败时返回非零退出码，
-//! 由 Python 调用方决定是否回退到 Pillow 实现。
+//! 由 Python 调用方决定是否回退到 Python 实现。
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};

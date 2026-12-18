@@ -75,14 +75,18 @@ media-worker verify-copy G:/fashion-inspo-storage E:/backups/2026-12-17/storage 
 ```
 
 输出字段：`ok`、`total`、`dest_files`、`checked`、`bytes_hashed`、`missing`、
-`changed`、`corrupt`、`extra`、`size_mismatches`、`errors`、`live_source`、
-`elapsed_ms` 等。语义：
+`source_only`、`changed`、`corrupt`、`extra`、`size_mismatches`、`errors`、
+`live_source`、`elapsed_ms` 等。语义：
 
-- `corrupt`：大小相同但 SHA-256 不同（静默损坏，判失败）；
-- `missing`：源端有、目标端缺失（判失败）；
+- `corrupt`：大小相同、SHA-256 不同且不是「源端更新」（静默损坏，判失败）；
+- `missing`：源端有、目标端缺失（判失败）；带 `--live-source` 时归入
+  `source_only`，视为备份快照后源端新增，不判失败（备份完整性由冻结的目录统计兜底）；
+- `source_only`：`--live-source` 下仅存在于源端的文件（目标端没有，仅报告）；
 - `size_mismatches`：大小不同；带 `--live-source` 时同时记入 `changed`，视为
   「备份后源端又写」不算失败；不带 `--live-source`（恢复校验）时判失败；
-- `extra`：目标端多出的文件（仅报告）；
+- `changed`：`--live-source` 下大小变化，或大小相同但源端 mtime 晚于目标端
+  （说明备份后源端被改写），不计失败；
+- `extra`：目标端多出的文件，或扫描后源端已删除的文件（仅报告）；
 - `--exclude-dirs` 按路径组件匹配，支持 `前缀*` 通配；`--dirs` 可限定一级目录。
 
 退出码：成功生成报告返回 0（是否通过看 JSON 的 `ok`）；参数/根目录错误返回 1。

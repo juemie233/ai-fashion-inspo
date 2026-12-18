@@ -365,7 +365,8 @@ def test_backup_full_verify_with_real_binary(worker_bin: Path, tmp_path: Path) -
         "images/good.bin": (b"good", b"good"),
         "images/corrupt.bin": (b"same", b"SAME"),
         "images/changed.bin": (b"new-size", b"old!"),
-        "images/missing.bin": (b"x", None),
+        "images/live-mod.bin": (b"aaaa", b"bbbb"),
+        "images/new-after-backup.bin": (b"x", None),
     }
     for rel, (src_bytes, dest_bytes) in files.items():
         src_file = src / rel
@@ -375,6 +376,9 @@ def test_backup_full_verify_with_real_binary(worker_bin: Path, tmp_path: Path) -
             dest_file = dest / rel
             dest_file.parent.mkdir(parents=True, exist_ok=True)
             dest_file.write_bytes(dest_bytes)
+    # 模拟备份生成后源端被改写：同大小但源端 mtime 晚于目标端
+    future = 2_000_000_000
+    os.utime(src / "images" / "live-mod.bin", (future, future))
 
     result = run_backup_full_verify(src, dest, hash_dirs=["images"], worker_bin=worker_bin)
 
@@ -387,6 +391,7 @@ def test_backup_full_verify_with_real_binary(worker_bin: Path, tmp_path: Path) -
     assert verify_info["ok"] is False
     assert verify_info["checked"] == 1
     assert verify_info["corrupt"] == ["images/corrupt.bin"]
-    assert verify_info["changed"] == ["images/changed.bin"]
-    assert verify_info["missing"] == ["images/missing.bin"]
+    assert verify_info["changed"] == ["images/changed.bin", "images/live-mod.bin"]
+    assert verify_info["missing"] == []
+    assert verify_info["source_only"] == ["images/new-after-backup.bin"]
     assert verify_info["size_mismatch_count"] == 1

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -148,6 +149,7 @@ struct VerifyCopyReport {
     checked: usize,
     bytes_hashed: u64,
     missing: Vec<String>,
+    source_only: Vec<String>,
     changed: Vec<String>,
     corrupt: Vec<String>,
     extra: Vec<String>,
@@ -261,24 +263,44 @@ fn build_hash_tree(root: &Path, dirs_raw: Option<&str>) -> Result<HashTreeReport
 
 enum CompareOutcome {
     Missing(String),
+    SourceOnly(String),
     SizeMismatch {
         path: String,
         src_size: u64,
         dest_size: u64,
     },
+    /// 同大小哈希不同，但 `--live-source` 且源端 mtime 晚于目标端：
+    /// 视为备份生成后源端又被改写，非静默损坏。
+    SourceChanged {
+        path: String,
+        bytes: u64,
+    },
     HashMismatch {
         path: String,
         bytes: u64,
     },
+    /// 源端文件在扫描后消失（`--live-source` 时归入 extra）。
+    SourceVanished(String),
     Matched {
         bytes: u64,
     },
     Error(FileError),
 }
 
-fn compare_file(rel: &str, src_path: &Path, dest_path: &Path) -> CompareOutcome {
+fn is_not_found(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io_err| io_err.kind() == io::ErrorKind::NotFound)
+    })
+}
+
+fn compare_file(rel: &str, src_path: &Path, dest_path: &Path, live_source: bool) -> CompareOutcome {
     let src_meta = match fs::metadata(src_path) {
         Ok(meta) => meta,
+        Err(err) if live_source && err.kind() == io::ErrorKind::NotFound => {
+            return CompareOutcome::SourceVanished(rel.to_owned())
+        }
         Err(err) => {
             return CompareOutcome::Error(FileError {
                 path: rel.to_owned(),
@@ -303,8 +325,13 @@ fn compare_file(rel: &str, src_path: &Path, dest_path: &Path) -> CompareOutcome 
             dest_size,
         };
     }
+    let src_modified = src_meta.modified().ok();
+    let dest_modified = dest_meta.modified().ok();
     let src_hash = match crate::sha256_file(src_path) {
         Ok((sha256, bytes)) => (sha256, bytes),
+        Err(err) if live_source && is_not_found(&err) => {
+            return CompareOutcome::SourceVanished(rel.to_owned())
+        }
         Err(err) => {
             return CompareOutcome::Error(FileError {
                 path: rel.to_owned(),
@@ -324,6 +351,16 @@ fn compare_file(rel: &str, src_path: &Path, dest_path: &Path) -> CompareOutcome 
     let bytes = src_hash.1 + dest_hash.1;
     if src_hash.0 == dest_hash.0 {
         CompareOutcome::Matched { bytes }
+    } else if live_source
+        && matches!(
+            (src_modified, dest_modified),
+            (Some(src_time), Some(dest_time)) if src_time > dest_time
+        )
+    {
+        CompareOutcome::SourceChanged {
+            path: rel.to_owned(),
+            bytes,
+        }
     } else {
         CompareOutcome::HashMismatch {
             path: rel.to_owned(),
@@ -356,20 +393,28 @@ fn build_verify_copy(
     let outcomes: Vec<CompareOutcome> = entries
         .par_iter()
         .map(|(rel, src_path)| match dest_files.get(rel) {
+            None if live_source => CompareOutcome::SourceOnly(rel.clone()),
             None => CompareOutcome::Missing(rel.clone()),
-            Some(dest_path) => compare_file(rel, src_path, dest_path),
+            Some(dest_path) => compare_file(rel, src_path, dest_path, live_source),
         })
         .collect();
 
     let mut missing = Vec::new();
+    let mut source_only = Vec::new();
     let mut changed = Vec::new();
     let mut corrupt = Vec::new();
+    let mut extra: Vec<String> = dest_files
+        .keys()
+        .filter(|rel| !src_files.contains_key(*rel))
+        .cloned()
+        .collect();
     let mut size_mismatches = Vec::new();
     let mut checked = 0_usize;
     let mut bytes_hashed = 0_u64;
     for outcome in outcomes {
         match outcome {
             CompareOutcome::Missing(path) => missing.push(path),
+            CompareOutcome::SourceOnly(path) => source_only.push(path),
             CompareOutcome::SizeMismatch {
                 path,
                 src_size,
@@ -384,10 +429,15 @@ fn build_verify_copy(
                     dest_size,
                 });
             }
+            CompareOutcome::SourceChanged { path, bytes } => {
+                changed.push(path);
+                bytes_hashed += bytes;
+            }
             CompareOutcome::HashMismatch { path, bytes } => {
                 corrupt.push(path);
                 bytes_hashed += bytes;
             }
+            CompareOutcome::SourceVanished(path) => extra.push(path),
             CompareOutcome::Matched { bytes } => {
                 checked += 1;
                 bytes_hashed += bytes;
@@ -395,11 +445,7 @@ fn build_verify_copy(
             CompareOutcome::Error(err) => errors.push(err),
         }
     }
-    let extra: Vec<String> = dest_files
-        .keys()
-        .filter(|rel| !src_files.contains_key(*rel))
-        .cloned()
-        .collect();
+    extra.sort();
     errors.sort_by(|a, b| a.path.cmp(&b.path).then(a.error.cmp(&b.error)));
 
     let ok = errors.is_empty()
@@ -418,6 +464,7 @@ fn build_verify_copy(
         checked,
         bytes_hashed,
         missing,
+        source_only,
         changed,
         corrupt,
         extra,
@@ -467,7 +514,7 @@ pub fn run_verify_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     fn temp_dir(prefix: &str) -> PathBuf {
         let stamp = SystemTime::now()
@@ -534,13 +581,16 @@ mod tests {
         assert_eq!(live.checked, 1);
         assert_eq!(live.corrupt, vec!["images/corrupt.bin"]);
         assert_eq!(live.changed, vec!["images/changed.bin"]);
-        assert_eq!(live.missing, vec!["images/missing.bin"]);
+        assert!(live.missing.is_empty());
+        assert_eq!(live.source_only, vec!["images/missing.bin"]);
         assert_eq!(live.extra, vec!["images/extra.bin"]);
         assert_eq!(live.size_mismatches.len(), 1);
 
         let strict = build_verify_copy(&src, &dest, Some("images"), None, false).unwrap();
         assert!(!strict.ok);
         assert!(strict.changed.is_empty());
+        assert_eq!(strict.missing, vec!["images/missing.bin"]);
+        assert!(strict.source_only.is_empty());
         // 非 live_source 时大小不一致也判失败
         let only_size = base.join("src2");
         let dest2 = base.join("dest2");
@@ -550,6 +600,33 @@ mod tests {
             build_verify_copy(&only_size, &dest2, Some("images"), None, false).unwrap();
         assert!(!strict_only.ok);
         assert_eq!(strict_only.checked, 0);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn verify_copy_live_source_treats_newer_same_size_file_as_changed() {
+        let base = temp_dir("tree-verify-mtime");
+        let src = base.join("src");
+        let dest = base.join("dest");
+        write_file(&src, "images/live.bin", b"aaaa");
+        write_file(&dest, "images/live.bin", b"bbbb");
+        let future = SystemTime::now() + Duration::from_secs(3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(src.join("images/live.bin"))
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+
+        let live = build_verify_copy(&src, &dest, Some("images"), None, true).unwrap();
+        assert!(live.ok);
+        assert_eq!(live.changed, vec!["images/live.bin"]);
+        assert!(live.corrupt.is_empty());
+
+        let strict = build_verify_copy(&src, &dest, Some("images"), None, false).unwrap();
+        assert!(!strict.ok);
+        assert_eq!(strict.corrupt, vec!["images/live.bin"]);
+        assert!(strict.changed.is_empty());
         let _ = fs::remove_dir_all(base);
     }
 

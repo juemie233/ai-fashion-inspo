@@ -331,16 +331,18 @@ ZIP 输出大小与条目名完全一致。
     `hashes` 与 manifest 原字段同构；单文件失败进 `errors` 不静默跳过；
   - `verify-copy <src> <dest> [--dirs] [--exclude-dirs] [--live-source] [--output]`：
     并行对比相对路径、大小、SHA-256，输出 `ok/total/dest_files/checked/bytes_hashed/
-    missing/changed/corrupt/extra/size_mismatches/errors/elapsed_ms`；`--live-source`
-    时大小变化归 `changed`（备份后源端又写，不算失败），不带时大小差异判失败；
+    missing/source_only/changed/corrupt/extra/size_mismatches/errors/elapsed_ms`；
+    `--live-source` 时仅源端存在的文件归 `source_only`、大小变化或同大小但源端 mtime
+    晚于目标端归 `changed`（备份后源端又被写，不算失败），不带时 `missing`/大小差异判失败；
     `--exclude-dirs` 按路径组件排除并支持 `前缀*`；根目录/参数非法返回 1，其余报告退出 0。
 - `backend/scripts/verify_backup_hashes.py`：备份全量校验辅助。读取冻结统计推导哈希目录，
   先 `hash-tree` 备份端，再 `verify-copy --live-source`（排除 `logs/tmp/_crop_backup/lancedb` 等，
   口径与抽样一致）；Rust 缺失/非零/非法 JSON 时自动回退 Python 全量哈希与
-  `verify_backup_sample.py --full`，引擎与告警写入报告。
+  `verify_backup_sample.py --full --live-source`，引擎与告警写入报告。
 - `scripts/ops/backup_data.sh --verify-hash`：调用上述辅助脚本，继续写兼容的 `manifest.hashes`，
-  新增 `manifest.hash_verify`（引擎/计数/样例/耗时/告警）；`missing`/`corrupt`/读取错误
-  进 `errors` 判失败，`changed` 仅记录；辅助脚本未产出报告时回退旧版内联 Python 哈希并告警。
+  新增 `manifest.hash_verify`（引擎/计数/样例/耗时/告警）；`corrupt`/读取错误进 `errors`
+  判失败，`source_only`/`changed`/`extra` 仅记录（备份完整性由冻结目录统计兜底）；
+  辅助脚本未产出报告时回退旧版内联 Python 哈希并告警。
 - `scripts/ops/restore_data.sh --verify-hash`（新增可选参数）：恢复后调用
   `verify-copy <备份 storage> <恢复 storage> --dirs <已还原目录>`（不带 `--live-source`），
   缺失/内容不一致/大小不一致失败、多余文件告警；Rust 缺失/失败时回退 Python 顺序全量比对。
@@ -370,7 +372,10 @@ ZIP 输出大小与条目名完全一致。
   在 NVMe+HDD 组合下 HDD 是瓶颈，必要时可后续让 `verify-copy` 复用/输出 dest hashes
   以省掉一次 `hash-tree`（本轮未做，保持两个子命令职责独立）。
 
-**判断与下一步**：能力已接入且回退路径有测试覆盖；NVMe 上 3.8 万文件约半分钟完成全量
+**判断与下一步**：能力已接入且回退路径有测试覆盖；复核后修正了实时源端的快照语义：
+`--live-source` 下仅源端存在的文件归 `source_only`、同大小但源端 mtime 晚于目标端的
+归 `changed`、扫描后源端删除的文件归 `extra`，避免备份后正常写入被误判为备份失败；
+`backup_data.sh` 的抽样校验同样传 `--live-source`。NVMe 上 3.8 万文件约半分钟完成全量
 SHA-256，机械备份盘上建议限制线程数并把 `--verify-hash` 作为按需/高价值备份选项。
 下一步若需降低备份全量校验耗时，优先做「verify-copy 输出 dest hashes 复用」与按磁盘类型
 （或配置）自动选择线程数，而不是引入新的哈希格式。

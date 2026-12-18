@@ -5,6 +5,8 @@
 """
 
 import json
+import os
+import time
 
 from scripts.verify_backup_sample import (
     DEFAULT_SAMPLE,
@@ -166,3 +168,36 @@ def test_cli_full_flag_reports_full_label(tmp_path, capsys):
     out = capsys.readouterr().out
     assert code == 0
     assert "全量哈希校验" in out
+
+
+def test_live_source_new_file_is_source_only_not_failure(tmp_path):
+    """备份快照后源端新增文件属正常写入，不能判成备份缺失。"""
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _write(src, "a/1.jpg", b"same")
+    _write(dest, "a/1.jpg", b"same")
+    _write(src, "a/new.jpg", b"new")
+
+    result = verify(src, dest, full=True, live_source=True)
+
+    assert result["ok"] is True
+    assert result["missing"] == []
+    assert result["source_only"] == ["a/new.jpg"]
+    assert result["source_only_count"] == 1
+
+
+def test_live_source_same_size_newer_source_is_changed(tmp_path):
+    """大小相同但源端 mtime 更新：备份后源端被改写，不算静默损坏。"""
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _write(src, "a/1.jpg", b"new!")
+    _write(dest, "a/1.jpg", b"old!")
+    future = time.time() + 3600
+    os.utime(src / "a" / "1.jpg", (future, future))
+
+    live = verify(src, dest, sample=10, live_source=True)
+    assert live["ok"] is True
+    assert live["changed"] == ["a/1.jpg"]
+    assert live["corrupt"] == []
+
+    strict = verify(src, dest, sample=10)
+    assert strict["ok"] is False
+    assert strict["corrupt"] == ["a/1.jpg"]

@@ -192,6 +192,7 @@ def _python_hash_tree(dest: Path, dirs: list[str]) -> tuple[dict[str, str], list
 
 def _summarize_rust_verify(raw: dict[str, Any]) -> dict[str, Any]:
     missing = list(raw.get("missing") or [])
+    source_only = list(raw.get("source_only") or [])
     corrupt = list(raw.get("corrupt") or [])
     changed = list(raw.get("changed") or [])
     extra = list(raw.get("extra") or [])
@@ -207,6 +208,8 @@ def _summarize_rust_verify(raw: dict[str, Any]) -> dict[str, Any]:
         "bytes_hashed": int(raw.get("bytes_hashed") or 0),
         "missing_count": len(missing),
         "missing": missing[:SAMPLE_LIMIT],
+        "source_only_count": len(source_only),
+        "source_only": source_only[:SAMPLE_LIMIT],
         "corrupt_count": len(corrupt),
         "corrupt": corrupt[:SAMPLE_LIMIT],
         "changed_count": len(changed),
@@ -224,6 +227,7 @@ def _summarize_rust_verify(raw: dict[str, Any]) -> dict[str, Any]:
 def _summarize_python_verify(raw: dict[str, Any], elapsed_ms: int) -> dict[str, Any]:
     changed = list(raw.get("changed") or [])
     changed_count = int(raw.get("changed_count", len(changed)))
+    extra = list(raw.get("extra") or [])
     return {
         "engine": "python",
         "ok": bool(raw.get("ok")),
@@ -234,12 +238,14 @@ def _summarize_python_verify(raw: dict[str, Any], elapsed_ms: int) -> dict[str, 
         "bytes_hashed": None,
         "missing_count": int(raw.get("missing_count", len(raw.get("missing") or []))),
         "missing": list(raw.get("missing") or [])[:SAMPLE_LIMIT],
+        "source_only_count": int(raw.get("source_only_count", len(raw.get("source_only") or []))),
+        "source_only": list(raw.get("source_only") or [])[:SAMPLE_LIMIT],
         "corrupt_count": int(raw.get("corrupt_count", len(raw.get("corrupt") or []))),
         "corrupt": list(raw.get("corrupt") or [])[:SAMPLE_LIMIT],
         "changed_count": changed_count,
         "changed": changed[:SAMPLE_LIMIT],
-        "extra_count": 0,
-        "extra": [],
+        "extra_count": int(raw.get("extra_count", len(extra))),
+        "extra": extra[:SAMPLE_LIMIT],
         "size_mismatch_count": changed_count,
         "size_mismatches": [{"path": rel} for rel in changed[:SAMPLE_LIMIT]],
         "error_count": 0,
@@ -262,6 +268,7 @@ def _rust_verify_copy(
         "total",
         "checked",
         "missing",
+        "source_only",
         "corrupt",
         "changed",
         "extra",
@@ -269,7 +276,15 @@ def _rust_verify_copy(
     )
     if any(key not in raw for key in required):
         return None, "报告缺少必要字段"
-    list_keys = ("missing", "corrupt", "changed", "extra", "size_mismatches", "errors")
+    list_keys = (
+        "missing",
+        "source_only",
+        "corrupt",
+        "changed",
+        "extra",
+        "size_mismatches",
+        "errors",
+    )
     if any(not isinstance(raw.get(key), list) for key in list_keys):
         return None, "报告列表字段格式错误"
     return raw, ""
@@ -321,7 +336,7 @@ def run_backup_full_verify(
                 warnings.append(f"Rust verify-copy 不可用/失败（{reason}），回退 Python 全量校验")
         if verify_summary is None:
             fallback_started = time.perf_counter()
-            raw_py = verify(src, dest, full=True)
+            raw_py = verify(src, dest, full=True, live_source=True)
             elapsed_ms = int((time.perf_counter() - fallback_started) * 1000)
             verify_summary = _summarize_python_verify(raw_py, elapsed_ms)
             verify_engine = "python"
@@ -367,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         f"hashes={len(result['hashes'])} "
         f"checked={verify_info.get('checked', 0)}/{verify_info.get('total', 0)} "
         f"missing={verify_info.get('missing_count', 0)} "
+        f"source_only={verify_info.get('source_only_count', 0)} "
         f"corrupt={verify_info.get('corrupt_count', 0)} "
         f"changed={verify_info.get('changed_count', 0)} "
         f"extra={verify_info.get('extra_count', 0)}",
