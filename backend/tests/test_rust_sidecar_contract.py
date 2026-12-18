@@ -354,3 +354,39 @@ async def test_storage_audit_verify_hash_with_real_binary(
             "actual": hashlib.sha256(b"tampered-content").hexdigest(),
         }
     ]
+
+
+def test_backup_full_verify_with_real_binary(worker_bin: Path, tmp_path: Path) -> None:
+    """真实 media-worker 的 hash-tree/verify-copy 要能被备份全量校验辅助脚本消费。"""
+    from scripts.verify_backup_hashes import run_backup_full_verify
+
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    files = {
+        "images/good.bin": (b"good", b"good"),
+        "images/corrupt.bin": (b"same", b"SAME"),
+        "images/changed.bin": (b"new-size", b"old!"),
+        "images/missing.bin": (b"x", None),
+    }
+    for rel, (src_bytes, dest_bytes) in files.items():
+        src_file = src / rel
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_bytes(src_bytes)
+        if dest_bytes is not None:
+            dest_file = dest / rel
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            dest_file.write_bytes(dest_bytes)
+
+    result = run_backup_full_verify(src, dest, hash_dirs=["images"], worker_bin=worker_bin)
+
+    assert result["hash_engine"] == "rust"
+    assert result["verify_engine"] == "rust"
+    assert result["warnings"] == []
+    assert result["hashes"]["images/good.bin"] == hashlib.sha256(b"good").hexdigest()
+    assert result["hashes"]["images/changed.bin"] == hashlib.sha256(b"old!").hexdigest()
+    verify_info = result["verify"]
+    assert verify_info["ok"] is False
+    assert verify_info["checked"] == 1
+    assert verify_info["corrupt"] == ["images/corrupt.bin"]
+    assert verify_info["changed"] == ["images/changed.bin"]
+    assert verify_info["missing"] == ["images/missing.bin"]
+    assert verify_info["size_mismatch_count"] == 1

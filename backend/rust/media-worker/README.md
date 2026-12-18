@@ -4,7 +4,7 @@ Python 后端的媒体处理 sidecar 试点（Rust）。
 
 当前提供两个二进制：
 
-- `media-worker`：`hash`、`thumbnail`、`archive`、`batch`
+- `media-worker`：`hash`、`thumbnail`、`archive`、`batch`、`hash-tree`、`verify-copy`
 - `storage-audit`：只读扫描 images/thumbnails/videos，报告缺失、孤立、大小/哈希不一致
 
 ## 非 C 盘工具链
@@ -53,6 +53,42 @@ echo '{"entries":[{"path":"G:/.../a.webp","archive":"0001_a.webp"}]}' | media-wo
 {"id":"2","ok":true,"output":"D:/.../b.jpg","width":337,"height":600,"source_width":2160,"source_height":3840}
 ```
 
+## hash-tree / verify-copy（备份与恢复全量校验）
+
+并行计算目录树 SHA-256（`rayon` + `walkdir`，与备份 manifest 的 `hashes` 同构）：
+
+```bash
+media-worker hash-tree G:/fashion-inspo-storage \
+  --dirs images,thumbnails,videos --output D:/tmp/hashes.json
+```
+
+输出字段：`root`、`dirs`、`files`、`bytes`、`hashes`（`{"相对路径":"小写sha256"}`）、
+`errors`、`elapsed_ms`。`--dirs` 省略时扫描整个根目录；目录不存在跳过；单文件失败进
+`errors` 而非静默忽略。
+
+双目录全量比对（相对路径、大小、SHA-256）：
+
+```bash
+media-worker verify-copy G:/fashion-inspo-storage E:/backups/2026-12-17/storage \
+  --exclude-dirs "logs,tmp,lancedb,lancedb_backup_*" \
+  --live-source --output D:/tmp/verify.json
+```
+
+输出字段：`ok`、`total`、`dest_files`、`checked`、`bytes_hashed`、`missing`、
+`changed`、`corrupt`、`extra`、`size_mismatches`、`errors`、`live_source`、
+`elapsed_ms` 等。语义：
+
+- `corrupt`：大小相同但 SHA-256 不同（静默损坏，判失败）；
+- `missing`：源端有、目标端缺失（判失败）；
+- `size_mismatches`：大小不同；带 `--live-source` 时同时记入 `changed`，视为
+  「备份后源端又写」不算失败；不带 `--live-source`（恢复校验）时判失败；
+- `extra`：目标端多出的文件（仅报告）；
+- `--exclude-dirs` 按路径组件匹配，支持 `前缀*` 通配；`--dirs` 可限定一级目录。
+
+退出码：成功生成报告返回 0（是否通过看 JSON 的 `ok`）；参数/根目录错误返回 1。
+读取失败记录在 `errors`。默认并行度用满逻辑核；机械硬盘上并行随机读可能因寻道退化，
+可用 `RAYON_NUM_THREADS=1`（或 2）限制。
+
 ## storage-audit
 
 从数据库导出 expected JSON：
@@ -80,6 +116,8 @@ storage-audit G:/fashion-inspo-storage manifest.json \
 
 - 不连数据库、不读业务配置
 - 不处理视频、不计算 pHash
-- 生产 API 只做**可选**接入：archive（合集导出 ZIP，按素材数阈值启用）与
-  storage-audit（完整性巡检 / 备份前预检）；均默认关闭，失败/超时/二进制缺失
-  自动回退 Python，详见 `docs/features/后端Rust重构评估与媒体处理试点.md`
+- 生产 API 只做**可选**接入：archive（合集导出 ZIP，按素材数阈值启用）、
+  storage-audit（完整性巡检 / 备份前预检、深度校验）与 hash-tree/verify-copy
+  （`backup_data.sh --verify-hash` / `restore_data.sh --verify-hash`，失败/二进制缺失
+  自动回退 Python）；均默认关闭或按需启用，详见
+  `docs/features/后端Rust重构评估与媒体处理试点.md` 与 `docs/ops/数据备份与恢复.md`

@@ -17,6 +17,8 @@ use image::imageops::FilterType;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod tree_verify;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "media-worker",
@@ -57,6 +59,36 @@ enum Command {
     Archive {
         /// 输出 zip 路径（同时覆盖 manifest 内的 output）
         output: PathBuf,
+    },
+    /// 并行计算目录树内所有文件的 SHA-256（给备份 manifest 的 hashes 用）
+    HashTree {
+        /// 扫描根目录
+        root: PathBuf,
+        /// 只扫描这些一级目录（逗号分隔；省略时扫描整个根目录）
+        #[arg(long)]
+        dirs: Option<String>,
+        /// 输出报告 JSON；不填则打印到 stdout
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// 并行对比两个目录树（相对路径、大小、SHA-256）
+    VerifyCopy {
+        /// 源端根目录（如现网 storage 或备份 storage）
+        src: PathBuf,
+        /// 目标端根目录（如备份 storage 或恢复后的 storage）
+        dest: PathBuf,
+        /// 只对比这些一级目录（逗号分隔；省略时对比整个根目录）
+        #[arg(long)]
+        dirs: Option<String>,
+        /// 排除任意层级的目录名（逗号分隔；支持 `前缀*`）
+        #[arg(long)]
+        exclude_dirs: Option<String>,
+        /// 源端是实时写入的：大小变化归入 changed 告警，不判失败
+        #[arg(long)]
+        live_source: bool,
+        /// 输出报告 JSON；不填则打印到 stdout
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
 }
 
@@ -109,6 +141,24 @@ fn run() -> Result<()> {
             let result = write_archive(&output)?;
             print_json(&result)
         }
+        Command::HashTree { root, dirs, output } => {
+            tree_verify::run_hash_tree(&root, dirs.as_deref(), output.as_deref())
+        }
+        Command::VerifyCopy {
+            src,
+            dest,
+            dirs,
+            exclude_dirs,
+            live_source,
+            output,
+        } => tree_verify::run_verify_copy(
+            &src,
+            &dest,
+            dirs.as_deref(),
+            exclude_dirs.as_deref(),
+            live_source,
+            output.as_deref(),
+        ),
     }
 }
 

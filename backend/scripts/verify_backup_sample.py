@@ -109,27 +109,36 @@ def pick_sample(total: int, sample: int, seed: int) -> list[int]:
 
 
 def verify(
-    src_root: Path, dest_root: Path, *, sample: int = DEFAULT_SAMPLE, seed: int = 0
+    src_root: Path,
+    dest_root: Path,
+    *,
+    sample: int = DEFAULT_SAMPLE,
+    seed: int = 0,
+    full: bool = False,
 ) -> dict:
-    """抽样比对两端文件的内容哈希。
+    """抽样（或全量）比对两端文件的内容哈希。
 
     Args:
         src_root: 源端根目录（现网 storage 根）。
         dest_root: 备份端根目录（备份里的 storage）。
         sample: 抽样数量；<=0 表示关闭（只统计文件数）。
         seed: 抽样随机种子（固定 → 可复现同一组样本）。
+        full: 为 True 时忽略 sample，比对源端全部文件（Python 回退全量校验用）。
 
     Returns:
         ``{"total": 源端文件数, "sample": 实际抽样数, "checked": 成功比对数,
-        "missing": [备份端缺失], "corrupt": [大小相同但内容不一致],
-        "changed": [大小已变=备份后源端又写了], "ok": bool}``
+        "missing": [备份端缺失（最多 20 条样例）],
+        "corrupt": [大小相同但内容不一致（最多 20 条样例）],
+        "changed": [大小已变=备份后源端又写了（最多 20 条样例）],
+        "missing_count": int, "corrupt_count": int, "changed_count": int,
+        "ok": bool}``
 
     为什么要区分 ``corrupt`` 与 ``changed``：备份是**时点快照**，复制完成后后台任务
     仍在往源端写入是正常现象。若把「源端变了」也当损坏，日常备份会天天空报警；
     而「大小一模一样、内容却不同」才是真正的静默损坏（坏道/中断写入）。
     """
     rel_files = collect_files(src_root)
-    picked = pick_sample(len(rel_files), sample, seed)
+    picked = list(range(len(rel_files))) if full else pick_sample(len(rel_files), sample, seed)
     missing: list[str] = []
     corrupt: list[str] = []
     changed: list[str] = []
@@ -159,17 +168,25 @@ def verify(
         "missing": missing[:20],
         "corrupt": corrupt[:20],
         "changed": changed[:20],
+        "missing_count": len(missing),
+        "corrupt_count": len(corrupt),
+        "changed_count": len(changed),
         "ok": not missing and not corrupt,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     """命令行入口：打印结果并给出退出码。"""
-    parser = argparse.ArgumentParser(description="备份抽样哈希校验")
+    parser = argparse.ArgumentParser(description="备份抽样/全量哈希校验")
     parser.add_argument("--src", required=True, type=Path, help="源端根目录")
     parser.add_argument("--dest", required=True, type=Path, help="备份端根目录")
     parser.add_argument("--sample", type=int, default=DEFAULT_SAMPLE, help="抽样数量（0=关）")
     parser.add_argument("--seed", type=int, default=0, help="抽样种子（固定可复现）")
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="全量比对源端所有文件（忽略 --sample；Python 回退路径）",
+    )
     parser.add_argument("--json", type=Path, default=None, help="把结果另存为 JSON")
     args = parser.parse_args(argv)
 
@@ -180,11 +197,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[错误] 备份端不存在：{args.dest}")
         return 2
 
-    result = verify(args.src, args.dest, sample=args.sample, seed=args.seed)
+    result = verify(args.src, args.dest, sample=args.sample, seed=args.seed, full=args.full)
+    label = "全量哈希校验" if args.full else "抽样哈希校验"
+    scope = "全量" if args.full else f"抽 {result['sample']} 个"
     print(
-        f"抽样哈希校验：源端 {result['total']} 个文件，抽 {result['sample']} 个，"
-        f"通过 {result['checked']}，缺失 {len(result['missing'])}，"
-        f"内容不一致 {len(result['corrupt'])}，备份后已变 {len(result['changed'])}"
+        f"{label}：源端 {result['total']} 个文件，{scope}，"
+        f"通过 {result['checked']}，缺失 {result['missing_count']}，"
+        f"内容不一致 {result['corrupt_count']}，备份后已变 {result['changed_count']}"
     )
     for rel in result["missing"]:
         print(f"  ✗ 缺失 {rel}")

@@ -121,3 +121,48 @@ def test_cli_skips_when_source_missing(tmp_path, capsys):
 def test_default_sample_is_bounded():
     """默认样本量要有界：不能让日常备份变成全量哈希。"""
     assert 0 < DEFAULT_SAMPLE <= 500
+
+
+def test_full_mode_checks_every_file_and_reports_counts(tmp_path):
+    """full=True 忽略 sample，比对全部文件；列表截断但计数完整。"""
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    for i in range(30):
+        data = f"data-{i}".encode()
+        _write(src, f"a/{i}.jpg", data)
+        _write(dest, f"a/{i}.jpg", data)
+    for i in range(30):
+        if i != 7:
+            continue
+        _write(dest, f"a/{i}.jpg", b"xxxxxx")  # 同大小不同内容
+
+    result = verify(src, dest, sample=2, full=True)
+
+    assert result["sample"] == 30
+    assert result["checked"] == 29
+    assert result["corrupt_count"] == 1
+    assert result["corrupt"] == ["a/7.jpg"]
+    assert result["ok"] is False
+
+
+def test_counts_are_not_truncated_to_sample_list(tmp_path):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    for i in range(25):
+        _write(src, f"a/{i}.jpg", b"x")
+
+    result = verify(src, dest, sample=30)
+
+    assert result["missing_count"] == 25
+    assert len(result["missing"]) == 20
+    assert result["ok"] is False
+
+
+def test_cli_full_flag_reports_full_label(tmp_path, capsys):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _write(src, "a/1.jpg", b"same")
+    _write(dest, "a/1.jpg", b"same")
+
+    code = main(["--src", str(src), "--dest", str(dest), "--full"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "全量哈希校验" in out

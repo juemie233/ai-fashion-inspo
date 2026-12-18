@@ -1,7 +1,7 @@
 # 后端 Rust 重构评估与媒体处理试点
 
-> 日期：2026-11-21
-> 状态：缩略图否决；流式 ZIP（archive）与存储审计（storage-audit）均已**可选接入**（默认关闭/按阈值启用，失败自动回退 Python）；已合并回 master（2026-11-24）
+> 日期：2026-11-21（2026-12-18 补充备份/恢复全量校验）
+> 状态：缩略图否决；流式 ZIP（archive）、存储审计（storage-audit）与备份/恢复全量校验（hash-tree/verify-copy）均已**可选接入**（默认关闭/按需启用，失败自动回退 Python）；已合并回 master
 > 范围：只评估“是否/在哪里引入 Rust”，不承诺全量重写后端
 
 ## 1. 结论
@@ -315,6 +315,65 @@ ZIP 输出大小与条目名完全一致。
 - 备份前预检支持 `--verify-hash`（`BACKUP_PREFLIGHT_VERIFY_HASH=1` 时由
   `backup_data.sh` 透传）；不一致计数写入 `.integrity_preflight.json` 并在 manifest
   `warnings` 告警（仍只告警、不阻断备份）。
+
+### 备份/恢复全量校验接入 Rust（2026-12-18）
+
+**目的与假设**：备份现有 `--verify-hash` 只用 Python 顺序哈希备份端并写 manifest，
+并没有与源端比对，也较慢；恢复 `--verify-hash` 尚不存在。预期把「目录树全量哈希」
+与「双目录逐文件比对」做成只读 Rust 子命令后：NVMe 上并行哈希可明显快于 Python，
+备份/恢复脚本能在 Rust 缺失或失败时自动回退 Python，且 manifest 的 `hashes` 结构不变。
+
+**实现**：
+
+- `media-worker` 新增两个子命令（`backend/rust/media-worker/src/tree_verify.rs`）：
+  - `hash-tree <root> [--dirs a,b] [--output file]`：rayon 并行计算文件 SHA-256，
+    输出 `{root, dirs, files, bytes, hashes:{相对路径: sha256}, errors, elapsed_ms}`，
+    `hashes` 与 manifest 原字段同构；单文件失败进 `errors` 不静默跳过；
+  - `verify-copy <src> <dest> [--dirs] [--exclude-dirs] [--live-source] [--output]`：
+    并行对比相对路径、大小、SHA-256，输出 `ok/total/dest_files/checked/bytes_hashed/
+    missing/changed/corrupt/extra/size_mismatches/errors/elapsed_ms`；`--live-source`
+    时大小变化归 `changed`（备份后源端又写，不算失败），不带时大小差异判失败；
+    `--exclude-dirs` 按路径组件排除并支持 `前缀*`；根目录/参数非法返回 1，其余报告退出 0。
+- `backend/scripts/verify_backup_hashes.py`：备份全量校验辅助。读取冻结统计推导哈希目录，
+  先 `hash-tree` 备份端，再 `verify-copy --live-source`（排除 `logs/tmp/_crop_backup/lancedb` 等，
+  口径与抽样一致）；Rust 缺失/非零/非法 JSON 时自动回退 Python 全量哈希与
+  `verify_backup_sample.py --full`，引擎与告警写入报告。
+- `scripts/ops/backup_data.sh --verify-hash`：调用上述辅助脚本，继续写兼容的 `manifest.hashes`，
+  新增 `manifest.hash_verify`（引擎/计数/样例/耗时/告警）；`missing`/`corrupt`/读取错误
+  进 `errors` 判失败，`changed` 仅记录；辅助脚本未产出报告时回退旧版内联 Python 哈希并告警。
+- `scripts/ops/restore_data.sh --verify-hash`（新增可选参数）：恢复后调用
+  `verify-copy <备份 storage> <恢复 storage> --dirs <已还原目录>`（不带 `--live-source`），
+  缺失/内容不一致/大小不一致失败、多余文件告警；Rust 缺失/失败时回退 Python 顺序全量比对。
+- 测试：Rust 单元测试 + `tests/tree_verify_cli.rs` 黑盒 CLI 测试 + Python 单测
+  `backend/tests/test_unit_verify_backup_hashes.py` / 扩充 `test_unit_verify_backup_sample.py`
+  与 `test_rust_sidecar_contract.py` 真实二进制契约测试（本机 `cargo fmt/clippy/test` 全绿，
+  契约 `slow` 11 项通过）。
+
+**实测（2026-12-18，本机；非图像生成实验，无图片对比项）**：
+
+- 数据口径：数据库活跃素材 **37,817** 条（图片 34,173 张 10.763 GiB + 视频 3,644 个
+  7.042 GiB，`file_size` 合计 **19,118,130,776 B = 17.81 GiB**）；磁盘
+  `G:/fashion-inspo-storage` 的 `images,videos` 实际 **37,819** 个文件 / **20,580,296,357 B
+  = 19.16 GiB**（含少量未入库或历史文件）。本机 12 逻辑核、16 GB 内存；G 盘为 NVMe SSD，
+  E 盘备份目标为 WDC WD5000AAKX 7200rpm SATA HDD。
+- Rust `hash-tree`（release，默认并行 12 线程），源端 G 盘 `--dirs images,videos`：
+  `elapsed_ms=30693`，墙钟 **30.73 s**，吞吐 **638.7 MiB/s**，`errors=[]`。
+- Rust `verify-copy --dirs person_photos --live-source`（G 盘源 vs E 盘
+  `2026-12-17_155447` 备份）：90 对文件、双端共读 1.556 GiB，墙钟 **10.86 s**
+  （146.8 MiB/s），`ok=true`、`missing=corrupt=changed=extra=[]`。
+- HDD 上的并行退化（实测量化）：对 E 盘备份 `images`（35,324 个文件 / 13.39 GiB）
+  默认并行 `hash-tree` 耗时 **551.96 s**（约 24.3 MiB/s）；单线程读同一 HDD 大文件顺序
+  89 MiB/s，小文件目录 `trash` 在不同日快照上的粗对照：1 线程 **32.1 MiB/s**、
+  2 线程 22.6、4 线程 15.7、16 线程 20.6（文件集略有差异，仅看趋势）。结论：机械硬盘
+  上多线程随机读会因寻道明显拖慢，可用 `RAYON_NUM_THREADS=1` 限制（SSD 上默认并行更合适）。
+- 备份 `--verify-hash` 当前会读两遍备份端（`hash-tree` + `verify-copy`）加一遍源端；
+  在 NVMe+HDD 组合下 HDD 是瓶颈，必要时可后续让 `verify-copy` 复用/输出 dest hashes
+  以省掉一次 `hash-tree`（本轮未做，保持两个子命令职责独立）。
+
+**判断与下一步**：能力已接入且回退路径有测试覆盖；NVMe 上 3.8 万文件约半分钟完成全量
+SHA-256，机械备份盘上建议限制线程数并把 `--verify-hash` 作为按需/高价值备份选项。
+下一步若需降低备份全量校验耗时，优先做「verify-copy 输出 dest hashes 复用」与按磁盘类型
+（或配置）自动选择线程数，而不是引入新的哈希格式。
 
 已合并到 `master`，后续在 `master` 维护。
 

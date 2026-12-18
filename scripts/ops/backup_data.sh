@@ -530,6 +530,17 @@ echo ""
 
 # ── 5. 校验 + manifest ──
 echo ">>> [5/5] 校验备份并生成 manifest..."
+# ── 5.5 全量哈希/双端内容校验（--verify-hash 时，优先 Rust）──
+# 独立脚本内完成 hash-tree + verify-copy；Rust 二进制缺失/失败/输出异常时自动回退
+# Python 实现。退出码非零只代表脚本没产出报告，主校验会再回退旧版内联哈希。
+if [ "$VERIFY_HASH" -eq 1 ] && [ -d "$DEST/storage" ]; then
+  echo ">>> 全量哈希校验（Rust 优先，失败回退 Python）..."
+  if ! python backend/scripts/verify_backup_hashes.py \
+      --src "$STORAGE_DIR" --dest "$DEST/storage" --backup-dir "$DEST" \
+      --json "$DEST/.hash_verify.json"; then
+    echo "  ⚠ 全量哈希校验辅助脚本执行失败（主校验将回退旧版 Python 哈希）"
+  fi
+fi
 # ── 5.5b 抽样哈希校验（未开全量哈希时）──
 # 单开一步而不是塞进下面的 inline python：校验逻辑在 backend/scripts/verify_backup_sample.py，
 # 那边有单测覆盖（区分「真损坏」与「备份后源端又写」），这里只负责调用并把结果 JSON 交给 manifest。
@@ -757,21 +768,83 @@ elif os.path.exists(face_db_src):
 else:
     warnings.append("未备份人脸库（face-service 未部署或库不存在），恢复后人脸注册数据为空")
 
-# 5.5 可选：全量 SHA-256
+# 5.5 可选：全量 SHA-256 + 双端内容校验
+# 报告由 backend/scripts/verify_backup_hashes.py 产出（Rust hash-tree/verify-copy 优先，
+# 失败自动回退 Python）。这里收录 hashes（保持原 manifest 结构）、把缺失/损坏转成
+# errors，并把摘要写入 manifest.hash_verify。
 hashes: dict[str, str] = {}
+hash_verify: dict | None = None
 if verify_hash:
-    for d in dir_stats:
-        ddir = os.path.join(storage_dest, d)
-        if not os.path.isdir(ddir):
-            continue
-        for root, _, files in os.walk(ddir):
-            for fn in files:
-                fp = os.path.join(root, fn)
-                rel = os.path.relpath(fp, storage_dest).replace("\\", "/")
-                try:
-                    hashes[rel] = sha256_file(fp)
-                except OSError as e:
-                    warnings.append(f"哈希计算失败 {rel}: {e}")
+    verify_report_path = os.path.join(dest, ".hash_verify.json")
+    verify_report = None
+    if os.path.exists(verify_report_path):
+        try:
+            with open(verify_report_path, encoding="utf-8") as f:
+                verify_report = json.load(f)
+        except (OSError, ValueError):
+            verify_report = None
+        try:
+            os.remove(verify_report_path)
+        except OSError:
+            pass
+    if isinstance(verify_report, dict):
+        raw_hashes = verify_report.get("hashes")
+        if isinstance(raw_hashes, dict):
+            hashes = {
+                str(k): str(v)
+                for k, v in raw_hashes.items()
+                if isinstance(k, str) and isinstance(v, str)
+            }
+        else:
+            warnings.append("全量哈希校验报告缺少 hashes 字段")
+        for w in verify_report.get("warnings") or []:
+            warnings.append(str(w))
+        verify_info = verify_report.get("verify")
+        if isinstance(verify_info, dict):
+            for rel in verify_info.get("corrupt") or []:
+                errors.append(
+                    f"全量哈希不一致（大小相同内容不同，疑似静默损坏）：{rel}"
+                )
+            for rel in verify_info.get("missing") or []:
+                errors.append(f"全量哈希校验发现备份端缺失：{rel}")
+            for err in verify_info.get("errors") or []:
+                if isinstance(err, dict):
+                    errors.append(
+                        f"全量哈希校验读取失败 {err.get('path', '')}: {err.get('error', '')}"
+                    )
+                else:
+                    errors.append(f"全量哈希校验读取失败：{err}")
+            if not verify_info.get("ok", False) and not (
+                verify_info.get("missing_count")
+                or verify_info.get("corrupt_count")
+                or verify_info.get("error_count")
+            ):
+                errors.append("全量哈希校验未通过（详见 manifest.hash_verify）")
+        elif verify_report.get("verify_engine") not in (None, "none"):
+            warnings.append("全量哈希校验报告缺少 verify 结果（详见 manifest.hash_verify）")
+        hash_verify = {
+            "hash_engine": verify_report.get("hash_engine"),
+            "verify_engine": verify_report.get("verify_engine"),
+            "verify": verify_info,
+            "warnings": verify_report.get("warnings") or [],
+            "elapsed_ms": verify_report.get("elapsed_ms"),
+        }
+    else:
+        warnings.append(
+            "全量哈希校验辅助脚本未产出报告，回退旧版 Python 全量哈希（未与源端比对）"
+        )
+        for d in dir_stats:
+            ddir = os.path.join(storage_dest, d)
+            if not os.path.isdir(ddir):
+                continue
+            for root, _, files in os.walk(ddir):
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    rel = os.path.relpath(fp, storage_dest).replace("\\", "/")
+                    try:
+                        hashes[rel] = sha256_file(fp)
+                    except OSError as e:
+                        warnings.append(f"哈希计算失败 {rel}: {e}")
 
 # 5.5b 抽样哈希（未开全量哈希时）
 # 为什么单开一步而不是塞进下面的 inline python：校验逻辑放 backend/scripts/verify_backup_sample.py，
@@ -808,6 +881,7 @@ manifest = {
     "dir_stats": dir_stats,
     "verify_hash": verify_hash,
     "hash_sample": hash_sample,
+    "hash_verify": hash_verify,
     "hashes": hashes,
     "warnings": warnings,
 }
@@ -822,6 +896,16 @@ if face_info["present"]:
     )
 else:
     print("  人脸库: 未备份（face-service 未部署或库不存在）")
+if hash_verify:
+    hv = hash_verify.get("verify") or {}
+    print(
+        f"  全量哈希校验: hash_engine={hash_verify.get('hash_engine')} "
+        f"verify_engine={hash_verify.get('verify_engine')} "
+        f"checked={hv.get('checked', 0)}/{hv.get('total', 0)} "
+        f"missing={hv.get('missing_count', 0)} "
+        f"corrupt={hv.get('corrupt_count', 0)} "
+        f"changed={hv.get('changed_count', 0)}"
+    )
 for w in warnings:
     print(f"  告警: {w}")
 if errors:

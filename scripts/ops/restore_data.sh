@@ -2,13 +2,14 @@
 # AI 穿搭素材库 — 数据恢复脚本
 #
 # 用法:
-#   bash scripts/ops/restore_data.sh <备份目录> [--force] [--allow-overwrite] [--from-sql]
+#   bash scripts/ops/restore_data.sh <备份目录> [--force] [--allow-overwrite] [--from-sql] [--verify-hash]
 #
 # 示例:
 #   bash scripts/ops/restore_data.sh E:/fashion-inspo-backups/2026-08-26_102630
 #   bash scripts/ops/restore_data.sh /path/to/backup --from-sql          # .db 损坏时用 SQL 重建
 #   bash scripts/ops/restore_data.sh /path/to/backup --force             # 备份无 SUCCESS 标记也恢复
 #   bash scripts/ops/restore_data.sh /path/to/backup --allow-overwrite   # 目标已有数据时不拒绝
+#   bash scripts/ops/restore_data.sh /path/to/backup --verify-hash       # 恢复后全量 SHA-256 比对（慢）
 #
 # 执行步骤（对应 T8）:
 #   1. 前置检查（SUCCESS 标记/磁盘空间/服务是否在跑/是否覆盖现有数据；备份人脸库先验 integrity）
@@ -17,7 +18,8 @@
 #   3.1 还原 face-service 人脸库（face-service/face_service.db；旧备份缺该库时跳过并提示）
 #   4. robocopy 还原 storage 必备目录（_crop_backup/logs 等排除项缺失不告警）
 #   5. 还原运行时配置（.env / prompt 配置 / web/.env.local）
-#   6. 恢复后校验（integrity_check + 关键表 count 对 manifest + 抽查素材文件 + 人脸库校验）
+#   6. 恢复后校验（integrity_check + 关键表 count 对 manifest + 抽查素材文件 + 人脸库校验
+#      + 可选 --verify-hash 全量文件 SHA-256：Rust verify-copy 优先，失败回退 Python）
 #
 # 安全约定:
 #   - 不自动停/启后端与 worker（项目约定）：检测到服务在运行会打印停止命令并退出。
@@ -71,12 +73,14 @@ BACKUP=""
 FORCE=0
 ALLOW_OVERWRITE=0
 FROM_SQL=0
+VERIFY_HASH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) FORCE=1; shift ;;
     --allow-overwrite) ALLOW_OVERWRITE=1; shift ;;
     --from-sql) FROM_SQL=1; shift ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    --verify-hash) VERIFY_HASH=1; shift ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     -*) echo "未知参数: $1"; exit 1 ;;
     *)
       if [ -z "$BACKUP" ]; then BACKUP="$1"; else echo "多余的位置参数: $1"; exit 1; fi
@@ -498,13 +502,28 @@ echo ""
 echo ">>> [6/6] 恢复后校验..."
 # RESTORE_MODE 告诉校验块「这次是整文件复制还是 SQL 重建」：重建出的库不可能与备份
 # 字节一致，只能比行数，跳过 6.5 的 SHA-256 比对。
+# 解析 Rust 二进制：环境变量优先，其次 app.config（读 backend/.env）；缺失时走 Python 回退。
+WORKER_BIN="${MEDIA_WORKER_BIN:-}"
+if [ -z "$WORKER_BIN" ] && command -v python >/dev/null 2>&1; then
+  WORKER_BIN="$(cd "$BACKEND_DIR" 2>/dev/null && python -c 'from app.config import settings; print(settings.media_worker_bin)' 2>/dev/null)"
+fi
 RESTORE_MODE=$([ "$FROM_SQL" -eq 1 ] && echo sql || echo copy) \
-  python - "$DB_PATH" "$STORAGE_DIR" "$BACKUP/manifest.json" "$FACE_DB_PATH" "$FACE_DB_SRC" <<'PYEOF'
-import json, os, sqlite3, sys
+  python - "$DB_PATH" "$STORAGE_DIR" "$BACKUP/manifest.json" "$FACE_DB_PATH" "$FACE_DB_SRC" "$VERIFY_HASH" "$WORKER_BIN" <<'PYEOF'
+import hashlib, json, os, sqlite3, subprocess, sys, time
 
 db_path, storage_dir, manifest_path = sys.argv[1], sys.argv[2], sys.argv[3]
 face_db_path, backup_face_db = sys.argv[4], sys.argv[5]
+verify_hash = sys.argv[6] == "1"
+worker_bin = sys.argv[7] if len(sys.argv) > 7 else ""
 errors, warnings = [], []
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 # 6.1 integrity_check
 con = sqlite3.connect(db_path)
@@ -614,19 +633,150 @@ if os.path.isdir(backup_storage):
 else:
     warnings.append("备份内无 storage/ 目录，跳过体积比对")
 
+# 6.4b 可选：全量 SHA-256（--verify-hash）。优先调用 Rust verify-copy 并行比对
+# 「备份 storage ↔ 恢复后 storage」；二进制缺失/失败/输出异常时回退 Python 顺序比对。
+if verify_hash:
+    restore_dirs = [
+        d
+        for d in (
+            "images", "person_photos", "trash", "videos",
+            "thumbnails", "person_thumbnails", "lancedb",
+        )
+        if os.path.isdir(os.path.join(backup_storage, d))
+    ]
+    if not restore_dirs:
+        warnings.append("启用 --verify-hash 但备份内无可校验的 storage 子目录")
+    else:
+        started_at = time.perf_counter()
+        engine = "python"
+        full_missing, full_corrupt, full_size_bad, full_extra = [], [], [], []
+        full_checked = 0
+        full_total = 0
+        rust_ok = False
+        rust_problem = ""
+        if worker_bin and os.path.isfile(worker_bin):
+            try:
+                proc = subprocess.run(
+                    [
+                        worker_bin, "verify-copy", backup_storage, storage_dir,
+                        "--dirs", ",".join(restore_dirs),
+                    ],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=7200, check=False,
+                )
+                if proc.returncode == 0:
+                    report = json.loads(proc.stdout)
+                    valid = isinstance(report, dict) and all(
+                        k in report
+                        for k in ("ok", "total", "checked", "missing", "corrupt",
+                                  "extra", "size_mismatches", "errors")
+                    ) and all(
+                        isinstance(report.get(k), list)
+                        for k in ("missing", "corrupt", "extra", "size_mismatches", "errors")
+                    )
+                    if valid:
+                        engine = "rust"
+                        full_total = int(report.get("total") or 0)
+                        full_checked = int(report.get("checked") or 0)
+                        full_missing = list(report.get("missing") or [])
+                        full_corrupt = list(report.get("corrupt") or [])
+                        full_extra = list(report.get("extra") or [])
+                        full_size_bad = [
+                            (
+                                f"{item.get('path')}（备份 {item.get('src_size')}B / "
+                                f"恢复 {item.get('dest_size')}B）"
+                                if isinstance(item, dict)
+                                else str(item)
+                            )
+                            for item in (report.get("size_mismatches") or [])
+                        ]
+                        for item in report.get("errors") or []:
+                            if isinstance(item, dict):
+                                errors.append(
+                                    f"全量哈希校验读取失败 {item.get('path', '')}: "
+                                    f"{item.get('error', '')}"
+                                )
+                            else:
+                                errors.append(f"全量哈希校验读取失败：{item}")
+                        rust_ok = True
+                    else:
+                        rust_problem = "输出格式错误"
+                else:
+                    rust_problem = (
+                        f"退出码 {proc.returncode}："
+                        f"{(proc.stderr or proc.stdout or '').strip()[:200]}"
+                    )
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                rust_problem = str(exc)
+        elif worker_bin:
+            rust_problem = "二进制不存在"
+
+        if not rust_ok:
+            if worker_bin:
+                warnings.append(
+                    f"Rust verify-copy 不可用/失败（{rust_problem}），回退 Python 全量校验"
+                )
+            for d in restore_dirs:
+                backup_dir = os.path.join(backup_storage, d)
+                for dirpath, _dirnames, filenames in os.walk(backup_dir):
+                    for name in filenames:
+                        src = os.path.join(dirpath, name)
+                        rel = os.path.relpath(src, backup_storage).replace("\\", "/")
+                        dst = os.path.join(storage_dir, rel.replace("/", os.sep))
+                        full_total += 1
+                        try:
+                            if not os.path.exists(dst):
+                                full_missing.append(rel)
+                                continue
+                            if os.path.getsize(src) != os.path.getsize(dst):
+                                full_size_bad.append(
+                                    f"{rel}（备份 {os.path.getsize(src)}B / "
+                                    f"恢复 {os.path.getsize(dst)}B）"
+                                )
+                                continue
+                            if _sha256(src) != _sha256(dst):
+                                full_corrupt.append(rel)
+                            else:
+                                full_checked += 1
+                        except OSError as exc:
+                            errors.append(f"全量哈希校验读取失败 {rel}: {exc}")
+            for d in restore_dirs:
+                target_dir = os.path.join(storage_dir, d)
+                for dirpath, _dirnames, filenames in os.walk(target_dir):
+                    for name in filenames:
+                        dst = os.path.join(dirpath, name)
+                        rel = os.path.relpath(dst, storage_dir).replace("\\", "/")
+                        if not os.path.exists(
+                            os.path.join(backup_storage, rel.replace("/", os.sep))
+                        ):
+                            full_extra.append(rel)
+
+        elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+        print(
+            f"  全量哈希校验（{engine}）：备份 {full_total} 个文件，"
+            f"通过 {full_checked}，缺失 {len(full_missing)}，"
+            f"内容不一致 {len(full_corrupt)}，大小不一致 {len(full_size_bad)}，"
+            f"多余 {len(full_extra)}，耗时 {elapsed_ms}ms"
+        )
+        for rel in full_missing[:20]:
+            errors.append(f"全量哈希校验发现恢复端缺失：{rel}")
+        for rel in full_corrupt[:20]:
+            errors.append(f"全量哈希不一致（大小相同内容不同）：{rel}")
+        for item in full_size_bad[:20]:
+            errors.append(f"全量哈希校验发现大小不一致：{item}")
+        if (
+            len(full_missing) > 20
+            or len(full_corrupt) > 20
+            or len(full_size_bad) > 20
+        ):
+            warnings.append("全量哈希校验问题条目超过 20，仅列出前 20 条")
+        for rel in full_extra[:20]:
+            warnings.append(f"恢复端存在备份中没有的多余文件：{rel}")
+
 # 6.5 .db 一致性：默认路径是「整文件复制」，恢复出来的库应与备份字节一致；
 # --from-sql 是重建，只能比行数（上面 6.2 已比）。这里只对复制路径做 SHA-256。
 backup_db = os.path.join(os.path.dirname(manifest_path), "fashion_inspo.db")
 if os.path.exists(backup_db) and os.environ.get("RESTORE_MODE", "") != "sql":
-    import hashlib
-
-    def _sha256(path):
-        h = hashlib.sha256()
-        with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                h.update(chunk)
-        return h.hexdigest()
-
     same = _sha256(db_path) == _sha256(backup_db)
     print(f"  数据库字节一致性：{'一致' if same else '不一致'}")
     if not same:
