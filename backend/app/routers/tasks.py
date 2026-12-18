@@ -241,6 +241,8 @@ _CANCELABLE_RUNNING_TYPES = (
     "vector_backfill",
     "image_gen",
     "apply_analysis",
+    # 服饰单品提取（2026-12-18）：执行器逐件与等显存期间检查取消，已出候选保留
+    "garment_extract",
 )
 
 # 支持「运行中暂停」的任务类型：执行器每批检查 paused 后保存进度并返回。

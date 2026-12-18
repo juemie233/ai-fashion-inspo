@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-17，共 27 个模块 / 373 个端点）。
+> **状态**：自动生成（2026-12-18，共 28 个模块 / 383 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -25,6 +25,7 @@
 | [favorites](#favorites) | `/api/favorites` | 5 |
 | [files](#files) | `/api/files` | 2 |
 | [folder_tags](#folder_tags) | `/api/admin/douyin-folder-tags` | 6 |
+| [garments](#garments) | `/api/garments` | 10 |
 | [generate](#generate) | `/api/generate` | 17 |
 | [health](#health) | `/api/health` | 1 |
 | [inspirations](#inspirations) | `/api/inspirations` | 31 |
@@ -330,6 +331,23 @@
 | `POST` | `/api/admin/douyin-folder-tags/apply-all` | `apply_all_folder_tags` | 按当前收藏夹成员全量重打（只处理已映射为 tag 的夹）。 |
 | `POST` | `/api/admin/douyin-folder-tags/{folder_name}/apply` | `apply_folder_tags` | 按当前成员重打单个收藏夹。 |
 | `GET` | `/api/admin/douyin-folder-tags/tag-impact/{tag_id}` | `folder_tag_impact` | 标签影响面：改名/改类别前告知会影响多少素材与哪些收藏夹。 |
+
+## garments
+
+前缀：`/api/garments`
+
+| 方法 | 路径 | 函数 | 说明 |
+| --- | --- | --- | --- |
+| `POST` | `/api/garments/extract` | `create_extract_job` | 为某张博主素材创建服饰单品提取任务（异步）。 |
+| `GET` | `/api/garments/extraction-jobs/latest` | `get_latest_extract_job` | 恢复轮询：查询该素材进行中的提取任务（没有返回 404）。 |
+| `GET` | `/api/garments/extraction-jobs/{job_id}` | `get_extract_job` | 查询提取任务状态与候选列表。 |
+| `POST` | `/api/garments/extraction-jobs/{job_id}/confirm` | `confirm_extract_job` | 把选中的候选单品确认入库（复制到独立素材库）。 |
+| `DELETE` | `/api/garments/extraction-jobs/{job_id}` | `discard_extract_job` | 丢弃提取任务（删除候选目录与任务记录，已入库单品不受影响）。 |
+| `GET` | `/api/garments/extraction-jobs/{job_id}/candidates/{filename}` | `get_extract_candidate` | 读取候选单品图（``w>0`` 返回 JPEG 缩略图）。 |
+| `GET` | `/api/garments` | `list_garments` | 分页列出独立单品素材库。 |
+| `GET` | `/api/garments/{garment_id}` | `get_garment` | 单个单品素材详情。 |
+| `PATCH` | `/api/garments/{garment_id}` | `update_garment` | 修改单品的名称/类目/颜色。 |
+| `DELETE` | `/api/garments/{garment_id}` | `delete_garment` | 删除单品素材（物理删除记录与文件）。 |
 
 ## generate
 

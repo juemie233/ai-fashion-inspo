@@ -409,6 +409,7 @@ def test_whitelists_match_frontend_contract():
         "vector_backfill",
         "image_gen",
         "apply_analysis",
+        "garment_extract",
     }
 
 

@@ -8,6 +8,7 @@ import {
   IconEye,
   IconHeart,
   IconHeartFill,
+  IconSkin,
 } from '@arco-design/web-vue/es/icon'
 import { useRouter, useRoute } from 'vue-router'
 import { getFileUrl, type InspirationOut } from '@/api/inspirations'
@@ -47,6 +48,8 @@ const props = withDefaults(
     hoverZoom?: boolean
     /** 是否显示「浏览详情」按钮：选择模式下点击卡片只能勾选，需单独提供入口跳转详情页 */
     showViewButton?: boolean
+    /** 是否显示「提取服饰单品」按钮（仅图片素材、未删除时） */
+    showExtract?: boolean
   }>(),
   {
     badge: '',
@@ -60,6 +63,7 @@ const props = withDefaults(
     selected: false,
     hoverZoom: false,
     showViewButton: false,
+    showExtract: false,
   },
 )
 
@@ -69,6 +73,7 @@ const emit = defineEmits<{
   (e: 'rate', value: number): void
   (e: 'approve'): void
   (e: 'toggleSelect'): void
+  (e: 'extract'): void
 }>()
 
 const router = useRouter()
@@ -320,7 +325,23 @@ function openDetail() {
       </div>
 
       <!-- 悬浮操作层：showActions=false 时可只保留评分/收藏/删除（人物/合集详情） -->
-      <div v-if="showActions || showRating || showFavorite || showDelete" class="card-overlay">
+      <div
+        v-if="showActions || showRating || showFavorite || showDelete || showExtract"
+        class="card-overlay"
+      >
+        <a-button
+          v-if="showExtract && item.media_type === 'image' && !item.deleted_at"
+          size="mini"
+          shape="circle"
+          type="text"
+          title="提取服饰单品"
+          aria-label="提取服饰单品"
+          @click.stop="emit('extract')"
+        >
+          <template #icon>
+            <IconSkin :size="14" />
+          </template>
+        </a-button>
         <template v-if="showActions || showDelete">
           <a-button
             v-if="showActions && item.quality_status === 'rejected'"

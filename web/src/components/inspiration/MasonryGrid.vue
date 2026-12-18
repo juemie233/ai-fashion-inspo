@@ -39,6 +39,8 @@ const props = withDefaults(
     hoverZoom?: boolean
     /** 显示「浏览详情」按钮：选择模式下点击卡片只能勾选，需单独提供入口跳转详情页 */
     showViewButton?: boolean
+    /** 是否显示「提取服饰单品」按钮（博主详情图片卡片） */
+    showExtract?: boolean
     /** 定位模式：这些素材 id 高亮（金色描边），列表加载后自动滚动到首个目标 */
     focusedIds?: string[]
   }>(),
@@ -57,6 +59,7 @@ const props = withDefaults(
     showRating: true,
     hoverZoom: false,
     showViewButton: false,
+    showExtract: false,
     focusedIds: () => [],
   },
 )
@@ -67,6 +70,7 @@ const emit = defineEmits<{
   (e: 'rate', id: string, value: number): void
   (e: 'approve', id: string): void
   (e: 'toggleSelect', id: string): void
+  (e: 'extract', id: string): void
 }>()
 
 // ── 响应式列数：断点统一由 constants/gridDensity 提供 ──
@@ -140,6 +144,8 @@ watch(
             :show-rating="showRating"
             :hover-zoom="hoverZoom"
             :show-view-button="showViewButton"
+            :show-extract="showExtract"
+            @extract="emit('extract', item.id)"
             @delete="emit('delete', item.id)"
             @toggle-favorite="emit('toggleFavorite', item.id)"
             @rate="(v: number) => emit('rate', item.id, v)"

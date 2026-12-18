@@ -17,6 +17,7 @@ import {
   IconMindMapping,
   IconRelation,
   IconStamp,
+  IconSkin,
 } from '@arco-design/web-vue/es/icon'
 import type { UnifiedTask } from '@/types/task'
 import { SOURCE_TYPE_LABELS } from '@/utils/sourceLabel'
@@ -46,6 +47,7 @@ const TASK_TYPE_META: Record<string, { label: string; icon: Component; color: st
   tag_health_scan: { label: '标签健康扫描', icon: IconCheckCircle, color: 'pinkpurple' },
   tag_cluster_scan: { label: '标签聚类扫描', icon: IconMindMapping, color: 'cyan' },
   image_gen: { label: '本地出图', icon: IconFileImage, color: 'skyblue' },
+  garment_extract: { label: '服饰单品提取', icon: IconSkin, color: 'cyan' },
   tag_network_analyze: { label: '标签网络分析', icon: IconRelation, color: 'orangered' },
 }
 

@@ -644,7 +644,7 @@ def run_sheet_stage(out_dir: Path, rows_per_page: int = 10) -> list[str]:
             y = r_i * row_h
             draw.text((8, y + 4), label, font=font, fill=(20, 20, 20))
             x = 8
-            for caption, img in imgs:
+            for _caption, img in imgs:
                 sheet.paste(img, (x, y + 30))
                 x += max(img.size[0], 120) + 12
         page_path = out_dir / f"contact_sheet_{page_idx // rows_per_page + 1}.jpg"
