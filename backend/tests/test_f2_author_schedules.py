@@ -18,6 +18,7 @@ from f2_patch import patch_f2
 SEC_A = "sec-a"
 SEC_B = "sec-b"
 NAME_A = "里香1√"
+NORMALIZED_A = "里香"  # f2.normalize_author 去掉尾部数字与 √
 NAME_B = "另一博主"
 
 
@@ -164,7 +165,7 @@ async def test_schedule_due_creates_one_task_and_skips_while_active(
         assert task.status == "pending"
         assert task.result["fetch_mode"] == "post"
         assert task.result["since_days"] == 7
-        assert task.result["authors"] == [NAME_A]
+        assert task.result["authors"] == [NORMALIZED_A]
         assert task.result["f2_schedule_ids"] == [schedule["id"]]
         assert task.result["f2_schedule_author_sec_user_ids"] == [SEC_A]
 
@@ -201,7 +202,7 @@ async def test_schedule_merges_due_authors_by_date_window(
             )
         ).scalars().first()
         assert task is not None
-        assert set(task.result["authors"]) == {NAME_A, NAME_B}
+        assert set(task.result["authors"]) == {NORMALIZED_A, NAME_B}
         assert set(task.result["f2_schedule_ids"]) == {sched_a["id"], sched_b["id"]}
 
 
@@ -342,7 +343,7 @@ async def test_manual_schedule_run_creates_task_and_updates_schedule(
         task = await db.get(TaskQueue, task_id)
         assert task is not None
         assert task.result["fetch_mode"] == "post"
-        assert task.result["authors"] == [NAME_A]
+        assert task.result["authors"] == [NORMALIZED_A]
         assert task.result["since_days"] == 14
         assert task.result["f2_schedule_ids"] == [schedule["id"]]
         row = await db.get(F2AuthorSchedule, schedule["id"])
@@ -384,3 +385,123 @@ async def test_schedule_missing_author_sets_error_and_does_not_run(
         row = await db.get(F2AuthorSchedule, schedule["id"])
         assert row.last_error
         assert await db.get(TaskQueue, 1) is None
+
+
+async def test_latest_author_task_times_ignores_reused_schedule_id_for_other_author(
+    client, f2_ready
+):
+    """排期 id 被新排期复用时，旧任务（sec 标记不匹配）不能算作新排期的历史。"""
+    await _add_blogger("里香", SEC_A)
+    schedule = await _create_schedule(client, SEC_A)
+    from app.services.scraper.f2_schedules import latest_author_task_times
+
+    async with async_session() as db:
+        db.add(
+            TaskQueue(
+                type="f2_import",
+                status="success",
+                result={
+                    "fetch_mode": "post",
+                    "authors": ["旧博主"],
+                    "f2_schedule_ids": [schedule["id"]],
+                    "f2_schedule_author_sec_user_ids": ["old-sec"],
+                },
+            )
+        )
+        await db.commit()
+        row = await db.get(F2AuthorSchedule, schedule["id"])
+        assert await latest_author_task_times(db, [row]) == {}
+
+
+async def test_failed_schedule_task_records_error_and_retries_soon(
+    client, f2_ready, auto_settings
+):
+    """任务失败要回写 last_error，并按 min(interval, 10 分钟) 退避重试而不是等满 30 天。"""
+    await _add_blogger("里香", SEC_A)
+    schedule = await _create_schedule(client, SEC_A, interval=4320)
+    now = utcnow()
+    async with async_session() as db:
+        task = TaskQueue(
+            type="f2_import",
+            status="failed",
+            error="f2 网络失败",
+            result={
+                "fetch_mode": "post",
+                "authors": [NORMALIZED_A],
+                "f2_schedule_ids": [schedule["id"]],
+                "f2_schedule_author_sec_user_ids": [SEC_A],
+            },
+        )
+        task.created_at = now - timedelta(minutes=5)
+        db.add(task)
+        await db.flush()
+        row = await db.get(F2AuthorSchedule, schedule["id"])
+        row.last_run_at = now - timedelta(minutes=5)
+        row.last_task_id = task.id
+        row.run_count = 1
+        await db.commit()
+
+    async with async_session() as db:
+        # 5 分钟未到 10 分钟失败重试退避：不重试，但 last_error 要回写
+        assert await run_due_f2_schedules(db) == 0
+        row = await db.get(F2AuthorSchedule, schedule["id"])
+        assert row.last_error == "f2 网络失败"
+
+    async with async_session() as db:
+        failed_task = (
+            await db.execute(
+                select(TaskQueue).where(TaskQueue.status == "failed")
+            )
+        ).scalars().first()
+        assert failed_task is not None
+        failed_task.created_at = utcnow() - timedelta(minutes=11)
+        row = await db.get(F2AuthorSchedule, schedule["id"])
+        row.last_run_at = utcnow() - timedelta(minutes=11)
+        await db.commit()
+
+        # 11 分钟已过重试退避：即使 interval=4320 分钟也会创建重试任务
+        assert await run_due_f2_schedules(db) == 1
+        tasks = list(
+            (
+                await db.execute(
+                    select(TaskQueue)
+                    .where(TaskQueue.type == "f2_import")
+                    .order_by(TaskQueue.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(tasks) == 2
+        row = await db.get(F2AuthorSchedule, schedule["id"])
+        assert row.last_error is None
+        assert row.run_count == 2
+
+
+async def test_unnormalizable_author_nickname_cannot_create_or_run_task(
+    client, f2_ready, auto_settings
+):
+    """昵称为空/归一化后为空的 f2 账号不能创建排期或执行，避免产生 authors=[] 的全量任务。"""
+    await _add_blogger("里香", SEC_A)
+    await _add_blogger("另一博主", SEC_B)
+    schedule = await _create_schedule(client, SEC_A)
+    import sqlite3
+
+    conn = sqlite3.connect(f2_ready / "douyin_users.db")
+    conn.execute(
+        "UPDATE user_info_web SET nickname = ? WHERE sec_user_id IN (?, ?)",
+        ("√", SEC_A, SEC_B),
+    )
+    conn.commit()
+    conn.close()
+
+    create_resp = client.post(
+        "/api/scraper/f2-schedules", json={"author_sec_user_id": SEC_B}
+    )
+    assert create_resp.status_code == 400
+    run_resp = client.post(f"/api/scraper/f2-schedules/{schedule['id']}/run")
+    assert run_resp.status_code == 400
+    async with async_session() as db:
+        assert (
+            await db.execute(select(TaskQueue).where(TaskQueue.type == "f2_import"))
+        ).scalars().all() == []

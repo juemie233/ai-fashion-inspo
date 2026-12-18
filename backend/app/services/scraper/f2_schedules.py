@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -22,6 +23,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -34,6 +36,9 @@ logger = logging.getLogger(__name__)
 F2_SCHEDULE_MAX_INTERVAL_MINUTES = 43200  # 30 天
 
 _TASK_HISTORY_DAYS = F2_SCHEDULE_MAX_INTERVAL_MINUTES // (24 * 60) + 2
+
+"""任务失败/取消后的重试退避上限（分钟）：不等完整 interval（最长 30 天）。"""
+_FAILED_RETRY_DELAY_MINUTES = 10
 
 
 def eligible_authors() -> dict[str, dict[str, Any]]:
@@ -58,13 +63,26 @@ def eligible_authors() -> dict[str, dict[str, Any]]:
         if blogger is None:
             continue
         sec = str(author.get("sec_user_id") or "").strip()
-        if sec:
-            out[sec] = {
-                **author,
-                "blogger_id": blogger.get("id"),
-                "blogger_name": blogger.get("name"),
-            }
+        if not sec:
+            continue
+        # 昵称为空/归一化后为空的账号无法用于 f2 的 --authors 过滤（也不应生成
+        # authors=[] 的任务，否则执行侧会当作「不过滤」下载全部已登记博主）。
+        if not f2.normalize_author(str(author.get("nickname") or "")):
+            logger.debug("f2 排期忽略昵称为空或无法归一化的账号：%s", sec)
+            continue
+        out[sec] = {
+            **author,
+            "blogger_id": blogger.get("id"),
+            "blogger_name": blogger.get("name"),
+        }
     return out
+
+
+def _normalized_author_name(author: dict[str, Any]) -> str:
+    """f2 作者昵称 → 任务 ``authors`` 过滤用的归一化名（可能为空串）。"""
+    from app.services import f2
+
+    return f2.normalize_author(str(author.get("nickname") or ""))
 
 
 def eligibility_error() -> str:
@@ -85,14 +103,35 @@ def eligibility_error() -> str:
     return "f2 用户库中没有匹配到已登记抖音博主的账号"
 
 
-def _serialize(schedule: F2AuthorSchedule, last_activity_at: datetime | None) -> dict:
+def _task_failure_message(task_info: dict[str, Any] | None) -> str | None:
+    """最近一次排期任务失败/取消时的错误文案；成功/运行中/无任务返回 None。"""
+    if not task_info:
+        return None
+    status = str(task_info.get("status") or "")
+    if status == "failed":
+        return str(task_info.get("error") or "f2 获取任务失败")[:1000]
+    if status == "cancelled":
+        return str(task_info.get("error") or "f2 获取任务已取消")[:1000]
+    return None
+
+
+def _serialize(
+    schedule: F2AuthorSchedule,
+    last_activity_at: datetime | None,
+    task_info: dict[str, Any] | None = None,
+) -> dict:
     """转成 API 输出字段；next_run_at 由真实任务历史计算（无历史表示立即到期）。"""
     interval = max(1, int(schedule.interval_minutes or 1440))
-    next_run_at = (
-        last_activity_at + timedelta(minutes=interval)
-        if last_activity_at is not None
-        else None
-    )
+    failure_message = _task_failure_message(task_info)
+    next_run_at = None
+    if last_activity_at is not None:
+        # 失败/取消的任务按较短退避（min(interval, 10 分钟)）显示下次重试时间
+        delay_minutes = (
+            min(interval, _FAILED_RETRY_DELAY_MINUTES)
+            if failure_message is not None
+            else interval
+        )
+        next_run_at = last_activity_at + timedelta(minutes=delay_minutes)
     return {
         "id": schedule.id,
         "author_sec_user_id": schedule.author_sec_user_id,
@@ -104,7 +143,7 @@ def _serialize(schedule: F2AuthorSchedule, last_activity_at: datetime | None) ->
         "next_run_at": next_run_at,
         "last_task_id": schedule.last_task_id,
         "run_count": schedule.run_count,
-        "last_error": schedule.last_error,
+        "last_error": failure_message if failure_message is not None else schedule.last_error,
         "created_at": schedule.created_at,
         "updated_at": schedule.updated_at,
     }
@@ -129,13 +168,16 @@ def _result_dict(result: Any) -> dict:
     return {}
 
 
-async def latest_author_task_times(
+async def latest_author_task_info(
     db: AsyncSession, schedules: list[F2AuthorSchedule]
-) -> dict[int, datetime]:
-    """返回 {排期 id: 该博主最近一次 f2_import 任务创建时间}。
+) -> dict[int, dict[str, Any]]:
+    """返回 {排期 id: 该博主最近一次 f2_import 任务信息}。
 
+    信息包含 ``created_at`` / ``status`` / ``error``，供到期计算与失败展示使用。
     兼容三类历史任务：
-    1. 本功能创建的专属排期任务：按 ``f2_schedule_ids`` / sec_user_id 精确命中；
+    1. 本功能创建的专属排期任务：按 ``f2_schedule_ids`` 命中时**同时核对**
+       ``f2_schedule_author_sec_user_ids``（防 SQLite 主键复用把旧任务误归属
+       到新建排期）；无 sec 标记的异常/历史任务仍按 id 兜底；
     2. 手动点名作者的任务：按 ``authors`` 归一化昵称或 ``profiles`` sec_user_id 命中；
     3. 旧全局 post 任务：``authors``/``profiles`` 都为空时视为包含所有已登记博主。
     """
@@ -147,7 +189,13 @@ async def latest_author_task_times(
     now = utcnow()
     rows = (
         await db.execute(
-            select(TaskQueue.id, TaskQueue.created_at, TaskQueue.result)
+            select(
+                TaskQueue.id,
+                TaskQueue.created_at,
+                TaskQueue.status,
+                TaskQueue.error,
+                TaskQueue.result,
+            )
             .where(
                 TaskQueue.type == "f2_import",
                 TaskQueue.created_at >= _task_history_cutoff(now),
@@ -157,9 +205,9 @@ async def latest_author_task_times(
     ).all()
 
     by_id = {s.id: s for s in schedules}
-    latest: dict[int, datetime] = {}
+    latest: dict[int, dict[str, Any]] = {}
 
-    for _task_id, created_at, raw_result in rows:
+    for _task_id, created_at, status, error, raw_result in rows:
         result = _result_dict(raw_result)
         if (result.get("fetch_mode") or "post") != "post":
             continue
@@ -209,18 +257,38 @@ async def latest_author_task_times(
             if sid in latest:
                 continue
             schedule_name = f2.normalize_author(schedule.author_name or "")
+            # 专属任务 id 命中时若任务带有 sec 标记，必须同属该作者；否则视为
+            # 主键复用产生的旧任务，不能归属到当前排期。
+            schedule_id_matches = sid in schedule_ids and (
+                not sec_ids or schedule.author_sec_user_id in sec_ids
+            )
             if (
-                sid in schedule_ids
+                schedule_id_matches
                 or schedule.author_sec_user_id in sec_ids
                 or schedule.author_sec_user_id in profile_secs
                 or (schedule_name and schedule_name in author_names)
                 or all_authors
             ):
-                latest[sid] = created_at
+                latest[sid] = {
+                    "created_at": created_at,
+                    "status": str(status or ""),
+                    "error": error,
+                }
 
-    # 防止某个 schedule 的 by_name 映射异常时漏匹配：上面的条件已覆盖常规情况；
-    # 这里只保留明确存在的调度行，避免把未知 id 带进返回。
-    return {sid: ts for sid, ts in latest.items() if sid in by_id}
+    # 只保留明确存在的调度行，避免把未知 id 带进返回。
+    return {sid: info for sid, info in latest.items() if sid in by_id}
+
+
+async def latest_author_task_times(
+    db: AsyncSession, schedules: list[F2AuthorSchedule]
+) -> dict[int, datetime]:
+    """兼容接口：返回 {排期 id: 该博主最近一次 f2_import 任务创建时间}。"""
+    info = await latest_author_task_info(db, schedules)
+    return {sid: item["created_at"] for sid, item in info.items()}
+
+
+def _task_times_from_info(info: dict[int, dict[str, Any]]) -> dict[int, datetime]:
+    return {sid: item["created_at"] for sid, item in info.items()}
 
 
 def _last_activity_at(
@@ -235,8 +303,11 @@ def _last_activity_at(
 
 
 async def schedule_to_dict(db: AsyncSession, schedule: F2AuthorSchedule) -> dict:
-    latest = await latest_author_task_times(db, [schedule])
-    return _serialize(schedule, _last_activity_at(schedule, latest))
+    info = await latest_author_task_info(db, [schedule])
+    times = _task_times_from_info(info)
+    return _serialize(
+        schedule, _last_activity_at(schedule, times), info.get(schedule.id)
+    )
 
 
 async def list_schedules(db: AsyncSession) -> list[dict]:
@@ -249,8 +320,12 @@ async def list_schedules(db: AsyncSession) -> list[dict]:
         .scalars()
         .all()
     )
-    latest = await latest_author_task_times(db, rows)
-    return [_serialize(row, _last_activity_at(row, latest)) for row in rows]
+    info = await latest_author_task_info(db, rows)
+    times = _task_times_from_info(info)
+    return [
+        _serialize(row, _last_activity_at(row, times), info.get(row.id))
+        for row in rows
+    ]
 
 
 async def create_schedule(
@@ -269,22 +344,32 @@ async def create_schedule(
             status_code=409,
             detail=f"博主 {existing.author_name} 已有独立排期，请直接编辑或删除后重建",
         )
-    authors = eligible_authors()
+    authors = await asyncio.to_thread(eligible_authors)
     author = authors.get(sec)
     if author is None:
+        reason = await asyncio.to_thread(eligibility_error)
         raise HTTPException(
             status_code=400,
-            detail=f"无法为该账号创建排期：{eligibility_error()}",
+            detail=f"无法为该账号创建排期：{reason}",
         )
+    author_name = str(author.get("nickname") or sec)[:128]
     schedule = F2AuthorSchedule(
         author_sec_user_id=sec,
-        author_name=str(author.get("nickname") or sec)[:128],
+        author_name=author_name,
         enabled=data.enabled,
         interval_minutes=data.interval_minutes,
         since_days=data.since_days,
     )
     db.add(schedule)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # 查重与插入之间的并发窗口：唯一索引兜底，转 409 而不是 500
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"博主 {author_name} 已有独立排期，请直接编辑或删除后重建",
+        ) from None
     await db.refresh(schedule)
     return schedule
 
@@ -325,16 +410,18 @@ async def _create_task_for_schedules(
     """为一批博主创建一个 f2_import 任务；已有进行中任务时返回 None。"""
     from app.services.task_runners.f2_import import create_f2_import_task_if_idle
 
-    author_names = [
-        author.get("nickname") or "" for author in authors
-    ]
+    # 必须写归一化名：f2_import 执行阶段会用 authors（归一化集合）与白名单
+    # allowed_keys（也是归一化名）求交集，传原始昵称（如带 √/尾部数字）会导致
+    # 下载完成但入库计划把全部文件过滤掉（0 入库）。
     normalized = list(
         dict.fromkeys(
-            str(name).strip()
-            for name in author_names
-            if str(name).strip()
+            name
+            for name in (_normalized_author_name(author) for author in authors)
+            if name
         )
     )
+    if not normalized:
+        raise ValueError("排期任务缺少可用的归一化博主昵称")
     task, running_id = await create_f2_import_task_if_idle(
         db,
         fetch=True,
@@ -361,11 +448,18 @@ async def run_schedule_now(db: AsyncSession, schedule_id: int) -> dict:
     schedule = await db.get(F2AuthorSchedule, schedule_id)
     if schedule is None:
         raise HTTPException(status_code=404, detail="f2 博主排期不存在")
-    author = eligible_authors().get(schedule.author_sec_user_id)
+    authors_map = await asyncio.to_thread(eligible_authors)
+    author = authors_map.get(schedule.author_sec_user_id)
     if author is None:
+        reason = await asyncio.to_thread(eligibility_error)
         raise HTTPException(
             status_code=400,
-            detail=f"无法执行该排期：{eligibility_error()}",
+            detail=f"无法执行该排期：{reason}",
+        )
+    if not _normalized_author_name(author):
+        raise HTTPException(
+            status_code=400,
+            detail="无法执行该排期：博主昵称为空或无法归一化",
         )
     since_days = int(
         schedule.since_days
@@ -420,37 +514,71 @@ async def run_due_f2_schedules(db: AsyncSession) -> int:
         logger.debug("[f2 独立排期] 当前已有 f2_import 任务在跑，本轮跳过")
         return 0
 
-    authors_map = eligible_authors()
+    # 先只读任务历史（异步 DB），判断哪些排期到期；未到期时不触碰 f2 用户库。
+    latest_info = await latest_author_task_info(db, schedules)
+    latest_times = _task_times_from_info(latest_info)
+    now = utcnow()
     changed = False
+    due_candidates: list[tuple[F2AuthorSchedule, datetime]] = []
+    for schedule in schedules:
+        info = latest_info.get(schedule.id)
+        failure_message = _task_failure_message(info)
+        if failure_message is not None:
+            # 最近一次排期任务失败/取消：回写错误供界面展示，并走短退避重试
+            changed = _set_error(schedule, failure_message) or changed
+        interval = max(1, int(schedule.interval_minutes or 1440))
+        last_at = _last_activity_at(schedule, latest_times)
+        if failure_message is not None:
+            retry_delay = min(interval, _FAILED_RETRY_DELAY_MINUTES)
+            base_at = last_at or (info.get("created_at") if info else None)
+            if base_at is not None and now < base_at + timedelta(minutes=retry_delay):
+                continue
+            due_at = (
+                base_at + timedelta(minutes=retry_delay)
+                if base_at is not None
+                else now
+            )
+        else:
+            if last_at is not None and now < last_at + timedelta(minutes=interval):
+                continue
+            due_at = last_at + timedelta(minutes=interval) if last_at is not None else now
+        due_candidates.append((schedule, due_at))
+
+    if not due_candidates:
+        if changed:
+            await db.commit()
+        return 0
+
+    # 只有存在到期排期时才构造可排期账号（同步 sqlite 读放线程池，避免阻塞事件循环）。
+    authors_map = await asyncio.to_thread(eligible_authors)
     if not authors_map:
-        reason = eligibility_error()
+        reason = await asyncio.to_thread(eligibility_error)
         for schedule in schedules:
             changed = _set_error(schedule, reason) or changed
         if changed:
             await db.commit()
         return 0
 
-    latest = await latest_author_task_times(db, schedules)
-    now = utcnow()
+    missing_reason: str | None = None
     due_groups: dict[int, list[tuple[F2AuthorSchedule, dict[str, Any], datetime]]] = defaultdict(list)
-    for schedule in schedules:
-        last_at = _last_activity_at(schedule, latest)
-        interval = max(1, int(schedule.interval_minutes or 1440))
-        if last_at is not None and now < last_at + timedelta(minutes=interval):
-            continue
+    for schedule, due_at in due_candidates:
         author = authors_map.get(schedule.author_sec_user_id)
         if author is None:
-            changed = _set_error(
-                schedule,
-                eligibility_error(),
-            ) or changed
+            if missing_reason is None:
+                missing_reason = await asyncio.to_thread(eligibility_error)
+            changed = _set_error(schedule, missing_reason) or changed
+            continue
+        if not _normalized_author_name(author):
+            changed = (
+                _set_error(schedule, "博主昵称为空或无法归一化，无法创建排期任务")
+                or changed
+            )
             continue
         effective_since_days = int(
             schedule.since_days
             if schedule.since_days is not None
             else settings.f2_fetch_since_days
         )
-        due_at = last_at + timedelta(minutes=interval) if last_at is not None else now
         due_groups[effective_since_days].append((schedule, author, due_at))
 
     if not due_groups:

@@ -3,7 +3,7 @@
 
 import { computed, h, onMounted, ref } from 'vue'
 import { Button, Message, Popconfirm, Switch, Tag } from '@arco-design/web-vue'
-import { formatDate, renderTimeCell } from '@/utils/format'
+import { formatDateTime, renderTimeCell } from '@/utils/format'
 import {
   F2_AUTHOR_INTERVAL_OPTIONS,
   f2ScheduleIntervalLabel,
@@ -156,7 +156,7 @@ function getColumns() {
       width: 160,
       render: ({ record }: { record: unknown }) => {
         const r = record as F2AuthorSchedule
-        return renderTimeCell(formatDate(r.last_run_at))
+        return renderTimeCell(formatDateTime(r.last_run_at))
       },
     },
     {
@@ -165,7 +165,7 @@ function getColumns() {
       width: 160,
       render: ({ record }: { record: unknown }) => {
         const r = record as F2AuthorSchedule
-        return renderTimeCell(r.next_run_at ? formatDate(r.next_run_at) : '待执行')
+        return renderTimeCell(r.next_run_at ? formatDateTime(r.next_run_at) : '待执行')
       },
     },
     {
@@ -290,7 +290,7 @@ onMounted(async () => {
         {{ status?.reason || '暂无可排期的已登记 f2 博主：请先让 f2 认识账号并补全博主资料' }}
       </div>
       <div v-else class="f2s-count">
-        已单独配置 {{ schedules.length }} 位；可排期 {{ eligibleAuthors.length }} 位
+        已单独配置 {{ schedules.length }} 位；可排期 {{ availableAuthors.length }} 位
       </div>
 
       <a-table

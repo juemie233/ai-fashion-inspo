@@ -206,7 +206,7 @@ describe('F2AuthorScheduleCard', () => {
 
     expect(wrapper.text()).toContain('停用后该博主彻底停止自动获取')
     expect(wrapper.text()).toContain('删除排期后才恢复全局')
-    expect(wrapper.text()).toContain('已单独配置 1 位；可排期 2 位')
+    expect(wrapper.text()).toContain('已单独配置 1 位；可排期 1 位')
     expect(wrapper.text()).toContain('里香')
     expect(wrapper.text()).toContain('继承全局')
     expect(wrapper.text()).toContain('f2 用户库中没有这个账号')
