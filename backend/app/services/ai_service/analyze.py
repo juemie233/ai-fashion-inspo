@@ -18,6 +18,7 @@ import time
 
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -714,6 +715,95 @@ async def analyze_image(
     return bool(outcome)
 
 
+# 视频多帧融合：单帧命中时置信度至少乘以该保底系数（另 40% 按支持率线性加权）。
+# 支持率=100% 时置信度保持原平均值；支持率=1/3 时约降为原来的 73%。
+_VIDEO_SUPPORT_CONFIDENCE_FLOOR = 0.6
+
+
+def _video_prompt_with_suffix(base_prompt: str) -> str:
+    """给视频逐帧分析追加专用 Prompt 后缀（空后缀/已包含后缀时不重复追加）。"""
+    suffix = (getattr(settings, "video_analysis_prompt_suffix", "") or "").strip()
+    if not suffix or suffix in base_prompt:
+        return base_prompt
+    return f"{base_prompt.rstrip()}\n\n{suffix}"
+
+
+def _merge_video_frame_tags(
+    frame_tags: list[tuple[int, list[tuple[str, str, float]]]],
+    *,
+    ok_frames: int,
+    min_frame_support: int = 1,
+) -> tuple[dict[str, tuple[str, float]], list[dict[str, Any]]]:
+    """按命中支持率融合视频多帧标签。
+
+    规则：
+    - 每个标签按「命中帧数 / 成功解析帧数」计算支持率；
+    - 置信度 = 各帧最高置信度均值 × (0.6 + 0.4 × 支持率)，即单帧命中会被降权，
+      全部成功帧命中时保持原平均置信度（单帧成功时也保持原置信度）；
+    - 同名标签跨帧出现多个类别时按各类别置信度加权投票，平票保留先出现类别；
+    - 最小命中帧数可过滤单帧标签（默认 1 保留换装场景；单帧成功时自动按 1 处理）。
+
+    Returns:
+        ``(fused, details)``：``fused`` 保持标签首次出现顺序；
+        ``details`` 为每个保留标签的 source frames / support / category 等摘要。
+    """
+    if ok_frames <= 0:
+        return {}, []
+    effective_min = max(1, min(int(min_frame_support or 1), ok_frames))
+    stats: dict[str, dict[str, Any]] = {}
+    for frame_idx, tags in frame_tags:
+        for name, category, confidence in tags:
+            entry = stats.get(name)
+            if entry is None:
+                entry = {"categories": {}, "frames": {}}
+                stats[name] = entry
+            categories: dict[str, float] = entry["categories"]
+            categories[category] = categories.get(category, 0.0) + confidence
+            frames: dict[int, float] = entry["frames"]
+            previous = frames.get(frame_idx)
+            if previous is None or confidence > previous:
+                frames[frame_idx] = confidence
+
+    fused: dict[str, tuple[str, float]] = {}
+    details: list[dict[str, Any]] = []
+    for name, entry in stats.items():
+        frame_conf: dict[int, float] = entry["frames"]
+        support = len(frame_conf)
+        if support < effective_min:
+            continue
+        average_conf = sum(frame_conf.values()) / support
+        support_ratio = support / ok_frames
+        factor = _VIDEO_SUPPORT_CONFIDENCE_FLOOR + (
+            1.0 - _VIDEO_SUPPORT_CONFIDENCE_FLOOR
+        ) * support_ratio
+        confidence = round(max(0.0, min(1.0, average_conf * factor)), 4)
+        category_scores: dict[str, float] = entry["categories"]
+        category = max(category_scores.items(), key=lambda item: item[1])[0]
+        fused[name] = (category, confidence)
+        detail: dict[str, Any] = {
+            "name": name,
+            "category": category,
+            "confidence": confidence,
+            "frames": sorted(frame_conf),
+            "support": support,
+            "support_ratio": round(support_ratio, 4),
+        }
+        if len(category_scores) > 1:
+            # 跨帧类别冲突：保留加权票数供排查（平票时 dict 顺序保留先出现类别）
+            detail["category_votes"] = {
+                key: round(value, 4) for key, value in category_scores.items()
+            }
+            logger.info(
+                "视频标签类别冲突: 标签=%s 命中帧=%s 票数=%s → 采用=%s",
+                name,
+                sorted(frame_conf),
+                detail["category_votes"],
+                category,
+            )
+        details.append(detail)
+    return fused, details
+
+
 async def analyze_video_detail(
     db: AsyncSession,
     inspiration_id: str,
@@ -722,15 +812,20 @@ async def analyze_video_detail(
     prompt: str | None = None,
     apply_tags: bool = True,
 ) -> AnalysisOutcome:
-    """多帧融合分析视频素材：逐帧调用视觉模型，标签按帧融合后一次性落库。
+    """多帧融合分析视频素材：逐帧调用视觉模型，标签按帧支持率加权融合后一次性落库。
 
     融合语义（与单图分析「先清后写」语义对齐）：
-    - 标签：逐帧提取 (名称, 类别, 置信度)，同名标签取各帧最高置信度，
+    - Prompt：每帧调用使用 ``基础 Prompt + settings.video_analysis_prompt_suffix``，
+      但日志 ``prompt_version`` 仍按基础 Prompt 哈希记录（兼容组合分析/重试的既有
+      Prompt 版本匹配），后缀内容版本写入融合摘要 ``prompt_suffix_version``；
+    - 标签：逐帧提取 (名称, 类别, 置信度)，同名标签按命中支持率加权置信度、
+      类别按加权票数决定（详见 :func:`_merge_video_frame_tags`）；
       全部帧融合完成后**一次性**清旧写新——不能逐帧调 save_tags（其先清
       后写语义会导致后一帧覆盖前一帧的标签）；
     - 主色调：取首个产出了主色调的帧的结果；
-    - 日志：整个视频只写一条分析日志（raw_response 按帧拼接留痕，
-      processing_time 为全部帧总耗时），快照记录融合后的标签集合。
+    - 日志：整个视频只写一条分析日志（raw_response 按帧拼接并在末尾追加
+      ``[融合摘要]`` JSON，含每标签命中帧/支持率/后缀版本；processing_time 为
+      全部帧总耗时），快照记录融合后的标签集合。
 
     参数:
         db: 数据库会话
@@ -749,6 +844,7 @@ async def analyze_video_detail(
     """
     used_model = model_name or settings.ollama_vision_model
     used_prompt = prompt or get_model_prompt(used_model)
+    video_prompt = _video_prompt_with_suffix(used_prompt)
     if not frame_paths:
         message = "视频无可用关键帧"
         logger.warning("视频分析无可用关键帧: %s", inspiration_id)
@@ -764,8 +860,9 @@ async def analyze_video_detail(
     start_time = time.time()
     model_cfg = get_model_config(used_model)
 
-    fused: dict[str, tuple[str, float]] = {}  # 标签名 -> (类别, 最高置信度)
+    fused: dict[str, tuple[str, float]] = {}
     tags_data_list: list[dict] = []  # 各帧解析结果（主色调取用）
+    frame_tag_batches: list[tuple[int, list[tuple[str, str, float]]]] = []
     raw_parts: list[str] = []  # 各帧原始输出（日志留痕）
     frame_errors: list[str] = []
     ok_frames = 0
@@ -779,7 +876,7 @@ async def analyze_video_detail(
             try:
                 image_data, file_size_mb = await _read_image_base64(frame_rel)
                 raw_response = await _call_ollama_vision(
-                    image_data, used_prompt, model_cfg, file_size_mb,
+                    image_data, video_prompt, model_cfg, file_size_mb,
                     f"{inspiration_id}#f{idx}", used_model,
                 )
                 tags_data = parse_analysis_response(raw_response)
@@ -799,15 +896,36 @@ async def analyze_video_detail(
                 ok_frames += 1
                 raw_parts.append(f"[帧 {idx}] {raw_response}")
                 tags_data_list.append(tags_data)
-                for name, category, confidence in iter_extracted_tags(
-                    tags_data, color_prefixes=color_prefixes
-                ):
-                    existing = fused.get(name)
-                    if existing is None or confidence > existing[1]:
-                        fused[name] = (category, confidence)
+                frame_tag_batches.append((
+                    idx,
+                    list(
+                        iter_extracted_tags(
+                            tags_data, color_prefixes=color_prefixes
+                        )
+                    ),
+                ))
             except Exception as e:
                 frame_errors.append(f"第 {idx} 帧: {e}")
                 logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧分析失败 {inspiration_id}: {e}")
+
+        fused, tag_merge_details = _merge_video_frame_tags(
+            frame_tag_batches,
+            ok_frames=ok_frames,
+            min_frame_support=getattr(settings, "video_tag_min_frame_support", 1),
+        )
+        suffix_text = (getattr(settings, "video_analysis_prompt_suffix", "") or "").strip()
+        if raw_parts:
+            merge_summary = {
+                "ok_frames": ok_frames,
+                "total_frames": len(frame_paths),
+                "frame_errors": frame_errors,
+                "prompt_suffix_version": _prompt_version(suffix_text),
+                "min_frame_support": getattr(settings, "video_tag_min_frame_support", 1),
+                "tags": tag_merge_details,
+            }
+            raw_parts.append(
+                "[融合摘要] " + json.dumps(merge_summary, ensure_ascii=False)
+            )
 
         # 判定整体成败：至少一帧解析出结果即视为成功。
         # 「帧都解析成功但一条标签都没有」= 模型判定没有穿搭内容（短视频的封面帧、

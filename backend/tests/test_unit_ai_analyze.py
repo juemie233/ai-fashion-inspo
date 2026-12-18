@@ -536,8 +536,197 @@ async def test_analyze_video_detail_without_frames_returns_outcome(client):
     assert logs and "无可用关键帧" in (logs[-1].error or "")
 
 
-async def test_analyze_video_fuses_tags_by_max_confidence(_fake_http):
-    """多帧同名标签取最高置信度；主色调取首个有值的帧；全程只写一条日志。"""
+def test_merge_video_frame_tags_support_weight_and_category_vote():
+    frame_tags = [
+        (
+            1,
+            [
+                ("极简", "style", 0.8),
+                ("宽松", "fit", 0.8),
+                ("针织开衫", "item_type", 0.8),
+            ],
+        ),
+        (2, [("极简", "style", 0.8), ("宽松", "style", 0.8)]),
+        (3, [("极简", "style", 0.8), ("宽松", "style", 0.8)]),
+    ]
+    fused, details = az._merge_video_frame_tags(frame_tags, ok_frames=3)
+
+    assert fused["极简"] == ("style", 0.8)
+    assert fused["宽松"][0] == "style"
+    assert fused["宽松"][1] == 0.8
+    expected_single = round(0.8 * (0.6 + 0.4 * (1 / 3)), 4)
+    assert fused["针织开衫"] == ("item_type", expected_single)
+    by_name = {item["name"]: item for item in details}
+    assert by_name["针织开衫"]["frames"] == [1]
+    assert by_name["针织开衫"]["support"] == 1
+    assert by_name["针织开衫"]["support_ratio"] == 0.3333
+    assert by_name["宽松"]["frames"] == [1, 2, 3]
+    assert "category_votes" in by_name["宽松"]
+    assert by_name["宽松"]["category_votes"]["style"] == 1.6
+
+
+def test_merge_video_frame_tags_min_support_and_single_frame_fallback():
+    frame_tags = [
+        (
+            1,
+            [
+                ("极简", "style", 0.8),
+                ("针织开衫", "item_type", 0.8),
+            ],
+        ),
+        (2, [("极简", "style", 0.8)]),
+        (3, []),
+    ]
+    fused, details = az._merge_video_frame_tags(
+        frame_tags, ok_frames=3, min_frame_support=2
+    )
+
+    assert list(fused) == ["极简"]
+    assert fused["极简"][1] == round(0.8 * (0.6 + 0.4 * (2 / 3)), 4)
+    assert [item["name"] for item in details] == ["极简"]
+
+    single, _details = az._merge_video_frame_tags(
+        [(1, [("极简", "style", 0.8)])], ok_frames=1, min_frame_support=2
+    )
+    assert single == {"极简": ("style", 0.8)}
+
+
+async def test_video_prompt_suffix_and_version_summary(_fake_http, monkeypatch):
+    suffix = "【视频后缀】只分析本帧"
+    monkeypatch.setattr(az.settings, "video_analysis_prompt_suffix", suffix)
+    await _insp("v-prompt", media_type="video")
+    _fake_http["client"] = _FakeOllama(
+        [
+            _Resp({"message": {"content": json.dumps({"style": ["极简"]}, ensure_ascii=False)}}),
+            _Resp({"message": {"content": json.dumps({"style": ["极简"]}, ensure_ascii=False)}}),
+        ]
+    )
+
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(
+            db, "v-prompt", ["kf/1.jpg", "kf/2.jpg"]
+        )
+
+    assert outcome.success is True
+    vision_requests = [
+        req for req in _fake_http["client"].requests if "messages" in req
+    ]
+    assert len(vision_requests) == 2
+    assert all(
+        req["messages"][0]["content"] == f"分析这张穿搭图\n\n{suffix}"
+        for req in vision_requests
+    )
+    log = (await _logs("v-prompt"))[0]
+    # prompt_version 仍按基础 Prompt 记录，保持组合分析/重试的版本匹配口径
+    assert log.prompt_version == az._prompt_version("分析这张穿搭图")
+    async with async_session() as db:
+        raw = (
+            await db.execute(
+                select(AIAnalysisLog.raw_response).where(
+                    AIAnalysisLog.inspiration_id == "v-prompt"
+                )
+            )
+        ).scalar_one()
+    summary = json.loads(raw.split("[融合摘要] ", 1)[1])
+    assert summary["prompt_suffix_version"] == az._prompt_version(suffix)
+    assert summary["ok_frames"] == 2
+    assert summary["tags"][0]["frames"] == [1, 2]
+
+
+async def test_image_prompt_ignores_video_suffix(_fake_http, monkeypatch):
+    monkeypatch.setattr(az.settings, "video_analysis_prompt_suffix", "【视频后缀】")
+    await _insp("img-suffix")
+    _fake_http["client"] = _FakeOllama(
+        [
+            _Resp({"message": {"content": json.dumps({"style": ["极简"]}, ensure_ascii=False)}}),
+        ]
+    )
+
+    async with async_session() as db:
+        outcome = await az.analyze_image_detail(
+            db, "img-suffix", "images/x/img-suffix.jpg"
+        )
+
+    assert outcome.success is True
+    content = _fake_http["client"].requests[0]["messages"][0]["content"]
+    assert content == "分析这张穿搭图"
+
+
+async def test_analyze_video_support_weighted_confidences_and_min_support(
+    _fake_http, monkeypatch
+):
+    from app.models.tag import Tag
+
+    responses = [
+        _Resp({
+            "message": {
+                "content": json.dumps(
+                    {"style": ["极简"], "items": [{"type": "针织开衫"}]},
+                    ensure_ascii=False,
+                )
+            }
+        }),
+        _Resp({"message": {"content": json.dumps({"style": ["极简"]}, ensure_ascii=False)}}),
+        _Resp({"message": {"content": json.dumps({"style": ["极简"]}, ensure_ascii=False)}}),
+    ]
+
+    await _insp("v-merge", media_type="video")
+    monkeypatch.setattr(az.settings, "video_tag_min_frame_support", 1)
+    _fake_http["client"] = _FakeOllama(responses)
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(
+            db, "v-merge", ["kf/1.jpg", "kf/2.jpg", "kf/3.jpg"]
+        )
+    assert outcome.success is True
+    async with async_session() as db:
+        rows = (
+            await db.execute(
+                select(Tag.name, Tag.category, InspirationTag.confidence)
+                .join(Tag, Tag.id == InspirationTag.tag_id)
+                .where(InspirationTag.inspiration_id == "v-merge")
+            )
+        ).all()
+    conf = {name: (category, confidence) for name, category, confidence in rows}
+    assert conf["极简"] == ("style", 0.8)
+    expected_single = round(0.8 * (0.6 + 0.4 * (1 / 3)), 4)
+    assert conf["针织开衫"] == ("item_type", expected_single)
+
+    async with async_session() as db:
+        raw = (
+            await db.execute(
+                select(AIAnalysisLog.raw_response).where(
+                    AIAnalysisLog.inspiration_id == "v-merge"
+                )
+            )
+        ).scalar_one()
+    summary = json.loads(raw.split("[融合摘要] ", 1)[1])
+    details = {item["name"]: item for item in summary["tags"]}
+    assert details["针织开衫"]["frames"] == [1]
+    assert details["针织开衫"]["support"] == 1
+    assert details["极简"]["frames"] == [1, 2, 3]
+
+    # 最小命中帧数设为 2：只命中第 1 帧的标签被过滤
+    await _insp("v-min2", media_type="video")
+    monkeypatch.setattr(az.settings, "video_tag_min_frame_support", 2)
+    _fake_http["client"] = _FakeOllama(responses)
+    async with async_session() as db:
+        outcome2 = await az.analyze_video_detail(
+            db, "v-min2", ["kf/1.jpg", "kf/2.jpg", "kf/3.jpg"]
+        )
+    assert outcome2.success is True
+    async with async_session() as db:
+        rows2 = (
+            await db.execute(
+                select(Tag.name)
+                .join(InspirationTag, InspirationTag.tag_id == Tag.id)
+                .where(InspirationTag.inspiration_id == "v-min2")
+            )
+        ).scalars().all()
+    assert rows2 == ["极简"]
+
+
+async def test_analyze_video_keeps_one_log_and_dominant_color(_fake_http):
+    """融合后只写一条日志、raw_response 末尾带融合摘要；主色调取首个有值的帧。"""
     await _insp("v1", media_type="video")
     _fake_http["client"] = _FakeOllama([
         _Resp({"message": {"content": json.dumps({"style": ["极简"]}, ensure_ascii=False)}}),
@@ -559,6 +748,7 @@ async def test_analyze_video_fuses_tags_by_max_confidence(_fake_http):
             )
         ).scalar_one()
     assert raw and "[帧 1]" in raw
+    assert "[融合摘要]" in raw
     async with async_session() as db:
         insp = await db.get(Inspiration, "v1")
     assert json.loads(insp.dominant_colors) == ["#000000"]

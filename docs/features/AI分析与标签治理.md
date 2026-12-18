@@ -1,6 +1,6 @@
 # AI 分析与标签治理说明
 
-> **状态**：现行（2026-12-16 标签体系迁移：item_feature / 颜色拆分）｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
+> **状态**：现行（2026-12-18 视频专用 Prompt 与支持率加权融合；2026-12-16 标签体系迁移：item_feature / 颜色拆分）｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
 > **一句话**：素材入库后由本地 Ollama 视觉模型提取标签并落库；标签通过别名 / 合并 / 批量编辑 / 健康扫描 / 聚类治理；质量审核与负样本初筛器形成「判定 → 纠错 → 学习」闭环。
 > **前提**：所有推理在本机完成，素材不出内网；模型与提示词均按模型隔离配置。
 
@@ -43,7 +43,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | `POST /api/ai/retry/{id}`、`/retry-all-failed` | 重试失败素材 |
 | 后台任务 | 批量 / 组合分析均由 worker 执行，见 [异步任务体系](异步任务体系.md) |
 
-**视频**：按配置抽取帧后逐帧分析，同名标签按最高置信度融合（多帧融合）；不分析非图片素材时接口返回 400。
+**视频**：按配置抽取帧后逐帧分析（每帧使用 `基础 Prompt + 视频专用后缀`），同名标签按命中支持率加权融合：置信度 = 各帧最高置信度均值 × (0.6 + 0.4 × 支持率)，类别冲突按加权票数决定；`video_tag_min_frame_support` 可过滤单帧标签，融合摘要（帧索引/支持率/后缀版本）写在多帧日志 `raw_response` 末尾；不分析非图片/视频素材时接口返回 400。详见 [视频素材处理链路](视频素材处理链路.md) §4.1.1。
 
 ### 2.2 模型与提示词配置
 
@@ -52,6 +52,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | 默认视觉模型 | `.env` 的 `OLLAMA_VISION_MODEL` | 默认 `qwen3-vl:8b-instruct` |
 | 模型级采样参数 / 超时 | `backend/model_configs.json` | 按模型名隔离（thinking 模型需要更大超时与 `num_predict`），未配置回退全局 |
 | 模型级 Prompt | `backend/prompt_configs.json` | 按模型名隔离，未配置回退 `settings.ai_analysis_prompt` |
+| 视频专用 Prompt 后缀 | `.env` 的 `VIDEO_ANALYSIS_PROMPT_SUFFIX` | 视频逐帧分析时追加在基础 Prompt 末尾；置空关闭；版本哈希写入融合摘要 |
 | 标签名长度上限 | `TAG_NAME_MAX_LENGTH` | 默认 12，超长截断/过滤 |
 
 > 两个 JSON 都是**运行时数据**（本地维护），不入库；分析日志记录 `prompt_version`（提示词内容哈希前 8 位）与 `model_version`，便于按版本对比。

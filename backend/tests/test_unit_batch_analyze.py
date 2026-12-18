@@ -1127,7 +1127,7 @@ async def test_multi_stops_when_status_changes(monkeypatch):
 
 
 async def test_analyze_one_multi_dispatches_by_frame_count(monkeypatch):
-    """单帧走 analyze_image、多帧走 analyze_video（视频融合分析）。"""
+    """图片单帧走 analyze_image、多帧走 analyze_video（视频融合分析）。"""
     await _insp("df1")
     calls: list[str] = []
 
@@ -1147,6 +1147,53 @@ async def test_analyze_one_multi_dispatches_by_frame_count(monkeypatch):
     await ba._analyze_one_multi(sem, "df1", ["a.jpg", "b.jpg"], "m1", None, False)
 
     assert calls == ["image", "video"]
+
+
+async def test_analyze_one_multi_single_frame_video_uses_video_path(monkeypatch):
+    """视频只采到 1 帧时仍走视频分析（保留视频专用 Prompt 与融合摘要）。"""
+    await _insp("dfv", media_type="video")
+    calls: list[str] = []
+
+    async def _image(db, insp_id, path, **kwargs):
+        calls.append("image")
+        return True
+
+    async def _video(db, insp_id, frames, **kwargs):
+        calls.append("video")
+        return True
+
+    monkeypatch.setattr(ba, "analyze_image", _image)
+    monkeypatch.setattr(ba, "analyze_video", _video)
+    sem = asyncio.Semaphore(1)
+
+    await ba._analyze_one_multi(sem, "dfv", ["a.jpg"], "m1", None, False)
+
+    assert calls == ["video"]
+
+
+async def test_analyze_one_single_frame_video_uses_video_detail(monkeypatch):
+    """批量分析路径：视频单帧不走 analyze_image_detail。"""
+    from app.services.ai_service.analyze import AnalysisOutcome
+
+    await _insp("dfv2", media_type="video")
+    calls: list[str] = []
+
+    async def _image(db, insp_id, path, **kwargs):
+        calls.append("image")
+        return AnalysisOutcome(success=True)
+
+    async def _video(db, insp_id, frames, **kwargs):
+        calls.append("video")
+        return AnalysisOutcome(success=True)
+
+    monkeypatch.setattr(ba, "analyze_image_detail", _image)
+    monkeypatch.setattr(ba, "analyze_video_detail", _video)
+    sem = asyncio.Semaphore(1)
+
+    iid, ok, err, empty = await ba._analyze_one(sem, "dfv2", ["a.jpg"])
+
+    assert calls == ["video"]
+    assert (iid, ok, err, empty) == ("dfv2", True, None, False)
 
 
 async def test_execute_batch_analyze_logs_carry_task_id(monkeypatch):

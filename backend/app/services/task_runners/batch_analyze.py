@@ -121,7 +121,7 @@ async def _analyze_one(
         sem: 批内并发信号量
         inspiration_id: 素材 ID
         frames: 分析源帧相对路径列表——图片为单元素，视频为采样关键帧
-            （多帧时走 analyze_video 融合分析，单帧退化为 analyze_image）
+            （视频即使只采到 1 帧也走 analyze_video_detail 融合分析，图片走 analyze_image_detail）
 
     Returns:
         ``(素材 ID, 是否成功, 失败原因, 是否「无穿搭内容」)``。最后一项为 True 表示模型
@@ -129,7 +129,13 @@ async def _analyze_one(
     """
     async with sem:
         async with async_session() as db:
-            if len(frames) > 1:
+            is_video = len(frames) > 1
+            if len(frames) == 1:
+                # 视频只抽到 1 帧（短视频/配置 max_frames=1）时也要按视频链路走：
+                # 应用视频专用 Prompt 后缀、视频日志与融合摘要，不退化成图片分析。
+                insp = await db.get(Inspiration, inspiration_id)
+                is_video = bool(insp is not None and insp.media_type == "video")
+            if is_video:
                 outcome = await analyze_video_detail(db, inspiration_id, frames)
             else:
                 outcome = await analyze_image_detail(db, inspiration_id, frames[0])
@@ -863,11 +869,16 @@ async def _analyze_one_multi(
 ) -> tuple[str, str, bool, str | None]:
     """按组合分析单个素材（独立数据库会话），返回 (素材 ID, 模型名, 是否成功, 失败原因)。
 
-    多帧（视频素材）走 analyze_video 融合分析，单帧走 analyze_image。
+    视频素材（含仅采到 1 帧）走 analyze_video 融合分析，图片走 analyze_image。
     """
     async with sem:
         async with async_session() as db:
-            if len(frames) > 1:
+            is_video = len(frames) > 1
+            if len(frames) == 1:
+                # 同批量分析：视频仅 1 帧时仍走视频链路（应用视频专用 Prompt）
+                insp = await db.get(Inspiration, inspiration_id)
+                is_video = bool(insp is not None and insp.media_type == "video")
+            if is_video:
                 success = await analyze_video(
                     db,
                     inspiration_id,
