@@ -412,6 +412,318 @@ def test_search_xhs_closed_page_raises():
         sx.search_xiaohongshu(_FakeSearchPage([], closed=True), "穿搭", 10)
 
 
+# ── 搜索详情路径（卡片 → API 详情 → 封面兜底） ──
+
+
+def test_extract_note_refs_keeps_token_source_and_cover():
+    """卡片引用带 note_id/token/source；同一笔记不同 token 只保留首次。"""
+    cards = [
+        _FakeSearchCard(
+            "/explore/n1?xsec_token=T1&xsec_source=pc_search",
+            [_FakeImg("https://img.example/cover1.jpg")],
+        ),
+        _FakeSearchCard(
+            "/explore/n1?xsec_token=T2&xsec_source=pc_search",
+            [_FakeImg("https://img.example/cover2.jpg")],
+        ),
+        _FakeSearchCard("/user/profile/u1", [_FakeImg("https://img.example/a.jpg")]),
+        _FakeSearchCard("/explore/n2", [_FakeImg("https://img.example/avatar.jpg")]),
+    ]
+    counters: dict = {}
+    refs = sx.extract_note_refs_from_cards(cards, 10, set(), counters)
+
+    assert len(refs) == 2
+    assert refs[0] == {
+        "note_url": "https://www.xiaohongshu.com/explore/n1?xsec_token=T1&xsec_source=pc_search",
+        "note_id": "n1",
+        "xsec_token": "T1",
+        "xsec_source": "pc_search",
+        "cover_url": "https://img.example/cover1.jpg",
+    }
+    assert refs[1]["note_id"] == "n2"
+    assert refs[1]["cover_url"] == ""
+    assert refs[1]["xsec_token"] == ""
+    assert counters["dup_note"] == 1
+    assert counters["non_note"] == 1
+    assert counters["without_img"] == 1
+    assert counters["icon"] == 1
+
+
+def test_collect_xhs_search_note_refs_stops_at_max():
+    """搜索页滚动收集：按上限截断，按轮次去重；返回卡片漏斗。"""
+    n1 = _FakeSearchCard(
+        "/explore/n1?xsec_token=T1", [_FakeImg("https://img.example/1.jpg")]
+    )
+    n2 = _FakeSearchCard(
+        "/explore/n2?xsec_token=T2", [_FakeImg("https://img.example/2.jpg")]
+    )
+    n3 = _FakeSearchCard(
+        "/explore/n3?xsec_token=T3", [_FakeImg("https://img.example/3.jpg")]
+    )
+    page = _GrowingSearchPage([[n1], [n1, n2], [n1, n2, n3]])
+    refs, funnel = sx.collect_xhs_search_note_refs(page, "穿搭", 3, "general")
+
+    assert [ref["note_id"] for ref in refs] == ["n1", "n2", "n3"]
+    assert funnel["cards_total"] == 3
+    assert funnel["notes_collected"] == 3
+    assert funnel["target_notes"] == 3
+
+
+def test_collect_xhs_search_note_refs_closed_page_raises():
+    with pytest.raises(RuntimeError, match="页面已关闭"):
+        sx.collect_xhs_search_note_refs(_FakeSearchPage([], closed=True), "穿搭", 10)
+
+
+class _StubDetailApi:
+    """可注入成功/失败的详情客户端桩。"""
+
+    def __init__(self, detail=None, exc=None):
+        self.detail = detail or {}
+        self.exc = exc
+        self.calls: list[tuple] = []
+        self.closed = False
+
+    def note_detail(self, note_id, xsec_token="", xsec_source=""):
+        self.calls.append((note_id, xsec_token, xsec_source))
+        if self.exc:
+            raise self.exc
+        return self.detail
+
+    def close(self):
+        self.closed = True
+
+
+def _ref(note_id="n1", cover="https://img.example/cover.jpg"):
+    return {
+        "note_url": f"https://www.xiaohongshu.com/explore/{note_id}?xsec_token=T1&xsec_source=pc_search",
+        "note_id": note_id,
+        "xsec_token": "T1",
+        "xsec_source": "pc_search",
+        "cover_url": cover,
+    }
+
+
+def _patch_search_api(monkeypatch, api):
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: True)
+    monkeypatch.setattr(sx, "XhsApiScraper", lambda _cookies: api)
+
+
+def _capture_downloads(monkeypatch, *, image_added=None, video_added=None):
+    calls = {"img": [], "video": []}
+
+    def fake_images(
+        pairs,
+        task_id,
+        existing_url_set,
+        remaining,
+        img_dir,
+        today,
+        httpx_module,
+        browser_cookies,
+        content_hash_set,
+        meta_map=None,
+        platform="xiaohongshu",
+    ):
+        calls["img"].append(
+            {
+                "pairs": list(pairs),
+                "remaining": remaining,
+                "meta_map": meta_map,
+                "platform": platform,
+            }
+        )
+        n = min(len(pairs), remaining) if image_added is None else image_added
+        return n, 0, 0, 0, 0
+
+    def fake_videos(
+        pairs,
+        task_id,
+        existing_url_set,
+        remaining,
+        videos_dir,
+        today,
+        httpx_module,
+        browser_cookies,
+        meta_map=None,
+        platform="xiaohongshu",
+    ):
+        calls["video"].append(
+            {
+                "pairs": list(pairs),
+                "remaining": remaining,
+                "meta_map": meta_map,
+                "platform": platform,
+            }
+        )
+        n = min(len(pairs), remaining) if video_added is None else video_added
+        return n, 0
+
+    monkeypatch.setattr(sx, "download_batch", fake_images)
+    monkeypatch.setattr(sx, "download_videos", fake_videos)
+    return calls
+
+
+def test_run_xhs_search_details_prefers_api_multi_image_and_video(monkeypatch):
+    """接口详情成功：多图 + 视频共享预算，话题/platform 随 meta_map 传入。"""
+    api = _StubDetailApi(
+        detail={
+            "img_urls": [
+                "https://img.example/1.jpg",
+                "https://img.example/2.jpg",
+            ],
+            "video_urls": ["https://v.example/1.mp4"],
+            "caption": "#夏日穿搭 白色系",
+            "tags": ["夏日穿搭"],
+        }
+    )
+    _patch_search_api(monkeypatch, api)
+    calls = _capture_downloads(monkeypatch)
+
+    found, added, logs, stats = sx.run_xhs_search_details(
+        [_ref()],
+        task_id=42,
+        budget=10,
+        config={"download_video": True},
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={"a1": "v"},
+        existing_url_set=set(),
+        content_hash_set=set(),
+    )
+
+    assert (found, added) == (3, 3)
+    assert api.calls == [("n1", "T1", "pc_search")]
+    assert logs[0]["detail_source"] == "api"
+    assert logs[0]["img_count"] == 2
+    assert logs[0]["video_count"] == 1
+    assert stats["detail_ok"] == 1
+    assert stats["cover_fallback"] == 0
+    assert calls["img"][0]["platform"] == "xiaohongshu"
+    assert calls["video"][0]["platform"] == "xiaohongshu"
+    assert calls["img"][0]["pairs"] == [
+        ("https://www.xiaohongshu.com/explore/n1", "https://img.example/1.jpg"),
+        ("https://www.xiaohongshu.com/explore/n1", "https://img.example/2.jpg"),
+    ]
+    meta = calls["img"][0]["meta_map"]["https://www.xiaohongshu.com/explore/n1"]
+    assert meta["platform"] == "xiaohongshu"
+    assert meta["source_kind"] == "search"
+    assert meta["tags"] == ["夏日穿搭"]
+    assert "blogger_id" not in meta
+
+
+def test_run_xhs_search_details_falls_back_to_cover(monkeypatch):
+    """接口详情失败：不打开 Playwright 详情页，回退卡片封面并记录错误。"""
+    api = _StubDetailApi(exc=RuntimeError("接口炸了"))
+    _patch_search_api(monkeypatch, api)
+    calls = _capture_downloads(monkeypatch)
+
+    found, added, logs, stats = sx.run_xhs_search_details(
+        [_ref()],
+        task_id=42,
+        budget=10,
+        config={"download_video": True},
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={"a1": "v"},
+        existing_url_set=set(),
+        content_hash_set=set(),
+    )
+
+    assert (found, added) == (1, 1)
+    assert logs[0]["detail_source"] == "cover_fallback"
+    assert "接口炸了" in logs[0]["error"]
+    assert stats["detail_failed"] == 1
+    assert stats["cover_fallback"] == 1
+    assert calls["img"][0]["pairs"] == [
+        ("https://www.xiaohongshu.com/explore/n1", "https://img.example/cover.jpg")
+    ]
+    assert calls["video"] == []
+
+
+def test_run_xhs_search_details_fatal_block_raises_and_closes(monkeypatch):
+    api = _StubDetailApi(exc=sx.ScraperBlockedError("rate_limit", "访问频繁"))
+    _patch_search_api(monkeypatch, api)
+    _capture_downloads(monkeypatch)
+
+    with pytest.raises(sx.ScraperBlockedError) as ei:
+        sx.run_xhs_search_details(
+            [_ref()],
+            task_id=42,
+            budget=10,
+            config={"download_video": True},
+            img_dir=None,
+            videos_dir=None,
+            today="2026-12",
+            httpx_module=None,
+            browser_cookies={"a1": "v"},
+            existing_url_set=set(),
+            content_hash_set=set(),
+        )
+    assert ei.value.is_fatal is True
+    assert api.closed is True
+
+
+def test_run_xhs_search_details_shared_budget_skips_video(monkeypatch):
+    """图片先消耗完预算时，视频不再越界下载。"""
+    api = _StubDetailApi(
+        detail={
+            "img_urls": ["https://img.example/1.jpg", "https://img.example/2.jpg"],
+            "video_urls": ["https://v.example/1.mp4"],
+            "caption": "",
+            "tags": [],
+        }
+    )
+    _patch_search_api(monkeypatch, api)
+    calls = _capture_downloads(monkeypatch)
+
+    found, added, logs, _stats = sx.run_xhs_search_details(
+        [_ref()],
+        task_id=42,
+        budget=1,
+        config={"download_video": True},
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={"a1": "v"},
+        existing_url_set=set(),
+        content_hash_set=set(),
+    )
+
+    assert (found, added) == (3, 1)
+    assert calls["video"] == []
+    assert logs[0]["video_count"] == 1
+
+
+def test_run_xhs_search_details_api_unavailable_uses_cover(monkeypatch):
+    """xhshow 不可用时逐篇走封面兜底（run_scraper 在外层再决定是否用旧封面搜索）。"""
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: False)
+    _capture_downloads(monkeypatch)
+
+    found, added, logs, stats = sx.run_xhs_search_details(
+        [_ref()],
+        task_id=42,
+        budget=10,
+        config={"download_video": True},
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={"a1": "v"},
+        existing_url_set=set(),
+        content_hash_set=set(),
+    )
+
+    assert (found, added) == (1, 1)
+    assert logs[0]["detail_source"] == "cover_fallback"
+    assert logs[0]["error"] == "接口不可用"
+    assert stats["cover_fallback"] == 1
+
+
 # ── 博主采集管线 ──
 
 

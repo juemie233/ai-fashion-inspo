@@ -41,9 +41,12 @@ from .scraper_download import (
     download_batch,
 )
 from .scraper_xhs import (
+    collect_xhs_search_note_refs,
+    run_xhs_search_details,
     search_xiaohongshu,
     run_blogger_mode,
 )
+from .scraper_xhs_api import xhs_api_available
 from .scraper_douyin import (
     collect_douyin_detail_urls,
     collect_douyin_search_urls,
@@ -660,7 +663,75 @@ def run_scraper_sync(task_id: int):
                 # 按剩余需求采集：够用即停，避免滚动浏览远超所需的内容
                 remaining = max_count - items_added
                 xhs_found = 0  # 小红书回调模式下逐批累计的「提取数」
-                if platform == "xiaohongshu":
+                if platform == "xiaohongshu" and xhs_api_available():
+                    # 搜索卡片只给封面；接口详情优先拿全量轮播图/视频，
+                    # 单篇失败回退卡片封面（不打开 Playwright 详情页）。
+                    max_notes = max(10, int(remaining * 2))
+                    refs, card_funnel = collect_xhs_search_note_refs(
+                        page, kw, max_notes, sort_type
+                    )
+                    n_found, n_added, note_logs, skip_stats = (
+                        run_xhs_search_details(
+                            refs,
+                            task_id,
+                            remaining,
+                            config,
+                            img_dir,
+                            videos_dir,
+                            today,
+                            httpx,
+                            browser_cookies,
+                            existing_url_set,
+                            content_hash_set,
+                        )
+                    )
+                    items_found += n_found
+                    items_added += n_added
+                    total_skipped_existing += skip_stats["sk_ex"]
+                    total_skipped_content_dup += skip_stats["sk_dup"]
+                    total_skipped_non200 += skip_stats["sk_h"]
+                    total_skipped_network += skip_stats["sk_n"]
+                    total_skipped_video += skip_stats["v_skipped"]
+                    per_search.append(
+                        {
+                            "keyword": kw,
+                            "sort_type": sort_type,
+                            **card_funnel,
+                            "urls_extracted": n_found,
+                            "notes_opened": len(refs),
+                            "batch_added": n_added,
+                            "detail_ok": skip_stats["detail_ok"],
+                            "detail_failed": skip_stats["detail_failed"],
+                            "cover_fallback": skip_stats["cover_fallback"],
+                            "details": note_logs[-20:],
+                        }
+                    )
+                    print(
+                        f"  详情入库 {n_added} 个（收集 {len(refs)} 篇，"
+                        f"封面兜底 {skip_stats['cover_fallback']} 篇）"
+                    )
+                    print(f"  累计入库: {items_added}/{max_count}")
+
+                    done = plan_idx + 1
+                    _save_resume(done)
+
+                    # 搜索间冷却（CDP 保活）
+                    if (
+                        items_added < max_count
+                        and plan_idx < len(plan) - 1
+                    ):
+                        cool = random.randint(6, 12)
+                        print(f"  ⏸ 冷却 {cool}s...")
+                        for _ in range(cool):
+                            try:
+                                if random.random() < 0.5:
+                                    _human_mouse_move(page)
+                                page.evaluate("1")
+                            except Exception:
+                                pass
+                            _rdsleep(0.8, 1.5)
+                    continue
+                elif platform == "xiaohongshu":
 
                     # 默认参数在「定义时」取值：显式绑定当前 cookies，
                     # 避免以后有人在循环内改 browser_cookies 时踩晚绑定（B023）

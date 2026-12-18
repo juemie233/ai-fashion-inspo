@@ -25,6 +25,10 @@ export interface FunnelSearch {
   skipped_small?: number
   skipped_icon?: number
   urls_extracted?: number
+  notes_opened?: number
+  detail_ok?: number
+  detail_failed?: number
+  cover_fallback?: number
   batch_added?: number
   batch_skipped_existing?: number
   batch_skipped_content_dup?: number

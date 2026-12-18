@@ -28,7 +28,13 @@ from .scraper_common import (
     xhs_video_urls_from_page_state,
 )
 from .scraper_download import download_batch, download_videos, _HASHTAG_SAVED_COUNT
-from .scraper_xhs_api import note_url_of, try_fetch_blogger_notes
+from .scraper_xhs_api import (
+    XhsApiScraper,
+    note_ref_of,
+    note_url_of,
+    try_fetch_blogger_notes,
+    xhs_api_available,
+)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -589,6 +595,398 @@ def search_xiaohongshu(
         return [], funnel
     # 超额截断：多取一倍作为下载失败缓冲，由调用方按剩余需求截断
     return collected[: need_count * 2], funnel
+
+
+# ═══════════════════════════════════════════════════════════════
+#  小红书搜索模式：卡片 → 笔记引用 → 站内接口详情
+# ═══════════════════════════════════════════════════════════════
+
+
+def _card_cover_url(card, counters: dict) -> str:
+    """取卡片首张可用内容图（封面），同时累计图标/小图过滤计数。"""
+    try:
+        imgs = card.query_selector_all("img")
+    except Exception:
+        return ""
+    for img in imgs:
+        try:
+            src = img.get_attribute("src") or img.get_attribute("data-src") or ""
+        except Exception:
+            continue
+        if not src or not src.startswith("http"):
+            continue
+        if any(k in src.lower() for k in ("icon", "avatar", "logo", "favicon", "emoji")):
+            counters["icon"] = counters.get("icon", 0) + 1
+            continue
+        w = img.get_attribute("width") or ""
+        h = img.get_attribute("height") or ""
+        try:
+            if w and h and (int(w) < 100 or int(h) < 100):
+                counters["small"] = counters.get("small", 0) + 1
+                continue
+        except ValueError:
+            pass
+        return src
+    return ""
+
+
+def extract_note_refs_from_cards(
+    cards,
+    max_notes: int,
+    seen_note_ids: set[str],
+    counters: dict,
+) -> list[dict]:
+    """从搜索卡片提取笔记引用（note_id / xsec_token / xsec_source / 封面）。
+
+    搜索卡片只渲染封面，详情页才有多图与视频；这里只负责拿到可用于
+    ``XhsApiScraper.note_detail`` 的引用，并把封面作为详情失败时的兜底。
+    按 note_id 去重，保留首次出现的 token。
+    """
+    refs: list[dict] = []
+
+    def _bump(key: str) -> None:
+        counters[key] = counters.get(key, 0) + 1
+
+    for card in cards:
+        if len(refs) >= max_notes:
+            break
+        try:
+            link_el = card.query_selector("a")
+            href = (link_el.get_attribute("href") if link_el else "") or ""
+            note_url = canonical_note_url(href)
+            if not note_url:
+                _bump("non_note")
+                continue
+            note_id = note_id_of(note_url)
+            if not note_id:
+                _bump("non_note")
+                continue
+            if note_id in seen_note_ids:
+                _bump("dup_note")
+                continue
+            seen_note_ids.add(note_id)
+
+            cover_url = _card_cover_url(card, counters)
+            if cover_url:
+                _bump("with_img")
+            else:
+                _bump("without_img")
+            _, xsec_token, xsec_source = note_ref_of(note_url)
+            refs.append(
+                {
+                    "note_url": note_url,
+                    "note_id": note_id,
+                    "xsec_token": xsec_token,
+                    "xsec_source": xsec_source,
+                    "cover_url": cover_url,
+                }
+            )
+        except Exception:
+            _bump("card_error")
+            continue
+    return refs
+
+
+def collect_xhs_search_note_refs(
+    page,
+    keyword: str,
+    max_notes: int,
+    sort_type: str = "general",
+    max_scrolls: int = 10,
+) -> tuple[list[dict], dict]:
+    """打开小红书搜索页，滚动收集笔记引用（去重、上限 max_notes）。
+
+    只收集搜索卡片，不打开详情页；详情由 ``run_xhs_search_details`` 走站内接口，
+    失败时回退卡片封面。搜索页本身仍走 Playwright，和旧搜索模式同样先做风控门检。
+
+    Raises:
+        ScraperBlockedError: 搜索页被验证码/登录墙/限流拦截。
+    """
+    if page.is_closed():
+        raise RuntimeError("页面已关闭")
+
+    sort_label = SORT_LABELS.get(sort_type, sort_type)
+    url = (
+        f"https://www.xiaohongshu.com/search_result/"
+        f"?keyword={quote(keyword)}&source=web_search_result_notes&sort={sort_type}"
+    )
+    print(f"  导航到搜索页 [{sort_label}]: {keyword}")
+    page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    raise_if_xhs_blocked(page, f"关键词={keyword}")
+    try:
+        page.wait_for_selector("section.note-item", timeout=15000)
+    except Exception:
+        raise_if_xhs_blocked(page, f"关键词={keyword}（无结果卡片）")
+
+    _rdsleep(1.5, 3.5)
+    if random.random() < 0.7:
+        _human_mouse_move(page)
+
+    refs: list[dict] = []
+    seen_note_ids: set[str] = set()
+    counters: dict = {}
+    total_cards = 0
+    last_count = -1
+    no_new_count = 0
+
+    for scroll_i in range(max_scrolls):
+        cards = page.query_selector_all("section.note-item")
+        total_cards = max(total_cards, len(cards))
+        new_refs = extract_note_refs_from_cards(
+            cards,
+            max(0, max_notes - len(refs)),
+            seen_note_ids,
+            counters,
+        )
+        refs.extend(new_refs)
+        if len(refs) >= max_notes:
+            print(f"  已收集 {len(refs)} 个笔记引用，达到上限 {max_notes}")
+            break
+
+        if len(refs) == last_count:
+            no_new_count += 1
+        else:
+            no_new_count = 0
+            last_count = len(refs)
+        if no_new_count >= 2:
+            print(f"  连续 2 次无新笔记，搜索页已到底（{len(refs)} 篇）")
+            break
+
+        if random.random() < 0.6:
+            _human_mouse_move(page)
+        try:
+            human_scroll(page)
+        except Exception:
+            pass
+        _rdsleep(1.0, 2.5)
+        if scroll_i > 0 and random.random() < 0.15:
+            try:
+                page.evaluate(f"window.scrollBy(0, -{random.randint(100, 300)})")
+            except Exception:
+                pass
+            _rdsleep(0.5, 1.2)
+
+    funnel = {
+        "cards_total": total_cards,
+        "cards_with_img": counters.get("with_img", 0),
+        "cards_without_img": counters.get("without_img", 0),
+        "skipped_non_note": counters.get("non_note", 0),
+        "skipped_dup_note": counters.get("dup_note", 0),
+        "skipped_small": counters.get("small", 0),
+        "skipped_icon": counters.get("icon", 0),
+        "skipped_card_error": counters.get("card_error", 0),
+        "notes_collected": len(refs),
+        "target_notes": max_notes,
+    }
+    print(
+        f"  搜索页收集 {len(refs)} 篇笔记（卡片 {total_cards}，"
+        f"无封面 {funnel['cards_without_img']}，重复 {funnel['skipped_dup_note']}）"
+    )
+    return refs, funnel
+
+
+def run_xhs_search_details(
+    note_refs: list[dict],
+    task_id: int,
+    budget: int,
+    config: dict,
+    img_dir,
+    videos_dir,
+    today: str,
+    httpx_module,
+    browser_cookies: dict,
+    existing_url_set: set[str],
+    content_hash_set: set[str],
+) -> tuple[int, int, list[dict], dict]:
+    """逐篇拉取搜索笔记详情并入库（接口优先，失败回退卡片封面）。
+
+    接口详情失败不打开 Playwright 详情页（搜索模式避免重新触发渲染层风控）：
+    有封面则入库封面并记录 ``cover_fallback``；接口客户端整体不可用时同样逐篇
+    走封面兜底。致命风控（验证码/限流/登录墙）直接抛出停止整轮。
+
+    Returns:
+        ``(items_found, items_added, notes_log, skip_stats)``；图片与视频共享
+        ``budget`` 预算。
+    """
+    detail_delay = float(config.get("search_detail_delay", 5.0))
+    download_video = bool(config.get("download_video", True))
+    items_found = 0
+    added = 0
+    notes_log: list[dict] = []
+    skip_stats = {
+        "sk_ex": 0,
+        "sk_dup": 0,
+        "sk_h": 0,
+        "sk_n": 0,
+        "v_skipped": 0,
+        "detail_ok": 0,
+        "detail_failed": 0,
+        "cover_fallback": 0,
+        "notes_skipped": 0,
+    }
+
+    api = None
+    if xhs_api_available():
+        try:
+            api = XhsApiScraper(browser_cookies)
+        except Exception as exc:
+            print(f"  接口客户端不可用，回退卡片封面：{type(exc).__name__}: {str(exc)[:100]}")
+
+    def _close_api() -> None:
+        nonlocal api
+        if api is not None:
+            try:
+                api.close()
+            finally:
+                api = None
+
+    try:
+        for idx, ref in enumerate(note_refs, 1):
+            if added >= budget:
+                break
+            note_id = str(ref.get("note_id") or "")
+            note_url = str(ref.get("note_url") or "")
+            source_url = note_url_of({"note_id": note_id}) or note_url.split("?", 1)[0]
+            xsec_token = str(ref.get("xsec_token") or "")
+            xsec_source = str(ref.get("xsec_source") or "")
+            cover_url = str(ref.get("cover_url") or "")
+            detail: dict = {}
+            error = ""
+            detail_source = "api"
+
+            if api is not None and note_id:
+                try:
+                    detail = api.note_detail(note_id, xsec_token, xsec_source)
+                    if not (detail.get("img_urls") or detail.get("video_urls")):
+                        error = "接口详情未返回媒体"
+                        detail = {}
+                except ScraperBlockedError as exc:
+                    if exc.is_fatal:
+                        print(f"  ⛔ {exc.message}，停止本轮采集")
+                        _close_api()
+                        raise
+                    error = str(exc)
+                    detail = {}
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {str(exc)[:160]}"
+                    detail = {}
+            elif api is None:
+                error = "接口不可用"
+
+            if not detail:
+                if cover_url:
+                    detail = {
+                        "img_urls": [cover_url],
+                        "video_urls": [],
+                        "caption": "",
+                        "tags": [],
+                    }
+                    detail_source = "cover_fallback"
+                    skip_stats["detail_failed"] += 1
+                    skip_stats["cover_fallback"] += 1
+                else:
+                    skip_stats["detail_failed"] += 1
+                    skip_stats["notes_skipped"] += 1
+                    notes_log.append(
+                        {
+                            "note": source_url,
+                            "note_id": note_id,
+                            "detail_source": "skipped",
+                            "error": error or "详情无媒体且无封面",
+                            "img_count": 0,
+                            "video_count": 0,
+                            "added": 0,
+                        }
+                    )
+                    if idx < len(note_refs) and added < budget:
+                        _rdsleep(max(1.0, detail_delay - 1.0), detail_delay + 1.0)
+                    continue
+            else:
+                skip_stats["detail_ok"] += 1
+
+            caption = str(detail.get("caption") or "")
+            tags = detail.get("tags") or []
+            meta_map = {
+                source_url: {
+                    "caption": caption,
+                    "platform": "xiaohongshu",
+                    "source_kind": "search",
+                    "tags": tags,
+                    "hashtags_saved": False,
+                }
+            }
+            img_pairs = [(source_url, u) for u in detail.get("img_urls") or []]
+            video_pairs = [(source_url, u) for u in detail.get("video_urls") or []]
+            items_found += len(img_pairs) + len(video_pairs)
+
+            img_added = 0
+            if img_pairs:
+                remaining = max(0, budget - added)
+                if remaining > 0:
+                    img_added, sk_ex, sk_h, sk_n, sk_dup = download_batch(
+                        img_pairs,
+                        task_id,
+                        existing_url_set,
+                        remaining,
+                        img_dir,
+                        today,
+                        httpx_module,
+                        browser_cookies,
+                        content_hash_set,
+                        meta_map,
+                        platform="xiaohongshu",
+                    )
+                    skip_stats["sk_ex"] += sk_ex
+                    skip_stats["sk_dup"] += sk_dup
+                    skip_stats["sk_h"] += sk_h
+                    skip_stats["sk_n"] += sk_n
+                    added += img_added
+                    print(f"    [{idx}/{len(note_refs)}] 详情图片 +{img_added}")
+
+            video_added = 0
+            if video_pairs and download_video:
+                remaining = max(0, budget - added)
+                if remaining > 0:
+                    video_added, v_skipped = download_videos(
+                        video_pairs,
+                        task_id,
+                        existing_url_set,
+                        remaining,
+                        videos_dir,
+                        today,
+                        httpx_module,
+                        browser_cookies,
+                        meta_map,
+                        platform="xiaohongshu",
+                    )
+                    skip_stats["v_skipped"] += v_skipped
+                    added += video_added
+                    print(f"    [{idx}/{len(note_refs)}] 详情视频 +{video_added}")
+
+            note_log = {
+                "note": source_url,
+                "note_id": note_id,
+                "detail_source": detail_source,
+                "img_count": len(img_pairs),
+                "video_count": len(video_pairs),
+                "caption_len": len(caption),
+                "added": img_added + video_added,
+            }
+            if error:
+                note_log["error"] = error
+            if video_pairs and not download_video:
+                note_log["videos_skipped"] = len(video_pairs)
+                note_log["reason"] = "视频下载开关关闭"
+            if detail_source == "cover_fallback":
+                note_log["cover_fallback"] = True
+            notes_log.append(note_log)
+
+            if idx < len(note_refs) and added < budget:
+                _rdsleep(max(1.0, detail_delay - 1.0), detail_delay + 1.0)
+    finally:
+        _close_api()
+
+    return items_found, added, notes_log, skip_stats
 
 
 # ═══════════════════════════════════════════════════════════════

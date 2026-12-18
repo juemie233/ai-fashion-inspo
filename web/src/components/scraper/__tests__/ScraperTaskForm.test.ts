@@ -11,7 +11,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import ArcoVue, { Select } from '@arco-design/web-vue'
+import ArcoVue, { Select, Switch } from '@arco-design/web-vue'
 
 const mocks = vi.hoisted(() => ({
   clientPost: vi.fn(),
@@ -158,5 +158,23 @@ describe('ScraperTaskForm 创建校验', () => {
 
     expect(wrapper.emitted('created')).toBeTruthy()
     expect(mocks.success).toHaveBeenCalled()
+  })
+
+  it('小红书搜索显示视频开关，关闭后提交 download_video=false', async () => {
+    const wrapper = mountForm()
+    await flushPromises()
+    expect(wrapper.text()).toContain('下载视频入库')
+
+    const switches = wrapper.findAllComponents(Switch)
+    const videoSwitch = switches.at(-1)
+    expect(videoSwitch, '应渲染视频开关').toBeTruthy()
+    videoSwitch!.vm.$emit('update:modelValue', false)
+    await flushPromises()
+
+    await setKeywords(wrapper, ['穿搭'])
+    const createBtn = wrapper.findAll('button').find((b) => b.text().includes('开始采集'))
+    await createBtn!.trigger('click')
+    await flushPromises()
+    expect(lastBody().download_video).toBe(false)
   })
 })

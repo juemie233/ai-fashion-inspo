@@ -33,7 +33,7 @@
 
 import json
 import re
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 
@@ -270,6 +270,30 @@ def note_url_of(note: dict) -> str:
     """
     note_id = str(note.get("note_id") or "").strip()
     return f"{XHS_WEB_HOST}/explore/{note_id}" if note_id else ""
+
+
+def note_ref_of(note_url: str) -> tuple[str, str, str]:
+    """从笔记 URL 提取详情接口所需的 ``note_id`` / ``xsec_token`` / ``xsec_source``。
+
+    搜索结果卡片与主页卡片的 href 都可能带 ``xsec_token`` 与
+    ``xsec_source``；同一篇笔记不同入口 token 可能不同，但 note_id 稳定。
+    缺失的 query 返回空串，由调用方决定是否跳过/回退。
+
+    Args:
+        note_url: 笔记 URL（可带 query）。
+
+    Returns:
+        ``(note_id, xsec_token, xsec_source)``。
+    """
+    raw = str(note_url or "").strip()
+    if not raw:
+        return "", "", ""
+    path = urlsplit(raw).path.rstrip("/")
+    note_id = path.split("/")[-1] if path else ""
+    query = parse_qs(urlsplit(raw).query)
+    token = str((query.get("xsec_token") or [""])[0])
+    source = str((query.get("xsec_source") or [""])[0])
+    return note_id, token, source
 
 
 def parse_user_posted(payload: dict) -> tuple[list[dict], str, bool]:
@@ -513,13 +537,17 @@ class XhsApiScraper:
             _rdsleep(delay * 0.5, delay * 1.5)
         return notes
 
-    def note_detail(self, note_id: str, xsec_token: str = "") -> dict:
+    def note_detail(
+        self, note_id: str, xsec_token: str = "", xsec_source: str = ""
+    ) -> dict:
         """拉取单篇笔记详情（详情页 HTML → ``noteDetailMap`` → 详情字典）。
 
         Args:
             note_id: 笔记 ID。
             xsec_token: 笔记 token（``user_posted`` 返回；缺失时多数笔记会被
                 重定向到错误页）。
+            xsec_source: token 的来源（``pc_user`` / ``pc_search`` 等）；
+                缺省沿用 ``pc_user``（博主模式旧行为）。
 
         Returns:
             与 ``extract_note_detail`` 同形的详情字典。
@@ -532,7 +560,7 @@ class XhsApiScraper:
         if xsec_token:
             url = (
                 f"{url}?xsec_token={quote(xsec_token, safe='')}"
-                f"&xsec_source={XHS_XSEC_SOURCE}"
+                f"&xsec_source={quote(xsec_source or XHS_XSEC_SOURCE, safe='')}"
             )
         resp = self._request("GET", url, headers=_html_headers())
         if "/explore/" not in str(resp.url):

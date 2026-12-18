@@ -156,6 +156,10 @@ const funnelStages = computed(() => {
             <a-tag size="small">#{{ psi + 1 }}</a-tag>
             <strong>{{ ps.keyword }}</strong>
             <span class="funnel-ps-sort">{{ sortLabel(ps.sort_type) }}</span>
+            <span v-if="ps.notes_opened !== undefined" class="funnel-ps-sort">
+              详情 {{ ps.detail_ok ?? 0 }}/{{ ps.notes_opened }} · 封面兜底
+              {{ ps.cover_fallback ?? 0 }}
+            </span>
             <a-tag v-if="ps.error" color="red" size="small">{{ ps.error }}</a-tag>
           </div>
           <div v-if="!ps.error" class="funnel-bars funnel-bars-sm">

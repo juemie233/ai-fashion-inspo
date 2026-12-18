@@ -61,8 +61,14 @@ const formMaxNotes = ref(30)
 const formCdp = ref(true)
 const formCdpPort = ref(9222)
 const formSortMode = ref('general') // general | latest | popular（仅小红书搜索生效）
-/** 抖音任务级视频下载开关（默认开启；关闭后仅采图片素材） */
+/** 视频下载开关：抖音全模式 + 小红书搜索模式（默认开启；关闭后仅采图片素材） */
 const formDownloadVideo = ref(true)
+
+const showVideoSwitch = computed(
+  () =>
+    formPlatform.value === 'douyin' ||
+    (formPlatform.value === 'xiaohongshu' && formMode.value === 'search'),
+)
 
 // 历史关键词：来自已完成采集任务（最近使用优先去重），供下拉选择
 const historyKeywords = ref<string[]>([])
@@ -254,8 +260,8 @@ async function createTask() {
     // CDP 端口：小红书固定使用；抖音开启后同样走 CDP 完整通道
     // （图集/视频/正文），关闭则由后端回退独立浏览器降级路径（仅封面图）
     config.cdp_port = formCdp.value ? formCdpPort.value : null
-    // 抖音任务级视频下载开关：默认开启（省流量不传 false 字段）
-    if (formPlatform.value === 'douyin' && !formDownloadVideo.value) {
+    // 视频下载开关：默认开启（省流量不传 true，关闭时显式传 false）
+    if (showVideoSwitch.value && !formDownloadVideo.value) {
       config.download_video = false
     }
     await apiClient.post('/scraper/tasks', config)
@@ -426,14 +432,22 @@ async function createTask() {
           chromeStatus.detail
         }}</span>
       </a-form-item>
-      <a-form-item v-if="formPlatform === 'douyin'" label="视频">
+      <a-form-item v-if="showVideoSwitch" label="视频">
         <a-switch v-model="formDownloadVideo" />
         <span style="margin-left: 8px; font-size: 12px; color: var(--ink-3)">{{
           formDownloadVideo
-            ? '下载视频入库（mp4 + 首帧缩略图，单条 ≤50MB）'
+            ? `下载视频入库（mp4 + 首帧缩略图，单条 ≤${formPlatform === 'douyin' ? 50 : 100}MB）`
             : '跳过视频，仅采集图片素材'
         }}</span>
       </a-form-item>
+      <a-alert
+        v-if="formPlatform === 'xiaohongshu' && formMode === 'search'"
+        type="info"
+        style="margin-bottom: 12px"
+      >
+        小红书搜索会先收集笔记并走站内接口取详情（轮播图、视频、正文）；单篇接口失败保留卡片封面，详情请求间隔约
+        4~6 秒。
+      </a-alert>
       <a-alert v-if="formPlatform === 'douyin' && formCdp" type="info" style="margin-bottom: 12px">
         抖音走 CDP 完整通道：请启动调试
         Chrome，首次采集需在弹出的页面中扫码登录抖音；图集多图、视频与正文将一并入库。

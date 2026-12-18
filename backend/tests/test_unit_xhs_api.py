@@ -128,6 +128,22 @@ def test_user_id_of(url, expected):
     assert api.user_id_of(url) == expected
 
 
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (
+            "https://www.xiaohongshu.com/explore/abc123?xsec_token=T1&xsec_source=pc_search",
+            ("abc123", "T1", "pc_search"),
+        ),
+        ("/explore/abc123?xsec_source=pc_user", ("abc123", "", "pc_user")),
+        ("", ("", "", "")),
+    ],
+)
+def test_note_ref_of_extracts_note_id_and_token(url, expected):
+    """搜索卡片引用 → 详情接口参数：note_id / token / source 都要保留。"""
+    assert api.note_ref_of(url) == expected
+
+
 # ═══════════════════════════════════════════════════════════════
 #  cookie_dict
 # ═══════════════════════════════════════════════════════════════
@@ -496,6 +512,23 @@ def test_note_detail_parses_html():
     detail = scraper.note_detail("6aa4118000000000120248ca", "TOK")
     assert len(detail["img_urls"]) == 2
     assert detail["tags"] == ["ootd", "穿搭技巧"]
+    scraper.close()
+
+
+@requires_xhshow
+def test_note_detail_preserves_search_xsec_source():
+    """搜索入口拿到的 token 要按 pc_search 请求，不能硬写死 pc_user。"""
+    scraper = _make_scraper()
+    seen_urls: list[str] = []
+
+    def fake_request(method, url, headers):
+        seen_urls.append(url)
+        return _resp(_detail_html())
+
+    scraper._request = fake_request
+    scraper.note_detail("6aa4118000000000120248ca", "TOK", "pc_search")
+    assert "xsec_source=pc_search" in seen_urls[0]
+    assert "xsec_token=TOK" in seen_urls[0]
     scraper.close()
 
 
