@@ -86,7 +86,7 @@ const cropOpen = defineModel<boolean>('cropOpen', { required: true })
   right: 20px;
   z-index: 2;
   border-radius: 2px;
-  background: rgba(250, 249, 244, 0.94);
+  background: var(--glass);
   border: 1px solid var(--line-strong);
   box-shadow: none;
 }
@@ -109,8 +109,8 @@ const cropOpen = defineModel<boolean>('cropOpen', { required: true })
   padding: 2px 8px;
   border: 1px solid var(--seal, #c0392b);
   border-radius: 2px;
-  background: rgb(250 249 244 / 92%);
-  color: var(--seal, #c0392b);
+  background: var(--glass);
+  color: var(--seal, var(--seal));
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;

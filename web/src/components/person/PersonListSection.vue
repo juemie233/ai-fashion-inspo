@@ -577,7 +577,7 @@ function handleExpandedChange(keys: Array<string | number>) {
   gap: 8px;
   padding: 6px 10px;
   margin: 0 8px 8px 0;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   cursor: pointer;
   transition: all 0.15s;
@@ -619,7 +619,7 @@ function handleExpandedChange(keys: Array<string | number>) {
 }
 .group-expand-hint {
   font-size: 11px;
-  color: #c0c4cc;
+  color: var(--ink-3);
   margin-top: 4px;
 }
 

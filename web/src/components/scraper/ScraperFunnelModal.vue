@@ -254,7 +254,7 @@ const funnelStages = computed(() => {
   color: var(--ink);
   margin-bottom: 10px;
   padding-bottom: 6px;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--line);
 }
 .funnel-bars {
   display: flex;
@@ -308,7 +308,7 @@ const funnelStages = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 .funnel-bar-final {
-  border-top: 1px dashed #e0e0e0;
+  border-top: 1px dashed var(--line);
   padding-top: 4px;
   margin-top: 2px;
 }

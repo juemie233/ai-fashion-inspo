@@ -973,7 +973,7 @@ onMounted(() => {
   justify-content: center;
   min-height: 420px;
   background: var(--sheet);
-  border: 1px dashed #e5e7eb;
+  border: 1px dashed var(--line);
   border-radius: var(--radius-md);
 }
 /* 分类节点（一级）的收藏夹卡片墙：像抖音的收藏夹列表，而不是混合素材墙 */
@@ -991,7 +991,7 @@ onMounted(() => {
   gap: 12px;
 }
 .folder-card {
-  border: 1px solid #e5e6eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   overflow: hidden;
   cursor: pointer;
@@ -1088,7 +1088,7 @@ onMounted(() => {
   padding: 8px 12px;
   margin-bottom: 8px;
   background: var(--sheet-2);
-  border: 1px solid #ffd591;
+  border: 1px solid var(--warning-border);
   border-radius: var(--radius-md);
   font-size: 13px;
 }

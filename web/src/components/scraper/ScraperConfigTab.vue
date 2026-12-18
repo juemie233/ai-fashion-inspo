@@ -222,7 +222,7 @@ function verifyBadge(cs: CookieStatus): { text: string; color: string } | null {
   font-size: 14px;
 }
 .tombstone-body {
-  border-top: 1px solid #eee;
+  border-top: 1px solid var(--line);
   margin-top: 8px;
 }
 </style>

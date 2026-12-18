@@ -285,7 +285,7 @@ function doMerge(target: 'tag_a' | 'tag_b') {
 }
 .cmp-img-box {
   height: 320px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--sheet-2);
   display: flex;

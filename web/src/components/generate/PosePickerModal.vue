@@ -419,7 +419,7 @@ function confirmMulti(): void {
   text-align: center;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 767px) {
   .pose-grid {
     grid-template-columns: repeat(3, 1fr);
   }

@@ -74,7 +74,7 @@ defineEmits<{
 }
 
 .photo-set-card {
-  border: 1px solid #eef1f6;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--sheet);
@@ -84,7 +84,7 @@ defineEmits<{
   position: relative;
   aspect-ratio: 3 / 4;
   cursor: pointer;
-  background: #f3f5f9;
+  background: var(--neutral-soft);
   display: flex;
   align-items: center;
   justify-content: center;

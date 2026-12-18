@@ -225,7 +225,7 @@ onMounted(() => {
   color: var(--ink-3);
 }
 .diff-row {
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px;
   margin-bottom: 10px;
@@ -240,7 +240,7 @@ onMounted(() => {
 }
 .diff-table th,
 .diff-table td {
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--line);
   padding: 6px 8px;
   text-align: left;
 }

@@ -25,14 +25,35 @@ import {
   IconBarChart,
   IconBookmark,
   IconStar,
+  IconMoonFill,
+  IconSun,
 } from '@arco-design/web-vue/es/icon'
 import SchemaVersionBanner from './SchemaVersionBanner.vue'
 import { useUiStore } from '@/stores/ui'
 import { connectTaskWebSocket } from '@/composables/useWebSocket'
+import type { ThemeMode } from '@/utils/theme'
+import { SHELL_COMPACT_MEDIA_QUERY } from '@/constants/breakpoints'
 
 const route = useRoute()
 const uiStore = useUiStore()
-const { wsConnected } = storeToRefs(uiStore)
+const { wsConnected, themeMode, resolvedTheme } = storeToRefs(uiStore)
+
+const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+  { value: 'system', label: '跟随系统' },
+]
+
+const themeMenuLabel = computed(
+  () => THEME_OPTIONS.find((item) => item.value === themeMode.value)?.label ?? '跟随系统',
+)
+
+function handleThemeSelect(value: unknown) {
+  if (typeof value !== 'string') return
+  if (THEME_OPTIONS.some((option) => option.value === value)) {
+    uiStore.setThemeMode(value as ThemeMode)
+  }
+}
 
 // 应用启动即建立全局 WebSocket 连接（任务进度推送；断线自动重连，
 // 断开期间各页面自动降级为轮询）
@@ -40,15 +61,12 @@ connectTaskWebSocket()
 
 // ── 平板适配：≤1024px 侧边栏收为图标栏 ──
 
-/** 与 AppLayout 样式中的 @media (max-width: 1024px) 断点保持一致 */
-const COMPACT_MEDIA_QUERY = '(max-width: 1024px)'
-
 /** 侧边栏图标栏宽度，需与样式里的 64px 一致 */
 const COMPACT_SIDEBAR_WIDTH = 64
 
 /** 是否处于平板/窄屏宽度；初始值同步读取，避免首帧先渲染宽侧栏再收起 */
 const isCompact = ref(
-  typeof window !== 'undefined' && window.matchMedia(COMPACT_MEDIA_QUERY).matches,
+  typeof window !== 'undefined' && window.matchMedia(SHELL_COMPACT_MEDIA_QUERY).matches,
 )
 
 let compactQuery: MediaQueryList | null = null
@@ -58,7 +76,7 @@ function handleCompactChange(event: MediaQueryListEvent) {
 }
 
 onMounted(() => {
-  compactQuery = window.matchMedia(COMPACT_MEDIA_QUERY)
+  compactQuery = window.matchMedia(SHELL_COMPACT_MEDIA_QUERY)
   isCompact.value = compactQuery.matches
   compactQuery.addEventListener('change', handleCompactChange)
 })
@@ -132,6 +150,28 @@ const currentSection = computed(() => (route.meta.title as string) || '工作台
           <span class="running-section">{{ currentSection }}</span>
         </span>
         <span class="running-meta">
+          <a-dropdown trigger="click" @select="handleThemeSelect">
+            <a-button
+              size="mini"
+              type="text"
+              class="theme-toggle"
+              :aria-label="`切换主题，当前：${themeMenuLabel}`"
+              :title="`主题：${themeMenuLabel}`"
+            >
+              <template #icon>
+                <IconMoonFill v-if="resolvedTheme === 'dark'" />
+                <IconSun v-else />
+              </template>
+            </a-button>
+            <template #content>
+              <a-doption v-for="option in THEME_OPTIONS" :key="option.value" :value="option.value">
+                <span class="theme-option">
+                  <span>{{ option.label }}</span>
+                  <span v-if="themeMode === option.value" aria-hidden="true">✓</span>
+                </span>
+              </a-doption>
+            </template>
+          </a-dropdown>
           <span class="running-status" :class="wsConnected ? 'is-connected' : 'is-disconnected'">
             <span class="ws-dot" />
             <span class="ws-label">{{ wsConnected ? '实时同步' : '轮询降级' }}</span>
@@ -195,8 +235,8 @@ const currentSection = computed(() => (route.meta.title as string) || '工作台
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--seal);
-  color: var(--sheet);
+  background: var(--seal-fill);
+  color: var(--on-accent);
   font-size: 22px;
   font-weight: 600;
   line-height: 1;
@@ -337,6 +377,22 @@ const currentSection = computed(() => (route.meta.title as string) || '工作台
   border-left: 1px solid var(--line);
 }
 
+.theme-toggle {
+  color: var(--ink-2);
+}
+
+.theme-toggle:hover {
+  color: var(--ink);
+}
+
+.theme-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-width: 90px;
+}
+
 .ws-dot {
   width: 6px;
   height: 6px;
@@ -353,7 +409,7 @@ const currentSection = computed(() => (route.meta.title as string) || '工作台
 }
 
 /* ── 平板 / 窄屏：索引脊收成 64px 图标栏 ──
-   断点与脚本里的 COMPACT_MEDIA_QUERY 一致。 */
+   断点与脚本里的 SHELL_COMPACT_MEDIA_QUERY 一致。 */
 @media (max-width: 1024px) {
   .sidebar {
     width: 64px;

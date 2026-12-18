@@ -536,7 +536,7 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 999;
-  background: rgba(99, 102, 241, 0.15);
+  background: var(--pine-soft);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -544,7 +544,7 @@ onUnmounted(() => {
 
 .drag-hint {
   text-align: center;
-  color: #4338ca;
+  color: var(--pine);
 }
 
 .drag-icon {
@@ -577,7 +577,7 @@ onUnmounted(() => {
 
 /* 拖拽覆盖层：纸面 + 墨线，不用紫色渐变毛玻璃 */
 .drag-overlay {
-  background: rgba(239, 237, 230, 0.82);
+  background: var(--glass);
   backdrop-filter: none;
 }
 

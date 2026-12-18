@@ -1253,7 +1253,7 @@ function favoriteLabel(f: NearDuplicateFile): string {
   word-break: break-all;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .dup-compare {
     flex-direction: column;
   }

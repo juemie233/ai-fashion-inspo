@@ -363,8 +363,8 @@ function onOpenModeChange() {
 }
 
 .filter-bar :deep(.arco-radio-button.arco-radio-checked) {
-  background: var(--ink);
-  color: var(--sheet);
+  background: var(--pine-fill);
+  color: var(--on-accent);
 }
 
 /* 主色调色板：方形色票，选中用墨色描边 */

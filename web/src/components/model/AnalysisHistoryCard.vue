@@ -731,8 +731,8 @@ const columns = computed<TableColumnData[]>(() => [
   gap: 8px;
   padding: 8px 12px;
   margin-bottom: 8px;
-  background: #f0f7ff;
-  border: 1px solid #d0e3ff;
+  background: var(--info-soft);
+  border: 1px solid var(--info-border);
   border-radius: var(--radius-sm);
   font-size: 13px;
 }

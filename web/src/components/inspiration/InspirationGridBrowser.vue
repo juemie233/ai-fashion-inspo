@@ -202,7 +202,7 @@ function previewPath(item: GridBrowserItem): string {
 .grid-header {
   margin-bottom: 12px;
   padding-bottom: 8px;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--line);
   position: sticky;
   top: 0;
   background: var(--sheet);
@@ -232,8 +232,8 @@ function previewPath(item: GridBrowserItem): string {
   align-items: center;
   padding: 6px 10px;
   margin-bottom: 10px;
-  background: #f0f6ff;
-  border: 1px solid #c8dfff;
+  background: var(--info-soft);
+  border: 1px solid var(--info-border);
   border-radius: var(--radius-sm);
   gap: 8px;
   flex-wrap: wrap;
@@ -256,7 +256,7 @@ function previewPath(item: GridBrowserItem): string {
   cursor: pointer;
   border-radius: var(--radius-sm);
   background: var(--sheet);
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--line);
   padding: 3px;
 }
 
@@ -285,13 +285,13 @@ function previewPath(item: GridBrowserItem): string {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ccc;
+  color: var(--ink-3);
   font-size: 12px;
 }
 
 /* 多选勾选：与操作按钮一起常显在图片下方按钮区 */
 .card-checkbox {
-  background: rgba(255, 255, 255, 0.9);
+  background: var(--glass);
   border-radius: var(--radius-sm);
   padding: 2px;
 }
@@ -309,7 +309,7 @@ function previewPath(item: GridBrowserItem): string {
 .card-selected-mask {
   position: absolute;
   inset: 0;
-  border: 2px solid #3b82f6;
+  border: 2px solid var(--pine);
   background: rgba(59, 130, 246, 0.15);
   border-radius: var(--radius-sm);
   pointer-events: none;

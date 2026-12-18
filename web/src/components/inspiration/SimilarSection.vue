@@ -120,7 +120,7 @@ const batchTagNamesModel = computed<string[]>({
 <style scoped>
 .similar-section {
   margin-top: 32px;
-  border-top: 1px solid var(--color-border-2, #eee);
+  border-top: 1px solid var(--color-border-2, var(--line));
   padding-top: 16px;
 }
 
@@ -143,7 +143,7 @@ const batchTagNamesModel = computed<string[]>({
 
 /* 加载失败用警示色，避免与「暂无相似素材」的灰提示混淆 */
 .failed-hint {
-  color: #d4380d;
+  color: var(--seal);
 }
 
 .similar-count {
@@ -158,7 +158,7 @@ const batchTagNamesModel = computed<string[]>({
   margin-bottom: 12px;
   padding: 10px 12px;
   background: var(--seal-soft);
-  border: 1px solid #f0d6dc;
+  border: 1px solid var(--danger-border);
   border-radius: var(--radius-md);
   flex-wrap: wrap;
 }
@@ -177,7 +177,7 @@ const batchTagNamesModel = computed<string[]>({
   break-inside: avoid;
   margin-bottom: 12px;
 }
-@media (max-width: 1200px) {
+@media (max-width: 1024px) {
   .similar-grid {
     column-count: 4;
   }

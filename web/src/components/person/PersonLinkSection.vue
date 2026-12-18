@@ -206,7 +206,7 @@ async function removePerson(person: PersonBrief) {
   align-items: center;
   gap: 6px;
   padding: 3px 8px 3px 6px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--sheet-2);
 }

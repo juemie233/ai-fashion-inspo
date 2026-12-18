@@ -245,7 +245,7 @@ const refOptions = computed(() =>
   gap: 10px;
 }
 .cmp-pane {
-  border: 1px solid #e5e6eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--sheet-2);
@@ -258,7 +258,7 @@ const refOptions = computed(() =>
   font-size: 12px;
   color: var(--ink-2);
   background: var(--sheet);
-  border-bottom: 1px solid #e5e6eb;
+  border-bottom: 1px solid var(--line);
 }
 .cmp-file {
   color: var(--ink-3);
@@ -285,7 +285,7 @@ const refOptions = computed(() =>
   position: relative;
   height: 62vh;
   height: 62dvh;
-  border: 1px solid #e5e6eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--sheet-2);
   overflow: hidden;

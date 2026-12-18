@@ -193,7 +193,7 @@ function patchFilters(patch: Partial<GenerationHistoryQuery>): void {
   flex: 1;
   height: 6px;
   border-radius: 3px;
-  background: #e5e6eb;
+  background: var(--sheet-2);
   overflow: hidden;
 }
 

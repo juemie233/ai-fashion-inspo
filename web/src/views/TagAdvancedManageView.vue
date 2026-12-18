@@ -113,7 +113,7 @@ const currentPanel = computed(() => PANELS[activeTab.value])
   width: 120px;
   flex-shrink: 0;
   background: var(--sheet);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 8px 0;
   overflow-y: auto;
@@ -140,7 +140,7 @@ const currentPanel = computed(() => PANELS[activeTab.value])
   flex: 1;
   min-width: 0;
   background: var(--sheet);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 16px;
   overflow-y: auto;

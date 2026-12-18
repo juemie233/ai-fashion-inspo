@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   batchQualityCheck: vi.fn(),
   updateQualityStatus: vi.fn(),
   createCollection: vi.fn(),
+  toggleFavorite: vi.fn(),
   routerReplace: vi.fn(),
   routerPush: vi.fn(),
   routeQuery: {} as Record<string, string>,
@@ -43,6 +44,7 @@ vi.mock('@/api/inspirations', async () => {
     updateInspiration: mocks.updateInspiration,
     batchQualityCheck: mocks.batchQualityCheck,
     updateQualityStatus: mocks.updateQualityStatus,
+    toggleFavorite: mocks.toggleFavorite,
     deleteInspiration: vi.fn(),
     batchDeleteInspirations: vi.fn(),
     restoreInspirations: vi.fn(),
@@ -266,5 +268,53 @@ describe('HomeView 交互路径', () => {
 
     // 页面结构仍在（标题渲染），错误由 store 的 error 状态承载
     expect(wrapper.text()).toContain('素材库')
+  })
+
+  it('主画廊方向键移动焦点，F 收藏当前素材', async () => {
+    const items = [ITEM, { ...ITEM, id: 'i2' }, { ...ITEM, id: 'i3' }]
+    mocks.fetchInspirations.mockResolvedValue({ items, total: 3, page: 1, size: 40 })
+    mocks.toggleFavorite.mockResolvedValue({ ...ITEM, id: 'i2', is_favorite: true })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const first = wrapper.find('.masonry-cell[data-insp-id="i1"] .card-hit')
+    const second = wrapper.find('.masonry-cell[data-insp-id="i2"] .card-hit')
+    expect(first.attributes('tabindex')).toBe('0')
+    expect(second.attributes('tabindex')).toBe('-1')
+
+    await first.trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.find('.masonry-cell[data-insp-id="i2"] .card-hit').attributes('tabindex')).toBe(
+      '0',
+    )
+    expect(wrapper.find('.masonry-cell[data-insp-id="i1"] .card-hit').attributes('tabindex')).toBe(
+      '-1',
+    )
+
+    await second.trigger('keydown', { key: 'f' })
+    await flushPromises()
+    expect(mocks.toggleFavorite).toHaveBeenCalledWith('i2', true)
+    wrapper.unmount()
+  })
+
+  it('? 打开快捷键帮助', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.find('.home-page').trigger('keydown', { key: '?' })
+    await flushPromises()
+    expect(document.body.textContent).toContain('显示本快捷键帮助')
+    wrapper.unmount()
+  })
+
+  it('Esc 退出批量选择', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const batchBtn = wrapper.findAll('button').find((b) => b.text() === '批量选择')
+    await batchBtn!.trigger('click')
+    expect(wrapper.find('.batch-bar').exists()).toBe(true)
+    await wrapper.find('.home-page').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.batch-bar').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

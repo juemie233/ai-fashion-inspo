@@ -104,7 +104,7 @@ function onUrlInput(value: string | null) {
 .upload-zone {
   padding: 48px 32px 36px;
   background: var(--sheet);
-  border: 2px dashed #d1d5db;
+  border: 2px dashed var(--line-strong);
   border-radius: var(--radius-lg);
   text-align: center;
   transition:
@@ -113,7 +113,7 @@ function onUrlInput(value: string | null) {
 }
 
 .upload-zone:hover {
-  border-color: #818cf8;
+  border-color: var(--pine);
   background: var(--sheet-2);
 }
 
@@ -156,7 +156,7 @@ function onUrlInput(value: string | null) {
 .upload-formats {
   margin: 0 0 20px;
   font-size: 12px;
-  color: #c4c4c4;
+  color: var(--ink-3);
 }
 
 .upload-actions {

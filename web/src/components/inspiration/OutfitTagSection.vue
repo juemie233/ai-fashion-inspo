@@ -122,7 +122,7 @@ function onOutfitEnter(e: KeyboardEvent) {
 
 <style scoped>
 .outfit-tags-section {
-  border: 1px solid #f0d6dc;
+  border: 1px solid var(--danger-border);
   border-radius: var(--radius-md);
   padding: 12px;
   margin-bottom: 20px;

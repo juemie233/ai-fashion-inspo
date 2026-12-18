@@ -187,7 +187,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   padding: 2px 10px;
   border: 1px solid var(--seal, #c0392b);
   border-radius: 2px;
-  color: var(--seal, #c0392b);
+  color: var(--seal, var(--seal));
   font-size: 13px;
   font-weight: 600;
 }

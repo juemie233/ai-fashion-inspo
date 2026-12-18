@@ -67,3 +67,37 @@ describe('ui store —— 原有状态不受影响', () => {
     expect(store.analyzingCount).toBe(3)
   })
 })
+
+describe('ui store —— 主题模式', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+    document.body.removeAttribute('arco-theme')
+    document.documentElement.removeAttribute('data-theme')
+  })
+
+  it('默认跟随系统，切换后持久化并写入 DOM', () => {
+    const store = useUiStore()
+    expect(store.themeMode).toBe('system')
+
+    store.setThemeMode('dark')
+    expect(localStorage.getItem('theme-mode')).toBe('dark')
+    expect(store.themeMode).toBe('dark')
+    expect(store.resolvedTheme).toBe('dark')
+    expect(document.body.getAttribute('arco-theme')).toBe('dark')
+
+    store.setThemeMode('light')
+    expect(localStorage.getItem('theme-mode')).toBe('light')
+    expect(store.resolvedTheme).toBe('light')
+    expect(document.body.hasAttribute('arco-theme')).toBe(false)
+  })
+
+  it('initTheme 应用已持久化的主题', () => {
+    localStorage.setItem('theme-mode', 'dark')
+    const store = useUiStore()
+    store.initTheme()
+    expect(store.resolvedTheme).toBe('dark')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(document.body.getAttribute('arco-theme')).toBe('dark')
+  })
+})

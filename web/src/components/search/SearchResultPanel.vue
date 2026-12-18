@@ -235,9 +235,9 @@ const sortModeModel = computed({
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #8b5cf6;
-  background: #f5f3ff;
-  border: 1px solid #ddd6fe;
+  color: var(--violet);
+  background: var(--violet-soft);
+  border: 1px solid var(--line) 6fe;
   border-radius: var(--radius-sm);
   padding: 4px 10px;
 }
@@ -247,7 +247,7 @@ const sortModeModel = computed({
   height: 40px;
   object-fit: cover;
   border-radius: var(--radius-sm);
-  border: 1px solid #ddd;
+  border: 1px solid var(--line);
 }
 
 .vector-limit-hint {

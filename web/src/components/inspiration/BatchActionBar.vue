@@ -304,12 +304,12 @@ function confirmEdit() {
   padding: 8px 12px;
   margin-bottom: 8px;
   background: var(--sheet-2);
-  border: 1px solid #c8d8f5;
+  border: 1px solid var(--info-border);
   border-radius: var(--radius-md);
 }
 .batch-count {
   font-size: 13px;
-  color: #2d5b9a;
+  color: var(--pine);
   font-weight: 500;
 }
 </style>

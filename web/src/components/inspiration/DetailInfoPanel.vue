@@ -349,7 +349,7 @@ function groupedTags(): Record<string, InspirationTagOut[]> {
 
 .rating-value {
   font-size: 12px;
-  color: #b57914;
+  color: var(--amber);
   font-weight: 600;
 }
 
@@ -513,7 +513,7 @@ function groupedTags(): Record<string, InspirationTagOut[]> {
 }
 
 .info-actions :deep(.arco-btn-primary:not(.arco-btn-status-danger)) {
-  background: var(--pine);
+  background: var(--pine-fill);
   border-color: var(--pine);
 }
 

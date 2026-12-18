@@ -159,9 +159,9 @@ function close() {
 .run-history-table {
   width: 100%;
   overflow-x: auto;
-  color: #1c201e;
-  background: #faf9f4;
-  border: 1px solid #d9d7cd;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid var(--line);
   border-radius: 2px;
 }
 
@@ -171,28 +171,28 @@ function close() {
   border-collapse: separate;
   border-spacing: 0;
   table-layout: fixed;
-  color: #1c201e;
-  background: #faf9f4;
+  color: var(--ink);
+  background: var(--sheet);
   font-size: 14px;
 }
 
 .run-table th {
-  color: #4f534d !important;
-  background: #f4f2ea !important;
+  color: var(--ink-2) !important;
+  background: var(--sheet-2) !important;
   font-weight: 500;
   text-align: left;
 }
 
 .run-table td {
-  color: #1c201e !important;
-  background: #faf9f4 !important;
+  color: var(--ink) !important;
+  background: var(--sheet) !important;
   text-align: left;
 }
 
 .run-table th,
 .run-table td {
   padding: 10px 12px;
-  border-bottom: 1px solid #d9d7cd;
+  border-bottom: 1px solid var(--line);
   vertical-align: middle;
   line-height: 1.5;
 }
@@ -202,7 +202,7 @@ function close() {
 }
 
 .run-table tbody tr:hover td {
-  background: #f6f4ed !important;
+  background: var(--row-hover) !important;
 }
 
 .col-attempt {
@@ -260,6 +260,6 @@ function close() {
   justify-content: center;
   gap: 10px;
   padding: 32px 0;
-  color: #4f534d;
+  color: var(--ink-2);
 }
 </style>

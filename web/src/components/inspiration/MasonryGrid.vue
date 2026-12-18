@@ -41,6 +41,8 @@ const props = withDefaults(
     showViewButton?: boolean
     /** 定位模式：这些素材 id 高亮（金色描边），列表加载后自动滚动到首个目标 */
     focusedIds?: string[]
+    /** 主画廊键盘导航：启用 roving tabindex + 方向键/Home/End/F 快捷键 */
+    keyboardNav?: boolean
   }>(),
   {
     loading: false,
@@ -58,6 +60,7 @@ const props = withDefaults(
     hoverZoom: false,
     showViewButton: false,
     focusedIds: () => [],
+    keyboardNav: false,
   },
 )
 
@@ -69,6 +72,11 @@ const emit = defineEmits<{
   (e: 'toggleSelect', id: string): void
 }>()
 
+/** 网格根节点：键盘事件与焦点查询的作用域 */
+const gridRef = ref<HTMLElement | null>(null)
+/** 当前活动卡片（roving tabindex 的唯一 0 项） */
+const activeId = ref<string | null>(null)
+
 // ── 响应式列数：断点统一由 constants/gridDensity 提供 ──
 
 const colCount = ref(4)
@@ -78,6 +86,90 @@ function updateColCount() {
 }
 
 watch(() => props.density, updateColCount)
+
+/** 列表变化后保证活动卡片仍存在；首次加载默认第一张为 Tab 入口 */
+watch(
+  () => props.items.map((item) => item.id),
+  (ids) => {
+    if (!props.keyboardNav) return
+    if (!activeId.value || !ids.includes(activeId.value)) {
+      activeId.value = ids[0] ?? null
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.keyboardNav,
+  (enabled) => {
+    if (!enabled) {
+      activeId.value = null
+      return
+    }
+    if (!activeId.value || !props.items.some((item) => item.id === activeId.value)) {
+      activeId.value = props.items[0]?.id ?? null
+    }
+  },
+)
+
+function cellForId(id: string): HTMLElement | null {
+  const root = gridRef.value
+  if (!root) return null
+  for (const cell of root.querySelectorAll<HTMLElement>('.masonry-cell[data-insp-id]')) {
+    if (cell.dataset.inspId === id) return cell
+  }
+  return null
+}
+
+function focusCard(id: string) {
+  activeId.value = id
+  const cell = cellForId(id)
+  if (!cell) return
+  const hit = cell.querySelector<HTMLElement>('.card-hit')
+  hit?.focus({ preventScroll: true })
+  if (typeof cell.scrollIntoView === 'function') {
+    cell.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+}
+
+function handleGridKeydown(event: KeyboardEvent) {
+  if (!props.keyboardNav || event.defaultPrevented) return
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  const target = event.target as HTMLElement | null
+  if (!target?.closest('.card-hit')) return
+  const cell = target.closest<HTMLElement>('.masonry-cell[data-insp-id]')
+  const currentId = cell?.dataset.inspId ?? activeId.value
+  if (!currentId) return
+  const index = props.items.findIndex((item) => item.id === currentId)
+  if (index < 0) return
+
+  const key = event.key
+  if (key === 'f' || key === 'F') {
+    event.preventDefault()
+    emit('toggleFavorite', currentId)
+    return
+  }
+
+  let nextIndex: number | null = null
+  if (key === 'ArrowLeft') nextIndex = index - 1
+  else if (key === 'ArrowRight') nextIndex = index + 1
+  else if (key === 'ArrowUp') nextIndex = index - colCount.value
+  else if (key === 'ArrowDown') nextIndex = index + colCount.value
+  else if (key === 'Home') nextIndex = 0
+  else if (key === 'End') nextIndex = props.items.length - 1
+  if (nextIndex === null) return
+  event.preventDefault()
+  const clamped = Math.max(0, Math.min(props.items.length - 1, nextIndex))
+  const next = props.items[clamped]
+  if (next) focusCard(next.id)
+}
+
+function handleGridFocusIn(event: FocusEvent) {
+  if (!props.keyboardNav) return
+  const target = event.target as HTMLElement | null
+  const cell = target?.closest<HTMLElement>('.masonry-cell[data-insp-id]')
+  if (cell?.dataset.inspId) activeId.value = cell.dataset.inspId
+}
 
 onMounted(() => {
   updateColCount()
@@ -113,10 +205,13 @@ watch(
 <template>
   <div class="masonry-container">
     <div
+      ref="gridRef"
       class="masonry-grid"
       :class="'density-' + (density || DEFAULT_GRID_DENSITY)"
       role="list"
       aria-label="素材列表"
+      @keydown="handleGridKeydown"
+      @focusin="handleGridFocusIn"
     >
       <div v-for="(col, ci) in columns" :key="ci" class="masonry-column">
         <div
@@ -140,6 +235,7 @@ watch(
             :show-rating="showRating"
             :hover-zoom="hoverZoom"
             :show-view-button="showViewButton"
+            :tab-index="keyboardNav ? (activeId === item.id ? 0 : -1) : undefined"
             @delete="emit('delete', item.id)"
             @toggle-favorite="emit('toggleFavorite', item.id)"
             @rate="(v: number) => emit('rate', item.id, v)"
@@ -219,8 +315,8 @@ watch(
   z-index: 5;
   padding: 2px 8px;
   border-radius: var(--radius-md);
-  background: var(--amber);
-  color: #fff;
+  background: var(--amber-fill);
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
   line-height: 1.6;
@@ -288,8 +384,8 @@ watch(
   left: 6px;
   padding: 1px 6px;
   border-radius: 2px;
-  background: var(--pine);
-  color: var(--sheet);
+  background: var(--pine-fill);
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 500;
 }

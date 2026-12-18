@@ -276,7 +276,7 @@ async function clearAvatar() {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--pine);
+  background: var(--pine-fill);
   color: #fff;
   font-size: 12px;
   line-height: 18px;
@@ -317,6 +317,6 @@ async function clearAvatar() {
   height: 96px;
   border-radius: 50%;
   object-fit: cover;
-  border: 2px solid #e5e6eb;
+  border: 2px solid var(--line);
 }
 </style>

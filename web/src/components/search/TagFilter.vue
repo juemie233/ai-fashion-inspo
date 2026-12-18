@@ -207,7 +207,7 @@ const combineDesc = computed(() => {
   color: var(--pine);
   padding: 2px 8px;
   margin-bottom: 8px;
-  background: #eff6ff;
+  background: var(--info-soft);
   border-radius: var(--radius-sm);
   word-break: break-all;
   font-family: monospace;
@@ -222,8 +222,8 @@ const combineDesc = computed(() => {
 }
 
 .cooccurrence-box {
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
+  background: var(--success-soft);
+  border: 1px solid var(--success-border);
   border-radius: var(--radius-sm);
   padding: 6px 8px;
   margin-bottom: 8px;
@@ -231,7 +231,7 @@ const combineDesc = computed(() => {
 
 .cooccurrence-title {
   font-size: 11px;
-  color: #166534;
+  color: var(--jade);
   margin-bottom: 4px;
   display: flex;
   align-items: center;
@@ -259,7 +259,7 @@ const combineDesc = computed(() => {
   font-size: 13px;
   cursor: pointer;
   background: var(--sheet-2);
-  border: 1px solid #e5e5e5;
+  border: 1px solid var(--line);
   transition: all 0.15s;
 }
 .tag-chip:hover {

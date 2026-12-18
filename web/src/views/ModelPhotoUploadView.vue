@@ -496,7 +496,7 @@ onUnmounted(() => {
 /* 文件夹选择区域 */
 .folder-zone {
   padding: 36px 24px;
-  border: 2px dashed #d1d5db;
+  border: 2px dashed var(--line-strong);
   border-radius: var(--radius-md);
   text-align: center;
   cursor: pointer;
@@ -506,7 +506,7 @@ onUnmounted(() => {
 }
 
 .folder-zone:hover {
-  border-color: #818cf8;
+  border-color: var(--pine);
   background: var(--sheet-2);
 }
 

@@ -218,7 +218,7 @@ function confirm(): void {
   left: 8px;
   padding: 2px;
   border-radius: var(--radius-sm);
-  background: rgb(255 255 255 / 85%);
+  background: var(--glass);
 }
 
 .gid-actions {
@@ -236,7 +236,7 @@ function confirm(): void {
   font-size: 13px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 767px) {
   .gid-grid {
     grid-template-columns: repeat(2, 1fr);
   }

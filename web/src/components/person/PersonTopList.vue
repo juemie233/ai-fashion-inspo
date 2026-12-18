@@ -55,8 +55,8 @@ defineEmits<{
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #e8ecf2;
-  color: #3b4a63;
+  background: var(--neutral-soft);
+  color: var(--ink-2);
   font-size: 12px;
   font-weight: 600;
   display: inline-flex;

@@ -398,13 +398,13 @@ async function handleExport() {
   right: 2px;
   top: 0;
   bottom: 0;
-  background: #e5e7eb;
+  background: var(--sheet-2);
   border-radius: 2px;
   transition: background 0.15s;
 }
 .divider:hover::after,
 .divider.dragging::after {
-  background: var(--pine);
+  background: var(--pine-fill);
 }
 
 .right-panel {
@@ -441,7 +441,7 @@ async function handleExport() {
   }
   .right-panel {
     width: 100%;
-    border-top: 1px solid #e5e7eb;
+    border-top: 1px solid var(--line);
     padding-left: 0;
     padding-top: 12px;
   }
@@ -509,7 +509,7 @@ async function handleExport() {
 }
 
 .tag-page :deep(.arco-radio-button.arco-radio-checked) {
-  background: var(--ink);
-  color: var(--sheet);
+  background: var(--pine-fill);
+  color: var(--on-accent);
 }
 </style>

@@ -249,7 +249,8 @@ const failedColumns: TableColumnData[] = [
           <a-card
             size="small"
             :style="{
-              borderColor: qualityData.problem_items.multi_fail_count > 0 ? '#A6402F' : '#D9D7CD',
+              borderColor:
+                qualityData.problem_items.multi_fail_count > 0 ? 'var(--seal)' : 'var(--line)',
             }"
           >
             <a-statistic
@@ -262,7 +263,8 @@ const failedColumns: TableColumnData[] = [
           <a-card
             size="small"
             :style="{
-              borderColor: qualityData.problem_items.zero_tag_count > 0 ? '#8A6A2F' : '#D9D7CD',
+              borderColor:
+                qualityData.problem_items.zero_tag_count > 0 ? 'var(--amber)' : 'var(--line)',
             }"
           >
             <a-statistic title="零标签输出" :value="qualityData.problem_items.zero_tag_count" />

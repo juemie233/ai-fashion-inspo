@@ -339,7 +339,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
 }
@@ -355,7 +355,7 @@ onMounted(() => {
   flex: 1;
   min-width: 140px;
   background: var(--sheet-2);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 12px 16px;
 }
@@ -366,7 +366,7 @@ onMounted(() => {
 .cov-value {
   font-size: 22px;
   font-weight: 700;
-  color: #111827;
+  color: var(--ink);
 }
 .section-title {
   margin: 8px 0;

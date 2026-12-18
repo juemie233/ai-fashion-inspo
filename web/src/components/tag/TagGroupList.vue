@@ -70,7 +70,7 @@ function canMoveTag(group: TagCategoryGroup, tag: TagItem, direction: 'up' | 'do
 
 // 来源颜色
 function sourceColor(s: string) {
-  return s === 'ai_generated' ? '#6B5A6E' : s === 'manual' ? '#3F5D6B' : '#686C64'
+  return s === 'ai_generated' ? 'var(--violet)' : s === 'manual' ? 'var(--pine)' : 'var(--ink-3)'
 }
 
 // ===== 两段式删除确认（替代每行一个 popconfirm，大分组下显著降低组件开销） =====
@@ -203,9 +203,11 @@ onUnmounted(() => {
 
       <div
         :style="{
-          background: dragOverCategory === group.category ? '#2E4B4020' : undefined,
+          background: dragOverCategory === group.category ? 'var(--pine-soft)' : undefined,
           border:
-            dragOverCategory === group.category ? '2px dashed #3b82f6' : '2px solid transparent',
+            dragOverCategory === group.category
+              ? '2px dashed var(--pine)'
+              : '2px solid transparent',
           borderRadius: '8px',
           transition: 'all 0.2s',
           minHeight: '40px',
@@ -319,7 +321,7 @@ onUnmounted(() => {
   gap: 8px;
   min-height: 36px;
   padding: 4px 10px;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--line);
   font-size: 13px;
   cursor: default;
 }
@@ -379,13 +381,13 @@ onUnmounted(() => {
 
 .row-usage {
   background: rgba(0, 0, 0, 0.06);
-  color: #555;
+  color: var(--ink-3);
 }
 
 .row-legacy {
-  background: #fff1e6;
-  color: #b45309;
-  border: 1px solid #fed7aa;
+  background: var(--warning-soft);
+  color: var(--amber);
+  border: 1px solid var(--warning-border);
 }
 
 .row-name {
@@ -436,7 +438,7 @@ onUnmounted(() => {
 
 .row-act.confirming {
   color: #fff;
-  background: var(--seal);
+  background: var(--seal-fill);
 }
 
 .row-move {

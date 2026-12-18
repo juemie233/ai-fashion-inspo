@@ -11,6 +11,7 @@ import { BarChart, LineChart, PieChart, GraphChart } from 'echarts/charts'
 import { TooltipComponent, LegendComponent, GridComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { EChartsOption } from 'echarts'
+import type { ResolvedTheme } from '@/utils/theme'
 
 echarts.use([
   BarChart,
@@ -27,7 +28,7 @@ echarts.use([
 type ChartOption = Record<string, unknown>
 
 /** 印样台图表色板（与全局 tokens 对齐；消费方未显式配色时生效） */
-const CHART_PALETTE = [
+const CHART_PALETTE_LIGHT = [
   '#2E4B40',
   '#A6402F',
   '#3F6B57',
@@ -40,8 +41,22 @@ const CHART_PALETTE = [
   '#46606E',
 ]
 
+/** 深色主题色板：在暗底上提高亮度，避免细线/文字融进背景 */
+const CHART_PALETTE_DARK = [
+  '#8FB7A2',
+  '#E08B76',
+  '#7FB39A',
+  '#C7A55A',
+  '#C2C6BC',
+  '#6F9A84',
+  '#D8CDBD',
+  '#C9A7B4',
+  '#C9A47E',
+  '#8FB2C1',
+]
+
 /** 图表文字/线条的印样台色值（canvas 里不能用 CSS 变量，这里写同值常量） */
-const CHART_INK = {
+const CHART_INK_LIGHT = {
   text: '#1C201E',
   sub: '#4F534D',
   mute: '#686C64',
@@ -50,31 +65,86 @@ const CHART_INK = {
   font: "'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif",
 }
 
+const CHART_INK_DARK = {
+  text: '#E8E6DE',
+  sub: '#C2C6BC',
+  mute: '#92988D',
+  line: '#353C36',
+  sheet: '#1A1E1B',
+  font: "'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif",
+}
+
+/** 消费方 option 里显式写死的浅色 token → 深色主题映射（只替换色值，不动数据） */
+const DARK_COLOR_REPLACEMENTS: Record<string, string> = {
+  '#1C201E': '#E8E6DE',
+  '#4F534D': '#C2C6BC',
+  '#686C64': '#92988D',
+  '#7A7F78': '#92988D',
+  '#D9D7CD': '#353C36',
+  '#B9B8AD': '#4A534B',
+  '#C3C2B7': '#4A534B',
+  '#E1E0D9': '#353C36',
+  '#FAF9F4': '#1A1E1B',
+  '#2E4B40': '#8FB7A2',
+  '#A6402F': '#E08B76',
+  '#3F6B57': '#7FB39A',
+  '#8A6A2F': '#C7A55A',
+  '#5D7A66': '#7FB39A',
+  '#8A5F6A': '#C9A7B4',
+  '#6B5A6E': '#B8A6BE',
+  '#46606E': '#8FB2C1',
+  '#7A5C43': '#C9A47E',
+  '#89A895': '#9BC0AA',
+  '#C9BBA8': '#D8CDBD',
+  '#18A058': '#7FB39A',
+  '#EEE': '#353C36',
+  '#2A78D6': '#8FB2C1',
+}
+
+function replaceDarkColors(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return DARK_COLOR_REPLACEMENTS[value.toUpperCase()] ?? value
+  }
+  if (Array.isArray(value)) return value.map(replaceDarkColors)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        replaceDarkColors(item),
+      ]),
+    )
+  }
+  return value
+}
+
 /** 在消费方 option 上补印样台默认值（色板/字体/坐标轴/提示框），不覆盖消费方显式设置 */
-function applyChartTheme(option: EChartsOption): EChartsOption {
-  const base = option as ChartOption
+function applyChartTheme(option: EChartsOption, theme: ResolvedTheme): EChartsOption {
+  const ink = theme === 'dark' ? CHART_INK_DARK : CHART_INK_LIGHT
+  const palette = theme === 'dark' ? CHART_PALETTE_DARK : CHART_PALETTE_LIGHT
+  const prepared = theme === 'dark' ? (replaceDarkColors(option) as EChartsOption) : option
+  const base = prepared as ChartOption
   const themed: ChartOption = { ...base }
-  if (!themed.color) themed.color = [...CHART_PALETTE]
+  if (!themed.color) themed.color = [...palette]
   themed.textStyle = {
-    color: CHART_INK.sub,
-    fontFamily: CHART_INK.font,
+    color: ink.sub,
+    fontFamily: ink.font,
     ...(base.textStyle as ChartOption | undefined),
   }
   themed.tooltip = {
-    backgroundColor: CHART_INK.text,
+    backgroundColor: ink.text,
     borderWidth: 0,
-    textStyle: { color: CHART_INK.sheet, fontSize: 12 },
+    textStyle: { color: ink.sheet, fontSize: 12 },
     ...(base.tooltip as ChartOption | undefined),
   }
   themed.legend = {
-    textStyle: { color: CHART_INK.mute, fontSize: 12 },
+    textStyle: { color: ink.mute, fontSize: 12 },
     ...(base.legend as ChartOption | undefined),
   }
   const axisDefaults: ChartOption = {
-    axisLine: { lineStyle: { color: CHART_INK.line } },
-    axisTick: { lineStyle: { color: CHART_INK.line } },
-    axisLabel: { color: CHART_INK.mute, fontSize: 11 },
-    splitLine: { lineStyle: { color: CHART_INK.line, type: 'dashed' } },
+    axisLine: { lineStyle: { color: ink.line } },
+    axisTick: { lineStyle: { color: ink.line } },
+    axisLabel: { color: ink.mute, fontSize: 11 },
+    splitLine: { lineStyle: { color: ink.line, type: 'dashed' } },
   }
   for (const key of ['xAxis', 'yAxis'] as const) {
     const axis = base[key]
@@ -117,6 +187,14 @@ function ensureChart(): echarts.ECharts | null {
   return chart
 }
 
+/** 当前渲染主题：监听 html[data-theme]，主题切换后重绘 canvas */
+const chartTheme = ref<ResolvedTheme>(
+  typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
+    ? 'dark'
+    : 'light',
+)
+let themeObserver: MutationObserver | null = null
+
 /** 渲染（notMerge 清空旧数据，避免筛选变化后残留上一份序列）。
  * 需在 nextTick 后执行：option 从 null → 对象时 v-show 容器刚变为可见，
  * 立即 init 会拿到 0 尺寸容器导致图表不可见。 */
@@ -124,7 +202,7 @@ function render() {
   if (!props.option) return
   const c = ensureChart()
   if (c) {
-    c.setOption(applyChartTheme(props.option), true)
+    c.setOption(applyChartTheme(props.option, chartTheme.value), true)
     // 实例就绪后通知使用方绑定事件（仅在每次新 init 后触发一次）
     if (!readyFired) {
       readyFired = true
@@ -141,16 +219,32 @@ watch(
   { deep: true },
 )
 
+watch(chartTheme, () => {
+  nextTick(render)
+})
+
 function handleResize() {
   chart?.resize()
 }
 
 onMounted(() => {
+  if (typeof MutationObserver !== 'undefined') {
+    themeObserver = new MutationObserver(() => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+      if (next !== chartTheme.value) chartTheme.value = next
+    })
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    })
+  }
   render()
   window.addEventListener('resize', handleResize)
 })
 
 onBeforeUnmount(() => {
+  themeObserver?.disconnect()
+  themeObserver = null
   window.removeEventListener('resize', handleResize)
   chart?.dispose()
   chart = null

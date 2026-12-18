@@ -475,7 +475,7 @@ async function doCopy(source: string, destination: string) {
 .copy-arrow {
   color: var(--ink-3);
 }
-@media (max-width: 720px) {
+@media (max-width: 767px) {
   .copy-row {
     align-items: stretch;
   }

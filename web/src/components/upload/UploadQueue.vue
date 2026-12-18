@@ -30,7 +30,7 @@ const emit = defineEmits<{
         待上传 {{ pending }} · 已完成 {{ done }} · 失败 {{ failed }}
         <template v-if="dups > 0"> · 跳过 {{ dups }}</template>
         <template v-if="uploading && speed">
-          · <span style="color: #6366f1">{{ speed }}</span></template
+          · <span style="color: var(--pine)">{{ speed }}</span></template
         >
       </span>
       <a-space>
@@ -114,7 +114,7 @@ const emit = defineEmits<{
   border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--sheet-2);
-  border: 2px solid #e5e7eb;
+  border: 2px solid var(--line);
 }
 
 .queue-card.done {
@@ -124,7 +124,7 @@ const emit = defineEmits<{
   border-color: var(--seal);
 }
 .queue-card.duplicate {
-  border-color: #f59e0b;
+  border-color: var(--amber);
 }
 
 .queue-video-badge {

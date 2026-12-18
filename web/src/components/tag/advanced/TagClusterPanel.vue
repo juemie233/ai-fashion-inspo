@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   padding: 12px;
   background: var(--sheet-2);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   flex-shrink: 0;
 }
@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
   color: var(--ink-3);
 }
 .group-card {
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px 12px;
   transition: all 0.15s;

@@ -306,7 +306,7 @@
   gap: 8px;
   flex-shrink: 0;
 }
-@media (max-width: 480px) {
+@media (max-width: 600px) {
   .gen-models {
     grid-template-columns: 1fr;
   }

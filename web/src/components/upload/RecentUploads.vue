@@ -66,7 +66,7 @@ const emit = defineEmits<{
   overflow: hidden;
   cursor: pointer;
   background: var(--sheet-2);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   transition:
     transform 0.15s,
     box-shadow 0.15s;

@@ -204,7 +204,7 @@ const summaryText = computed(() => {
   gap: 10px;
 }
 .preview-area {
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px 12px;
 }

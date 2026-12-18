@@ -301,7 +301,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   padding: 12px;
   background: var(--sheet-2);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   flex-shrink: 0;
 }
@@ -342,7 +342,7 @@ onBeforeUnmount(() => {
 .comm-list {
   width: 220px;
   flex-shrink: 0;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px;
   overflow-y: auto;
@@ -357,7 +357,7 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 8px;
   padding: 6px 0;
-  border-bottom: 1px dashed #f0f0f0;
+  border-bottom: 1px dashed var(--line);
 }
 .comm-item:last-child {
   border-bottom: none;

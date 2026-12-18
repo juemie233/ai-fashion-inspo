@@ -2166,7 +2166,7 @@ onBeforeUnmount(() => {
   margin-top: 6px;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 600px) {
   .sample-grid {
     grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
   }

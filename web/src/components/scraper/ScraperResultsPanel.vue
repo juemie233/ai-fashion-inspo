@@ -113,7 +113,7 @@ function previewSrc(item: ResultItem): string {
 <style scoped>
 .results-panel {
   margin-top: 16px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 16px;
   background: var(--sheet);
@@ -132,7 +132,7 @@ function previewSrc(item: ResultItem): string {
   padding: 32px 0;
   font-size: 13px;
 }
-/* 结果网格：桌面端固定六列（≥1200px），窄屏按档位降列 */
+/* 结果网格：桌面端固定六列（>1024px），窄屏按档位降列 */
 .results-grid {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
@@ -142,7 +142,7 @@ function previewSrc(item: ResultItem): string {
   overflow-y: auto;
   padding: 4px;
 }
-@media (max-width: 1200px) {
+@media (max-width: 1024px) {
   .results-grid {
     grid-template-columns: repeat(5, 1fr);
   }
@@ -174,7 +174,7 @@ function previewSrc(item: ResultItem): string {
   left: 4px;
   opacity: 0;
   transition: opacity 0.15s;
-  background: rgba(255, 255, 255, 0.85);
+  background: var(--glass);
 }
 .result-card:hover .result-open {
   opacity: 1;

@@ -482,7 +482,7 @@ onUnmounted(() => {
 .channel-title {
   margin: 4px 0 12px;
   padding-left: 8px;
-  border-left: 3px solid #165dff;
+  border-left: 3px solid var(--pine);
   font-size: 14px;
   font-weight: 600;
   color: var(--ink);

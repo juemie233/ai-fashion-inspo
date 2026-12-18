@@ -27,6 +27,21 @@
   --seal-soft: #f3e4de;
   --jade: #3f6b57; /* 成功 / 在线 */
   --amber: #8a6a2f; /* 警告 */
+  --amber-fill: #8a6a2f;
+  --pine-fill: #2e4b40; /* 实心主色背景（按钮/开关/选中块） */
+  --pine-fill-hover: #22382f;
+  --seal-fill: #a6402f; /* 实心朱砂背景 */
+  --seal-fill-hover: #8f3526;
+  --seal-border: #d8b3a9;
+  --on-accent: #faf9f4; /* 实心主色/朱砂上的文字 */
+  --row-hover: #f6f4ed; /* 表格行 hover */
+  --overlay: rgba(28, 32, 30, 0.38); /* 弹层遮罩 */
+  --glass: rgba(250, 249, 244, 0.88); /* 图片上的半透明标签底 */
+  --info-soft: #eff6ff;
+  --success-soft: #f0fdf4;
+  --warning-soft: #fffbf3;
+  --danger-soft: #fff7f7;
+  --neutral-soft: #f2f4f7;
 
   /* ── 字阶（12 微标 / 13 元信息 / 14 控件 / 16 正文 / 20 小节 / 28 页题 / 40 大数）── */
   --font-sans:
@@ -221,14 +236,14 @@ a {
 }
 
 .arco-btn-primary:not(.arco-btn-disabled) {
-  background: var(--pine);
-  border-color: var(--pine);
-  color: var(--sheet);
+  background: var(--pine-fill);
+  border-color: var(--pine-fill);
+  color: var(--on-accent);
 }
 
 .arco-btn-primary:not(.arco-btn-disabled):hover {
-  background: var(--pine-deep);
-  border-color: var(--pine-deep);
+  background: var(--pine-fill-hover);
+  border-color: var(--pine-fill-hover);
 }
 
 .arco-btn-secondary:not(.arco-btn-disabled),
@@ -263,18 +278,18 @@ a {
 
 /* 危险操作：朱砂描边而非整块红，降低噪点 */
 .arco-btn-status-danger.arco-btn-primary {
-  background: var(--seal);
-  border-color: var(--seal);
+  background: var(--seal-fill);
+  border-color: var(--seal-fill);
 }
 
 .arco-btn-status-danger.arco-btn-primary:hover {
-  background: #8f3526;
-  border-color: #8f3526;
+  background: var(--seal-fill-hover);
+  border-color: var(--seal-fill-hover);
 }
 
 .arco-btn-secondary.arco-btn-status-danger:not(.arco-btn-disabled) {
   color: var(--seal);
-  border-color: #d8b3a9;
+  border-color: var(--seal-border);
 }
 
 /* ── 输入 / 下拉：纸面底 + 墨线边框 ── */
@@ -299,7 +314,7 @@ a {
 .arco-select-focused .arco-select-view,
 .arco-input-number.arco-input-number-focus {
   border-color: var(--pine);
-  background: #fff;
+  background: var(--color-bg-5);
 }
 
 .arco-input::placeholder,
@@ -366,7 +381,7 @@ a {
 
 .arco-modal-mask,
 .arco-drawer-mask {
-  background: rgba(28, 32, 30, 0.38);
+  background: var(--overlay);
 }
 
 /* 弹层里的确认/提示内容用正文色 */
@@ -377,6 +392,7 @@ a {
 
 .arco-tooltip-content {
   background: var(--ink);
+  color: var(--sheet);
   border-radius: var(--radius-sm);
 }
 
@@ -399,7 +415,7 @@ a {
 }
 
 .arco-table-tr:hover .arco-table-td {
-  background: #f6f4ed !important;
+  background: var(--row-hover) !important;
 }
 
 .arco-table .arco-table-td [class*='num'],
@@ -437,8 +453,9 @@ a {
 }
 
 .arco-pagination-item-active {
-  background: var(--ink);
-  border-color: var(--ink);
+  background: var(--pine-fill);
+  border-color: var(--pine-fill);
+  color: var(--on-accent);
 }
 
 .arco-rate-character {
@@ -466,7 +483,7 @@ a {
 }
 
 .arco-switch-checked {
-  background: var(--pine);
+  background: var(--pine-fill);
 }
 
 /* ── 动效纪律：尊重减少动效偏好；只保留状态反馈的短过渡 ── */
@@ -574,6 +591,21 @@ body {
   --seal-soft: #f3e4de;
   --jade: #3f6b57; /* 成功 / 在线 */
   --amber: #8a6a2f; /* 警告 */
+  --amber-fill: #8a6a2f;
+  --pine-fill: #2e4b40; /* 实心主色背景（按钮/开关/选中块） */
+  --pine-fill-hover: #22382f;
+  --seal-fill: #a6402f; /* 实心朱砂背景 */
+  --seal-fill-hover: #8f3526;
+  --seal-border: #d8b3a9;
+  --on-accent: #faf9f4; /* 实心主色/朱砂上的文字 */
+  --row-hover: #f6f4ed; /* 表格行 hover */
+  --overlay: rgba(28, 32, 30, 0.38); /* 弹层遮罩 */
+  --glass: rgba(250, 249, 244, 0.88); /* 图片上的半透明标签底 */
+  --info-soft: #eff6ff;
+  --success-soft: #f0fdf4;
+  --warning-soft: #fffbf3;
+  --danger-soft: #fff7f7;
+  --neutral-soft: #f2f4f7;
 
   /* ── 字阶（12 微标 / 13 元信息 / 14 控件 / 16 正文 / 20 小节 / 28 页题 / 40 大数）── */
   --font-sans:
@@ -688,6 +720,134 @@ body {
   --warning-8: 92, 70, 29;
   --warning-9: 69, 52, 21;
   --warning-10: 46, 35, 14;
+  --info-border: #c8dfff;
+  --success-border: #bbf7d0;
+  --warning-border: #fed7aa;
+  --danger-border: #fde2e2;
+  --violet: #8b5cf6;
+  --violet-soft: #f5f3ff;
+  --violet-border: #ddd6fe;
+}
+
+/* ── 深色主题：同一套印样台色板压暗，保持纸面/墨线/松烟绿/朱砂语义 ──
+ * Arco 深色主题依赖 body[arco-theme='dark']；这里用同等选择器覆盖全局
+ * 色板与 Arco 语义变量，并同时作用于 html[data-theme='dark'] 供首屏背景使用。 */
+html[data-theme='dark'],
+html[data-theme='dark'] body,
+body[arco-theme='dark'] {
+  color-scheme: dark;
+  --paper: #121513; /* 底：深墨纸 */
+  --sheet: #1a1e1b; /* 面：暗样张 */
+  --sheet-2: #20251f; /* 次级面 */
+  --ink: #e8e6de; /* 主文 */
+  --ink-2: #c2c6bc; /* 次文 */
+  --ink-3: #92988d; /* 弱文（对 #1a1e1b 约 5.7:1） */
+  --line: #353c36;
+  --line-strong: #4a534b;
+  --pine: #8fb7a2; /* 深色下的链接/文字主色（对暗面约 7.6:1） */
+  --pine-deep: #b4d4c1;
+  --pine-soft: #24332b;
+  --seal: #e08b76; /* 深色下的朱砂文字 */
+  --seal-soft: #3a2721;
+  --jade: #7fb39a;
+  --amber: #c7a55a;
+  --amber-fill: #8a6a2f;
+  --pine-fill: #466e5c; /* 深色实心主色底（浅字对比约 5.5:1） */
+  --pine-fill-hover: #3a5d4d;
+  --seal-fill: #a6402f;
+  --seal-fill-hover: #8f3526;
+  --seal-border: #6b4238;
+  --on-accent: #faf9f4;
+  --row-hover: #242b25;
+  --overlay: rgba(0, 0, 0, 0.62);
+  --glass: rgba(26, 30, 27, 0.86);
+  --info-soft: #1c2a36;
+  --success-soft: #1c2d24;
+  --warning-soft: #302817;
+  --danger-soft: #33201c;
+  --neutral-soft: #242a25;
+  --info-border: #2e4a5c;
+  --success-border: #2e5a42;
+  --warning-border: #5e4a28;
+  --danger-border: #5a3430;
+  --violet: #c4b5fd;
+  --violet-soft: #29243a;
+  --violet-border: #4a3d6b;
+  --shadow-print: 5px 5px 0 rgba(0, 0, 0, 0.45);
+
+  /* Arco 语义变量 */
+  --color-text-1: var(--ink);
+  --color-text-2: var(--ink-2);
+  --color-text-3: var(--ink-3);
+  --color-text-4: #7f877e;
+  --color-bg-1: var(--paper);
+  --color-bg-2: var(--sheet);
+  --color-bg-3: var(--sheet);
+  --color-bg-4: var(--sheet-2);
+  --color-bg-5: #252b26;
+  --color-bg-popup: var(--sheet);
+  --color-border-1: var(--line);
+  --color-border-2: var(--line);
+  --color-border-3: var(--line-strong);
+  --color-border-4: var(--ink-3);
+  --color-fill-1: #252a25;
+  --color-fill-2: #2d332d;
+  --color-fill-3: #363d36;
+  --color-fill-4: #434b43;
+
+  --primary-1: 31, 40, 36;
+  --primary-2: 38, 52, 45;
+  --primary-3: 49, 69, 59;
+  --primary-4: 63, 89, 76;
+  --primary-5: 80, 113, 96;
+  --primary-6: 111, 154, 132;
+  --primary-7: 138, 177, 158;
+  --primary-8: 166, 199, 184;
+  --primary-9: 198, 221, 211;
+  --primary-10: 230, 240, 235;
+  --arcoblue-1: 31, 40, 36;
+  --arcoblue-2: 38, 52, 45;
+  --arcoblue-3: 49, 69, 59;
+  --arcoblue-4: 63, 89, 76;
+  --arcoblue-5: 80, 113, 96;
+  --arcoblue-6: 111, 154, 132;
+  --arcoblue-7: 138, 177, 158;
+  --arcoblue-8: 166, 199, 184;
+  --arcoblue-9: 198, 221, 211;
+  --arcoblue-10: 230, 240, 235;
+
+  --danger-1: 55, 35, 30;
+  --danger-2: 74, 44, 37;
+  --danger-3: 103, 58, 48;
+  --danger-4: 139, 76, 62;
+  --danger-5: 174, 93, 75;
+  --danger-6: 192, 97, 76;
+  --danger-7: 217, 127, 107;
+  --danger-8: 232, 160, 143;
+  --danger-9: 242, 192, 179;
+  --danger-10: 250, 222, 215;
+
+  --success-1: 27, 43, 35;
+  --success-2: 34, 55, 45;
+  --success-3: 45, 75, 60;
+  --success-4: 59, 100, 81;
+  --success-5: 79, 130, 107;
+  --success-6: 111, 161, 135;
+  --success-7: 138, 184, 160;
+  --success-8: 166, 204, 184;
+  --success-9: 198, 224, 211;
+  --success-10: 230, 241, 235;
+
+  --warning-1: 48, 40, 23;
+  --warning-2: 65, 53, 30;
+  --warning-3: 91, 72, 39;
+  --warning-4: 124, 98, 52;
+  --warning-5: 160, 128, 69;
+  --warning-6: 199, 165, 90;
+  --warning-7: 217, 190, 123;
+  --warning-8: 231, 211, 158;
+  --warning-9: 243, 232, 198;
+  --warning-10: 251, 246, 228;
 }
 
 /* 禁用态主按钮：纸面 + 弱墨，而不是白字压在浅蓝上 */

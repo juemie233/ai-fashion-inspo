@@ -641,8 +641,8 @@ async function handleApply() {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.9);
-  border: 2px solid #ccc;
+  background: var(--glass);
+  border: 2px solid var(--line-strong);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -651,7 +651,7 @@ async function handleApply() {
 }
 
 .crop-check.checked {
-  background: var(--pine);
+  background: var(--pine-fill);
   border-color: var(--pine);
 }
 
@@ -681,7 +681,7 @@ async function handleApply() {
   height: 48px;
   object-fit: cover;
   border-radius: var(--radius-sm);
-  background: #eee;
+  background: var(--sheet-2);
   flex-shrink: 0;
 }
 

@@ -236,7 +236,7 @@ async function refresh() {
   font-weight: 500;
 }
 .roi-null {
-  color: #bbb;
+  color: var(--ink-3);
 }
 .roi-coverage {
   margin-top: 10px;

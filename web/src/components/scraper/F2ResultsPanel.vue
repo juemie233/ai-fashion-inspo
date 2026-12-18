@@ -346,9 +346,9 @@ function stateTag(item: F2ResultItem): { text: string; color: string } | null {
 .f2-results {
   margin-top: 12px;
   padding: 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: #fafbfc;
+  background: var(--neutral-soft);
   /* 面板内不允许横向滚动：所有行内元素换行，网格列数由 DensityImageGrid 自适应 */
   overflow-x: hidden;
 }
@@ -414,7 +414,7 @@ function stateTag(item: F2ResultItem): { text: string; color: string } | null {
   left: 4px;
   opacity: 0;
   transition: opacity 0.15s;
-  background: rgba(255, 255, 255, 0.85);
+  background: var(--glass);
 }
 .f2r-cell:hover .f2r-open {
   opacity: 1;
@@ -432,9 +432,9 @@ function stateTag(item: F2ResultItem): { text: string; color: string } | null {
   word-break: break-all;
 }
 .f2r-gone {
-  border: 1px dashed #d0d5dd;
+  border: 1px dashed var(--line-strong);
   border-radius: var(--radius-md);
-  background: #f2f4f7;
+  background: var(--neutral-soft);
   min-height: 120px;
   padding: 10px;
   display: flex;
@@ -445,12 +445,12 @@ function stateTag(item: F2ResultItem): { text: string; color: string } | null {
   min-width: 0;
 }
 .f2r-gone-mark {
-  color: #98a2b3;
+  color: var(--ink-3);
   font-size: 12px;
   font-weight: 600;
 }
 .f2r-gone-meta {
-  color: #b0b7c3;
+  color: var(--ink-3);
   font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;

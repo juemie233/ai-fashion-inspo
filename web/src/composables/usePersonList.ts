@@ -403,7 +403,7 @@ export function usePersonList(kind: PersonKind) {
                   key: p + i,
                   style:
                     'display:inline-block;margin-right:4px;padding:1px 6px;border-radius:4px;' +
-                    'background:#eef4fd;color:#2a78d6;font-size:12px;',
+                    'background:var(--pine-soft);color:var(--pine);font-size:12px;',
                 },
                 PERSON_PLATFORM_LABELS[p] || p,
               ),
@@ -434,7 +434,7 @@ export function usePersonList(kind: PersonKind) {
               const row = record as Person
               const info = douyinFollowInfo(row)
               if (!info.isDouyin) {
-                return h('span', { style: 'color: #999' }, '—')
+                return h('span', { style: 'color: var(--ink-3)' }, '—')
               }
               const title = info.syncedAt
                 ? `同步于 ${formatDate(info.syncedAt)}`
@@ -500,11 +500,11 @@ export function usePersonList(kind: PersonKind) {
               if (rated > 0) {
                 return h(
                   'span',
-                  { style: 'color: #999; white-space: nowrap' },
+                  { style: 'color: var(--ink-3); white-space: nowrap' },
                   `样本不足 ${rated}/5`,
                 )
               }
-              return h('span', { style: 'color: #999' }, '—')
+              return h('span', { style: 'color: var(--ink-3)' }, '—')
             },
           },
         ] as TableColumnData[])

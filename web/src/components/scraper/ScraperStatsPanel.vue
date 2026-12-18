@@ -191,7 +191,7 @@ async function refresh() {
   gap: 16px;
 }
 .chart-box {
-  border: 1px solid #eee;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 8px;
 }

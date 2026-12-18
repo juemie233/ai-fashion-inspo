@@ -113,7 +113,7 @@ const tagCategoryLabel: Record<string, string> = {
             </template>
             <span
               v-if="!displayTags.some((t) => t.category === cat)"
-              style="color: #ccc; font-size: 12px"
+              style="color: var(--ink-3); font-size: 12px"
               >—</span
             >
           </a-space>

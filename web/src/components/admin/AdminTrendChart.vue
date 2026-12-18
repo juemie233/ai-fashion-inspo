@@ -125,7 +125,7 @@ watch(days, load)
 }
 .bar-label {
   font-size: 10px;
-  color: #bbb;
+  color: var(--ink-3);
   margin-top: 4px;
   white-space: nowrap;
   transform: rotate(-30deg);

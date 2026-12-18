@@ -146,7 +146,7 @@ function onPageChange(page: number) {
               align-items: center;
               gap: 10px;
               padding: 8px 0;
-              color: #555;
+              color: var(--ink-2);
               font-size: 14px;
             "
           >
@@ -155,7 +155,7 @@ function onPageChange(page: number) {
                 width: 24px;
                 height: 24px;
                 border-radius: 50%;
-                background: var(--pine);
+                background: var(--pine-fill);
                 color: #fff;
                 font-size: 12px;
                 font-weight: bold;

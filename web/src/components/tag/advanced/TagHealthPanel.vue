@@ -99,9 +99,9 @@ function needsGovern(s: CategoryStat): boolean {
 }
 
 function scoreColor(s: number): string {
-  if (s >= 85) return '#3F6B57'
-  if (s >= 60) return '#8A6A2F'
-  return '#A6402F'
+  if (s >= 85) return 'var(--jade)'
+  if (s >= 60) return 'var(--amber)'
+  return 'var(--seal)'
 }
 
 /** 加载某问题类型的明细（分页） */
@@ -283,7 +283,7 @@ onBeforeUnmount(() => {
           <a-table-column title="未使用" :width="80" align="center" data-index="unused" />
           <a-table-column title="长尾率" :width="170" align="center">
             <template #cell="{ record }">
-              <span :style="{ color: needsGovern(record) ? '#A6402F' : undefined }">{{
+              <span :style="{ color: needsGovern(record) ? 'var(--seal)' : undefined }">{{
                 percent(record.long_tail_rate)
               }}</span>
               <a-tag v-if="needsGovern(record)" color="red" size="small" class="govern-tag"
@@ -435,7 +435,7 @@ onBeforeUnmount(() => {
 .score-card {
   min-width: 140px;
   background: var(--sheet-2);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px 14px;
 }
@@ -455,7 +455,7 @@ onBeforeUnmount(() => {
 .issue-chip {
   flex: 1;
   min-width: 110px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px 14px;
   cursor: pointer;
@@ -472,7 +472,7 @@ onBeforeUnmount(() => {
 .chip-count {
   font-size: 20px;
   font-weight: 600;
-  color: #111827;
+  color: var(--ink);
 }
 .health-list {
   flex: 1;

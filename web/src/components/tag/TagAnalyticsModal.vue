@@ -288,7 +288,7 @@ function onGranularityChange() {
 .panel {
   flex: 1 1 0;
   min-width: 0;
-  border: 1px solid #e1e0d9;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px 12px;
   display: flex;
@@ -298,7 +298,7 @@ function onGranularityChange() {
 .panel h4 {
   margin: 0 0 8px;
   font-size: 14px;
-  color: #0b0b0b;
+  color: var(--ink);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -306,7 +306,7 @@ function onGranularityChange() {
 }
 .panel h4 .hint {
   font-size: 12px;
-  color: #898781;
+  color: var(--ink-3);
   font-weight: normal;
 }
 /* 底部：共现关系图 占满剩余行（上下分层） */

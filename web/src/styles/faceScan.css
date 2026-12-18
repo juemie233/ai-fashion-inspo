@@ -15,7 +15,7 @@
 }
 
 .face-scan-page .person-row {
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 8px 12px;
 }
@@ -46,7 +46,7 @@
 
 .face-scan-page .detail-block {
   margin-top: 10px;
-  border-top: 1px dashed #e5e7eb;
+  border-top: 1px dashed var(--line);
   padding-top: 10px;
 }
 
@@ -60,7 +60,7 @@
   position: relative;
   border-radius: 6px;
   overflow: hidden;
-  border: 1px solid #eef0f3;
+  border: 1px solid var(--line);
   cursor: pointer;
 }
 
@@ -75,7 +75,7 @@
   position: absolute;
   top: 4px;
   left: 4px;
-  background: rgba(255, 255, 255, 0.85);
+  background: var(--glass);
   border-radius: 4px;
   padding: 2px;
 }
@@ -107,8 +107,8 @@
   justify-content: center;
   width: 20px;
   height: 20px;
-  color: #009a29;
-  background: rgba(255, 255, 255, 0.85);
+  color: var(--jade);
+  background: var(--glass);
   border-radius: 4px;
 }
 

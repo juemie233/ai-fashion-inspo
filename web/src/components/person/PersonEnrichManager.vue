@@ -263,14 +263,14 @@ function closeSkipManage() {
 <style scoped>
 .enrich-tip {
   font-size: 12px;
-  color: #888;
+  color: var(--ink-3);
   margin: 0 0 12px;
 }
 
 .enrich-list {
   max-height: 300px;
   overflow-y: auto;
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 6px 10px;
   margin-bottom: 14px;
@@ -278,7 +278,7 @@ function closeSkipManage() {
 
 .enrich-row {
   padding: 6px 0;
-  border-bottom: 1px dashed #f2f3f5;
+  border-bottom: 1px dashed var(--line);
 }
 
 .enrich-row:last-child {
@@ -305,8 +305,8 @@ function closeSkipManage() {
 .enrich-failed {
   max-height: 200px;
   overflow-y: auto;
-  border: 1px solid #fde2e2;
-  background: #fff7f7;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
   border-radius: var(--radius-md);
   padding: 8px 12px;
   margin-bottom: 14px;
@@ -314,8 +314,8 @@ function closeSkipManage() {
 
 /* 自动跳过列表：浅黄色区分于红色失败列表 */
 .enrich-failed.enrich-skipped {
-  border-color: #fbe6c2;
-  background: #fffbf3;
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
 }
 
 .enrich-failed-row {
@@ -342,7 +342,7 @@ function closeSkipManage() {
 }
 
 .enrich-reason {
-  color: #c0392b;
+  color: var(--seal);
   font-size: 12px;
   text-align: right;
 }

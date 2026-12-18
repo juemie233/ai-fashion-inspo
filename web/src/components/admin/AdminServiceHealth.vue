@@ -174,7 +174,7 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .svc-grid {
     grid-template-columns: 1fr;
   }

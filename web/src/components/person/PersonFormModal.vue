@@ -332,7 +332,7 @@ async function handleSubmit() {
 
 .avatar-form-img {
   object-fit: cover;
-  border: 1px solid #e5e6eb;
+  border: 1px solid var(--line);
 }
 
 .avatar-form-fallback {
@@ -340,7 +340,7 @@ async function handleSubmit() {
   align-items: center;
   justify-content: center;
   background: var(--sheet-2);
-  color: #4a5a7a;
+  color: var(--ink-2);
   font-size: 22px;
   font-weight: 600;
 }
@@ -368,7 +368,7 @@ async function handleSubmit() {
   height: 14px;
   margin-left: 4px;
   border-radius: 50%;
-  background: #e5e6eb;
+  background: var(--sheet-2);
   color: var(--ink-2);
   font-size: 11px;
   line-height: 1;

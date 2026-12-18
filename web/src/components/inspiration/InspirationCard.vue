@@ -47,6 +47,8 @@ const props = withDefaults(
     hoverZoom?: boolean
     /** 是否显示「浏览详情」按钮：选择模式下点击卡片只能勾选，需单独提供入口跳转详情页 */
     showViewButton?: boolean
+    /** 主链接的 Tab 顺序：网格启用 roving tabindex 时由外层传入 0 / -1 */
+    tabIndex?: number
   }>(),
   {
     badge: '',
@@ -236,6 +238,7 @@ function openDetail() {
     <a
       class="card-hit"
       :href="detailHref"
+      :tabindex="tabIndex"
       :role="selectable ? 'checkbox' : undefined"
       :aria-checked="selectable ? selected : undefined"
       :aria-label="cardAriaLabel"
@@ -566,7 +569,7 @@ function openDetail() {
   margin-left: 2px;
   padding: 2px 4px;
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.75);
+  background: var(--glass);
   font-size: 16px;
   min-height: 0;
 }
@@ -605,8 +608,8 @@ function openDetail() {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.9);
-  border: 2px solid #ccc;
+  background: var(--glass);
+  border: 2px solid var(--line-strong);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -618,7 +621,7 @@ function openDetail() {
   transition: all 0.15s;
 }
 .select-checkbox.checked {
-  background: var(--seal);
+  background: var(--seal-fill);
   border-color: var(--seal);
 }
 
@@ -761,7 +764,7 @@ function openDetail() {
 
 .card-overlay :deep(.arco-btn) {
   border-radius: 2px;
-  background: rgba(250, 249, 244, 0.92);
+  background: var(--glass);
   border: 1px solid var(--line-strong);
   color: var(--ink);
 }
@@ -772,14 +775,14 @@ function openDetail() {
 }
 
 .card-overlay :deep(.arco-btn-primary.arco-btn-status-danger) {
-  background: var(--seal);
-  border-color: var(--seal);
-  color: var(--sheet);
+  background: var(--seal-fill);
+  border-color: var(--seal-fill);
+  color: var(--on-accent);
 }
 
 .card-rate {
   border-radius: 2px;
-  background: rgba(250, 249, 244, 0.92);
+  background: var(--glass);
   border: 1px solid var(--line);
   font-size: 14px;
 }
@@ -797,13 +800,13 @@ function openDetail() {
   width: 22px;
   height: 22px;
   border-radius: 2px;
-  background: rgba(250, 249, 244, 0.92);
+  background: var(--glass);
   border: 1px solid var(--line-strong);
 }
 
 .select-checkbox.checked {
-  background: var(--seal);
-  border-color: var(--seal);
+  background: var(--seal-fill);
+  border-color: var(--seal-fill);
 }
 
 .view-detail-btn {
@@ -855,11 +858,11 @@ function openDetail() {
 
 /* 状态徽标收进印样台色系：AI=墨、拒绝=朱砂、待审核=灰墨（紫色留给旧页面，第二阶段统一） */
 .quality-badge.ai :deep(.status-badge) {
-  background: var(--ink) !important;
+  background: rgba(28, 32, 30, 0.78) !important;
 }
 
 .quality-badge.rejected :deep(.status-badge) {
-  background: var(--seal) !important;
+  background: var(--seal-fill) !important;
 }
 
 .quality-badge.pending :deep(.status-badge) {

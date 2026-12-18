@@ -308,7 +308,7 @@ async function handleResetToDefault() {
   padding: 4px 0 8px;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 600px) {
   .bio-placeholder-list {
     grid-template-columns: 1fr;
   }

@@ -207,6 +207,44 @@ const allSelected = computed(
   () => store.items.length > 0 && store.items.every((i) => selectedIds.value.has(i.id)),
 )
 
+// ── 快捷键帮助 / 页面级键盘入口（网格内方向键由 MasonryGrid 处理）──
+const showShortcuts = ref(false)
+
+const SHORTCUTS = [
+  { keys: '← / →', desc: '上一张 / 下一张素材' },
+  { keys: '↑ / ↓', desc: '按当前列数上移 / 下移一排' },
+  { keys: 'Home / End', desc: '当前页第一张 / 最后一张' },
+  { keys: 'Enter', desc: '打开当前素材（遵循全局打开方式）' },
+  { keys: 'F', desc: '收藏 / 取消收藏当前素材' },
+  { keys: 'Space', desc: '批量选择模式下勾选 / 取消勾选' },
+  { keys: 'Esc', desc: '退出批量选择模式' },
+  { keys: '?', desc: '显示本快捷键帮助' },
+]
+
+/** Esc 退出批量 / ? 打开帮助；输入控件与其它弹窗打开时不拦截 */
+function handleHomeKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing) return
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  const target = event.target as HTMLElement | null
+  const tag = target?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+    return
+  }
+  const hasOpenModal = Boolean(
+    document.querySelector('.arco-modal-mask:not([style*="display: none"])'),
+  )
+  if (hasOpenModal) return
+  if (event.key === '?' || (event.key === '/' && event.shiftKey)) {
+    event.preventDefault()
+    showShortcuts.value = true
+    return
+  }
+  if (event.key === 'Escape' && batchMode.value) {
+    event.preventDefault()
+    exitBatchMode()
+  }
+}
+
 /** 批量收藏/取消收藏：成功后同步本地卡片状态 */
 
 // 初始加载（从 URL 恢复页码）+ 预载标签下拉选项与主色调色板
@@ -216,7 +254,7 @@ loadPage(currentPage.value)
 </script>
 
 <template>
-  <div class="home-page">
+  <div class="home-page" @keydown="handleHomeKeydown">
     <!-- 顶部标题栏 -->
     <div class="page-header">
       <div class="header-left">
@@ -327,12 +365,26 @@ loadPage(currentPage.value)
       :show-rating="!batchMode"
       :pending-favorite-ids="store.pendingFavoriteIds"
       :focused-ids="focusedIds"
+      keyboard-nav
       @delete="handleDelete"
       @toggle-favorite="handleToggleFavorite"
       @rate="handleRate"
       @approve="handleApprove"
       @toggle-select="toggleSelect"
     />
+
+    <!-- 快捷键帮助 -->
+    <a-modal v-model:visible="showShortcuts" title="快捷键" :width="460" :footer="false">
+      <p class="shortcut-hint">
+        卡片获得焦点后生效；在输入框、下拉框或其它弹窗打开时不会拦截按键。
+      </p>
+      <ul class="shortcut-list">
+        <li v-for="item in SHORTCUTS" :key="item.keys">
+          <kbd>{{ item.keys }}</kbd>
+          <span>{{ item.desc }}</span>
+        </li>
+      </ul>
+    </a-modal>
 
     <!-- 分页 -->
     <div v-if="totalPages > 1" class="pagination-wrapper">
@@ -399,10 +451,10 @@ loadPage(currentPage.value)
   padding: 8px 12px;
   margin-bottom: 10px;
   background: var(--sheet-2);
-  border: 1px solid #ffd591;
+  border: 1px solid var(--warning-border);
   border-radius: var(--radius-md);
   font-size: 13px;
-  color: #874d00;
+  color: var(--amber);
 }
 
 .pagination-wrapper {
@@ -578,5 +630,40 @@ loadPage(currentPage.value)
   .header-right :deep(.arco-btn) {
     flex: 0 0 auto;
   }
+}
+
+/* 快捷键帮助 */
+.shortcut-hint {
+  margin: 0 0 12px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.shortcut-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.shortcut-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.shortcut-list kbd {
+  min-width: 72px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--sheet-2);
+  color: var(--ink);
+  font-family: var(--font-numeric);
+  font-size: 12px;
+  text-align: center;
 }
 </style>

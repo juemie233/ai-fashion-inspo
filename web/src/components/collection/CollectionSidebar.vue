@@ -151,7 +151,7 @@ function itemMeta(c: CollectionOut): string {
   min-width: 260px;
   min-height: 420px;
   background: var(--sheet);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 10px;
   position: sticky;
@@ -192,7 +192,7 @@ function itemMeta(c: CollectionOut): string {
   border-color: var(--ink-3);
 }
 .collection-item.drag-over {
-  border-top: 2px solid #2080f0;
+  border-top: 2px solid var(--pine);
 }
 /* 二级收藏夹：缩进 + 更淡的字色，视觉上从属于上面那个一级 */
 .collection-item.child {

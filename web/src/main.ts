@@ -11,13 +11,18 @@ import router from './router'
 import { logger } from './utils/logger'
 import { fetchTaskTypes } from './api/tasks'
 import { applyTaskTypeContract } from './utils/taskPresentation'
+import { useUiStore } from './stores/ui'
 
 const app = createApp(App)
+const pinia = createPinia()
 
-app.use(createPinia())
+app.use(pinia)
 app.use(router)
 // Arco Design 全量注册（迁移完成，naive-ui 依赖已在 package.json 移除）
 app.use(ArcoVue)
+
+// 尽早解析并写入主题（在挂载前），避免刷新时先出现浅色闪屏
+useUiStore(pinia).initTheme()
 
 // 全局错误兜底：组件树未捕获的渲染/异步错误统一记录，避免静默失败。
 // 渲染错误的用户可见降级由 ErrorBoundary 组件承担（App.vue 已包裹路由视图）。

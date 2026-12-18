@@ -254,7 +254,7 @@ const dormant = computed(() => {
 
 .avatar-fallback {
   font-size: 30px;
-  color: #4a5a7a;
+  color: var(--ink-2);
   font-weight: 600;
 }
 

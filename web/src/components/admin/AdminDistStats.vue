@@ -67,7 +67,7 @@ function statusColor(s: string): string {
             <span class="dist-bar-wrap">
               <span
                 class="dist-bar"
-                style="background: var(--pine)"
+                style="background: var(--pine-fill)"
                 :style="{
                   width:
                     Math.max((m.count / Math.max(...stats.by_month.map((x) => x.count))) * 100, 2) +
@@ -115,7 +115,7 @@ function statusColor(s: string): string {
             <span class="dist-bar-wrap">
               <span
                 class="dist-bar"
-                style="background: var(--pine)"
+                style="background: var(--pine-fill)"
                 :style="{ width: Math.max((m.count / stats.total_count) * 100, 2) + '%' }"
               >
               </span>

@@ -221,5 +221,5 @@
   left: 6px;
   padding: 2px;
   border-radius: var(--radius-sm);
-  background: rgb(255 255 255 / 85%);
+  background: var(--glass);
 }

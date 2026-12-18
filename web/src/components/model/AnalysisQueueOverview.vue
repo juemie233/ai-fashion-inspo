@@ -167,7 +167,7 @@ function taskTypeLabel(type: string): string {
     <a-card v-if="analysisTasks.length > 0" size="small" style="margin-bottom: 16px">
       <template #title>
         <span>分析任务（{{ analysisTasks.length }}）</span>
-        <span style="font-size: 12px; color: #888; margin-left: 8px"
+        <span style="font-size: 12px; color: var(--ink-3); margin-left: 8px"
           >仅显示未完成任务；已完成的批量分析不会出现在这里</span
         >
       </template>
@@ -360,7 +360,7 @@ function taskTypeLabel(type: string): string {
   flex-direction: column;
   gap: 6px;
   padding: 8px 0;
-  border-bottom: 1px dashed #f0f0f0;
+  border-bottom: 1px dashed var(--line);
 }
 .task-row:last-child {
   border-bottom: none;
@@ -378,7 +378,7 @@ function taskTypeLabel(type: string): string {
 }
 .task-meta {
   font-size: 12px;
-  color: #888;
+  color: var(--ink-3);
 }
 .task-error {
   font-size: 12px;
@@ -404,7 +404,7 @@ function taskTypeLabel(type: string): string {
   flex-direction: column;
   align-items: center;
   padding: 4px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--sheet-2);
 }

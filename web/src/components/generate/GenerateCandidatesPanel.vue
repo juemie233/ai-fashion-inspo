@@ -254,7 +254,7 @@ const groupCount = computed(
   z-index: 2;
   padding: 2px 4px;
   border-radius: var(--radius-sm);
-  background: rgb(255 255 255 / 85%);
+  background: var(--glass);
 }
 /* 色情标记放在左上角，与右上角入库勾选分开，避免误点入库 */
 .gen-item-porn {
@@ -264,11 +264,11 @@ const groupCount = computed(
   z-index: 2;
   padding: 2px 4px;
   border-radius: var(--radius-sm);
-  background: rgb(255 255 255 / 85%);
+  background: var(--glass);
   font-size: 11px;
 }
 .gen-item.is-pornographic .gen-item-porn {
-  color: var(--danger, #c0392b);
+  color: var(--danger, var(--seal));
   font-weight: 600;
 }
 .gen-item-meta {

@@ -102,19 +102,19 @@ defineEmits<{
   padding: 3px 10px;
   border-radius: 999px;
   background: var(--sheet-2);
-  color: #2f5bd0;
+  color: var(--pine);
   font-size: 13px;
   cursor: pointer;
   transition: background 0.15s;
 }
 
 .tag-chip:hover {
-  background: #dce8ff;
+  background: var(--info-soft);
 }
 
 .tag-count {
   font-size: 11px;
-  color: #8aa1c8;
+  color: var(--ink-3);
 }
 
 .cat-list,

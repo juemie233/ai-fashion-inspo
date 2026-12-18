@@ -163,17 +163,17 @@ withDefaults(
 
 .thumb-mask.done {
   background: var(--mask-done);
-  color: #065f46;
+  color: var(--jade);
 }
 
 .thumb-mask.failed {
   background: var(--mask-failed);
-  color: #7f1d1d;
+  color: var(--seal);
 }
 
 .thumb-mask.dup {
   background: var(--mask-duplicate);
-  color: #713f12;
+  color: var(--amber);
 }
 
 /* 选中框 */

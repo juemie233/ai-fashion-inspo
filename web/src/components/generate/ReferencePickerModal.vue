@@ -263,7 +263,7 @@ function confirm(): void {
   height: 54px;
   border-radius: var(--radius-sm);
   overflow: hidden;
-  background: #e5e6eb;
+  background: var(--sheet-2);
 }
 .pick-chip img {
   width: 100%;
@@ -280,7 +280,7 @@ function confirm(): void {
   height: 15px;
   padding: 0 3px;
   border-radius: var(--radius-md);
-  background: rgb(22 93 255 / 90%);
+  background: var(--pine-fill);
   color: #fff;
   font-size: 10px;
   line-height: 15px;
@@ -337,7 +337,7 @@ function confirm(): void {
   height: 18px;
   padding: 0 4px;
   border-radius: var(--radius-md);
-  background: var(--pine);
+  background: var(--pine-fill);
   color: #fff;
   font-size: 11px;
   line-height: 18px;

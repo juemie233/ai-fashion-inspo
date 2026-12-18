@@ -243,7 +243,7 @@ const selectedTotal = computed(
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: var(--pine);
+  background: var(--pine-fill);
   color: #fff;
   font-size: 13px;
   font-weight: 700;
