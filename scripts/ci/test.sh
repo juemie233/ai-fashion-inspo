@@ -233,6 +233,7 @@ if [[ "${GATE_FULL:-0}" != "1" && "$NO_CACHE" != "1" ]]; then
     v="GATE_STEP_$i"
     PLAN_SIG+="${!v:-1}"
   done
+  PLAN_SIG+="rust=${GATE_RUST:-0}"
   RAW_KEY="$("$PY" "$ROOT/scripts/ci/gate_scope.py" --cache-key 2>/dev/null || true)"
   if [[ -n "$RAW_KEY" ]]; then
     CACHE_KEY="$(printf '%s|slow=%s|e2e=%s|plan=%s' "$RAW_KEY" "$SLOW" "$RUN_E2E" "$PLAN_SIG" | sha256sum | cut -d' ' -f1)"
@@ -384,7 +385,7 @@ else
 fi
 
 if step_enabled 14; then
-  run_header 14 "子项目最低测试（浏览器插件 / 人脸子服务）"
+  run_header 14 "子项目最低测试（浏览器插件 / 人脸子服务 / Rust sidecar）"
   cd "$ROOT"
   node --test browser-extension/test-extract-images.mjs
   FACE_PY=""
@@ -398,6 +399,38 @@ if step_enabled 14; then
     "$FACE_PY" -m unittest -q test_storage.py
   else
     echo "[skip] face-service/.venv 不存在；CI 的 subprojects job 会覆盖该测试"
+  fi
+  # Rust sidecar 只在本次改动命中 backend/rust（或全量/门禁实现变更）时跑：
+  # 避免浏览器插件/人脸子服务改动也付出 cargo 编译成本。
+  if [[ "${GATE_RUST:-0}" == "1" ]]; then
+    cd "$ROOT"
+    RUST_CARGO=""
+    if command -v cargo >/dev/null 2>&1; then
+      RUST_CARGO="cargo"
+    elif [[ -x /d/tools/cargo/bin/cargo.exe || -x /d/tools/cargo/bin/cargo ]]; then
+      RUST_CARGO="/d/tools/cargo/bin/cargo"
+    fi
+    if [[ -z "$RUST_CARGO" ]]; then
+      echo "[skip] 未找到 cargo；Rust sidecar 检查由 CI 的 rust job 覆盖"
+    else
+      # 本机约定工具链/缓存放 D 盘；未设置环境变量时补默认值（目录存在才补）
+      if [[ -z "${RUSTUP_HOME:-}" && -d /d/tools/rustup ]]; then
+        export RUSTUP_HOME="D:/tools/rustup"
+      fi
+      if [[ -z "${CARGO_HOME:-}" && -d /d/tools/cargo ]]; then
+        export CARGO_HOME="D:/tools/cargo"
+      fi
+      if [[ -z "${CARGO_TARGET_DIR:-}" && -d /d/tools/cargo-target/fashion-inspo ]]; then
+        export CARGO_TARGET_DIR="D:/tools/cargo-target/fashion-inspo"
+      fi
+      echo "  --- Rust sidecar（cargo fmt / clippy / test）---"
+      (
+        cd "$ROOT/backend/rust/media-worker"
+        "$RUST_CARGO" fmt --check
+        "$RUST_CARGO" clippy --all-targets --locked -- -D warnings
+        "$RUST_CARGO" test --locked
+      )
+    fi
   fi
 else
   skip_step 14

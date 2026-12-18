@@ -57,7 +57,7 @@ STEP_NAMES: dict[int, str] = {
     11: "前端死代码基线",
     12: "前端格式",
     13: "移动端 tsc + jest",
-    14: "子项目最低测试",
+    14: "子项目最低测试（browser-extension / face-service / Rust sidecar）",
     15: "文档生成物一致性",
     16: "文档漂移（路径/端点/链接/索引/状态）",
 }
@@ -72,7 +72,7 @@ TAG_NAMES: dict[str, str] = {
     "backend_tooling": "backend 工具配置",
     "backend_scripts": "backend/scripts",
     "backend_misc": "backend 其它文件",
-    "rust": "backend/rust（Rust 试点）",
+    "rust": "backend/rust（Rust sidecar）",
     "web": "web/",
     "mobile": "mobile/",
     "shared": "shared/",
@@ -97,7 +97,7 @@ TAG_STEPS: dict[str, frozenset[int]] = {
     "backend_tooling": frozenset({2, 3, 4}),
     "backend_scripts": frozenset({2, 7, 16}),
     "backend_misc": frozenset({16}),
-    "rust": frozenset({16}),
+    "rust": frozenset({14, 16}),
     "web": frozenset({8, 9, 10, 11, 12, 16}),
     "shared": frozenset({8, 9, 10, 13, 16}),
     "mobile": frozenset({13, 16}),
@@ -233,6 +233,7 @@ class Plan:
                 "subprojects": True,
                 "browser_ext": True,
                 "face_service": True,
+                "rust": True,
                 "scripts": False,
                 "docs": False,
                 "full": True,
@@ -251,6 +252,7 @@ class Plan:
             "subprojects": has_sub,
             "browser_ext": "browser_ext" in tags,
             "face_service": "face_service" in tags,
+            "rust": "rust" in tags,
             # 轻量脚本 job：后端 job 没被触发时才单独跑，避免为脚本改动装一整套后端依赖
             "scripts": has_scripts and not has_backend,
             # 文档生成物一致性（纯 AST）与文档漂移检查（纯正则）都很便宜，后端 job 已包含时不再单独跑
@@ -302,8 +304,8 @@ def build_plan(paths: list[str], *, force_all: bool = False) -> Plan:
         )
     if "rust" in tags:
         plan.warnings.append(
-            "backend/rust（Rust 试点）不在 16 项门禁内：如有改动请手动 cargo test / clippy"
-            "（见 backend/rust/media-worker/README.md）"
+            "backend/rust 改动将执行第 14 项 Rust 检查（cargo fmt / clippy / test）；"
+            "本机未找到 cargo 时跳过，CI 的 rust job 会覆盖"
         )
     if "backend_misc" in tags:
         plan.warnings.append(
@@ -542,6 +544,14 @@ def render_bash(plan: Plan) -> str:
         "GATE_EMPTY=1" if plan.empty else "GATE_EMPTY=0",
         f"GATE_CHANGED_COUNT={len(plan.changed_files)}",
         f"GATE_RUN_COUNT={len(plan.steps)}",
+        "GATE_RUST=1"
+        if (
+            plan.full
+            or plan.conservative
+            or "gate_impl" in plan.tags
+            or "rust" in plan.tags
+        )
+        else "GATE_RUST=0",
     ]
     for step, name in STEP_NAMES.items():
         run = step in plan.steps
@@ -687,7 +697,7 @@ def self_test() -> int:
     check("gate-impl-check-types-is-full", steps(["backend/scripts/check_types.py"]), set(STEP_NAMES))
     check("ci-config", steps([".github/workflows/ci.yml"]), {7, 16})
     check("root-docs", steps(["README.md"]), {16})
-    check("rust-only", steps(["backend/rust/media-worker/src/main.rs"]), {16})
+    check("rust-only", steps(["backend/rust/media-worker/src/main.rs"]), {14, 16})
     check("unknown-is-full", steps(["mystery.bin"]), set(STEP_NAMES))
     check("force-all", steps([], force_all=True), set(STEP_NAMES))
 
@@ -710,6 +720,13 @@ def self_test() -> int:
     check("web.github-backend", web_plan.github_outputs()["backend"], False)
     check("web.github-web", web_plan.github_outputs()["web"], True)
     check("web.github-scripts", web_plan.github_outputs()["scripts"], False)
+    check("web.github-rust", web_plan.github_outputs()["rust"], False)
+
+    rust_plan = build_plan(["backend/rust/media-worker/src/main.rs"])
+    check("rust.github-rust", rust_plan.github_outputs()["rust"], True)
+    check("rust.github-backend", rust_plan.github_outputs()["backend"], False)
+    check("rust.render-rust-flag", "GATE_RUST=1" in render_bash(rust_plan), True)
+    check("web.render-rust-flag", "GATE_RUST=0" in render_bash(web_plan), True)
 
     scripts_plan = build_plan(["scripts/ops/status.py"])
     check("scripts.github-scripts", scripts_plan.github_outputs()["scripts"], True)
@@ -719,6 +736,7 @@ def self_test() -> int:
     check("gate-impl.github-full", gate_plan.github_outputs()["full"], True)
     check("gate-impl.github-backend", gate_plan.github_outputs()["backend"], True)
     check("gate-impl.github-web", gate_plan.github_outputs()["web"], True)
+    check("gate-impl.github-rust", gate_plan.github_outputs()["rust"], True)
     check("gate-impl.warning", len(gate_plan.warnings) > 0, True)
 
     docs_plan = build_plan(["docs/overview/API参考.md"])

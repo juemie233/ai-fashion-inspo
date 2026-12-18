@@ -68,6 +68,14 @@ storage-audit G:/fashion-inspo-storage manifest.json \
 
 边界：不连数据库、不删除/移动文件；只读扫描。
 
+## 门禁与 CI
+
+- 改动 `backend/rust/**` 时，本地门禁第 14 项会执行 `cargo fmt --check`、
+  `cargo clippy --all-targets --locked -- -D warnings`、`cargo test --locked`；
+  本机找不到 `cargo` 时该步骤打印跳过，CI 的独立 `rust` job 仍会覆盖。
+- 本机未设置工具链环境变量时脚本会尝试回退到 D 盘目录（`RUSTUP_HOME`/`CARGO_HOME`/
+  `CARGO_TARGET_DIR`）；跨平台开发环境自行配置工具链即可。
+
 ## 边界
 
 - 不连数据库、不读业务配置

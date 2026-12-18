@@ -119,6 +119,21 @@ def test_plan_scripts_only_runs_ruff_and_script_check():
     assert gate_scope.build_plan(["backend/scripts/x.py"]).steps == {2, 7, 16}
 
 
+def test_plan_rust_changes_run_rust_subproject_step_and_docs():
+    plan = gate_scope.build_plan(["backend/rust/media-worker/src/main.rs"])
+
+    assert plan.steps == {14, 16}
+    assert "GATE_RUST=1" in gate_scope.render_bash(plan)
+
+
+def test_github_outputs_rust_only_triggers_rust_job():
+    outputs = gate_scope.build_plan(["backend/rust/media-worker/src/main.rs"]).github_outputs()
+
+    assert outputs["rust"] is True
+    assert outputs["backend"] is False
+    assert outputs["web"] is False
+
+
 def test_plan_gate_implementation_files_force_full_gate():
     """改门禁实现/基线文件必须跑全量：否则改 check_types 却不跑 mypy。"""
     for path in (
@@ -184,6 +199,7 @@ def test_github_outputs_gate_impl_runs_all_jobs():
     assert outputs["web"] is True
     assert outputs["mobile"] is True
     assert outputs["subprojects"] is True
+    assert outputs["rust"] is True
 
 
 def test_github_outputs_docs_only_uses_docs_job():
@@ -213,6 +229,7 @@ def test_github_outputs_force_full_runs_all_jobs():
     assert outputs["web"] is True
     assert outputs["mobile"] is True
     assert outputs["subprojects"] is True
+    assert outputs["rust"] is True
 
 
 def test_render_bash_is_eval_safe_and_contains_all_steps():
@@ -227,6 +244,7 @@ def test_render_bash_is_eval_safe_and_contains_all_steps():
     for step in gate_scope.STEP_NAMES:
         assert f"GATE_STEP_{step}=" in rendered
         assert f"GATE_NAME_{step}=" in rendered
+    assert int(namespace["GATE_RUST"]) == 0  # bash 里是字符串，Python exec 会当数字
 
 
 def test_render_text_lists_run_and_skip_reasons():

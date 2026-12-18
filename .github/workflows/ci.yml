@@ -18,6 +18,7 @@ name: CI
 #   web         ESLint（棘轮）+ 前端格式（改动文件）+ vitest + vue-tsc + 死代码基线（ts-prune，只拦新增）
 #   mobile      tsc 类型检查 + jest-expo 单测（含「非 <Text> 节点下不许有裸字符串」断言）
 #   subprojects browser-extension 纯函数测试 / face-service 存储层测试（按改动拆分）
+#   rust        Rust media-worker sidecar：cargo fmt --check + clippy -D warnings + cargo test
 #   docs        docs/ 改动但后端未动时，校验文档生成物（纯 AST，秒级）
 #   docs-drift  文档漂移（路径 / 端点 / 链接 / 索引 / 状态），任何非空改动都跑（纯正则，秒级）
 #   scripts     scripts/ 或 .github/ 改动时，只跑脚本规范 + ruff + 门禁计划自检
@@ -58,6 +59,7 @@ jobs:
       subprojects: ${{ steps.plan.outputs.subprojects }}
       browser_ext: ${{ steps.plan.outputs.browser_ext }}
       face_service: ${{ steps.plan.outputs.face_service }}
+      rust: ${{ steps.plan.outputs.rust }}
       docs: ${{ steps.plan.outputs.docs }}
       scripts: ${{ steps.plan.outputs.scripts }}
       full: ${{ steps.plan.outputs.full }}
@@ -320,6 +322,31 @@ jobs:
           CPU_ONNX="$(sed -n 's/^onnxruntime-gpu==//p' requirements.txt)"
           pip install -r /tmp/face-requirements-cpu.txt "onnxruntime==${CPU_ONNX}"
           python -m unittest -q test_storage.py
+
+  rust:
+    name: Rust sidecar（fmt / clippy / cargo test）
+    needs: changes
+    if: always() && needs.changes.outputs.rust != 'false'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/rust/media-worker
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链（stable，含 rustfmt/clippy）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 格式检查（cargo fmt --check）
+        run: cargo fmt --check
+
+      - name: clippy（-D warnings）
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: 单元测试（cargo test --locked）
+        run: cargo test --locked
 
   docs:
     name: 文档（生成物一致性，docs-only 改动）
