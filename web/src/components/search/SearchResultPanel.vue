@@ -237,7 +237,7 @@ const sortModeModel = computed({
   font-size: 13px;
   color: var(--violet);
   background: var(--violet-soft);
-  border: 1px solid var(--line) 6fe;
+  border: 1px solid var(--violet-border);
   border-radius: var(--radius-sm);
   padding: 4px 10px;
 }

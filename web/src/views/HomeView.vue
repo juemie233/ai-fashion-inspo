@@ -231,7 +231,9 @@ function handleHomeKeydown(event: KeyboardEvent) {
     return
   }
   const hasOpenModal = Boolean(
-    document.querySelector('.arco-modal-mask:not([style*="display: none"])'),
+    document.querySelector(
+      '.arco-modal-mask:not([style*="display: none"]), .arco-drawer-mask:not([style*="display: none"])',
+    ),
   )
   if (hasOpenModal) return
   if (event.key === '?' || (event.key === '/' && event.shiftKey)) {
@@ -376,7 +378,8 @@ loadPage(currentPage.value)
     <!-- 快捷键帮助 -->
     <a-modal v-model:visible="showShortcuts" title="快捷键" :width="460" :footer="false">
       <p class="shortcut-hint">
-        卡片获得焦点后生效；在输入框、下拉框或其它弹窗打开时不会拦截按键。
+        方向键 / Enter / F / Space 在卡片获得焦点后生效；? 与 Esc
+        在页面内生效。输入框、下拉框或其它弹窗打开时不拦截按键。
       </p>
       <ul class="shortcut-list">
         <li v-for="item in SHORTCUTS" :key="item.keys">

@@ -297,6 +297,37 @@ describe('HomeView 交互路径', () => {
     wrapper.unmount()
   })
 
+  it('上下方向键越界时保持当前卡片，不跨列跳转', async () => {
+    const originalWidth = window.innerWidth
+    // standard 密度在 1000px 为 2 列，便于验证同列上下移动与边界
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+    try {
+      const items = [ITEM, ...['i2', 'i3', 'i4', 'i5'].map((id) => ({ ...ITEM, id }))]
+      mocks.fetchInspirations.mockResolvedValue({ items, total: 5, page: 1, size: 40 })
+
+      const wrapper = mountView()
+      await flushPromises()
+      const card = (id: string) => wrapper.find(`.masonry-cell[data-insp-id="${id}"] .card-hit`)
+
+      // 第一排再向上：同列无上一排，保持原位（不能夹到第 0 项）
+      await card('i1').trigger('keydown', { key: 'ArrowUp' })
+      expect(card('i1').attributes('tabindex')).toBe('0')
+
+      await card('i1').trigger('keydown', { key: 'ArrowDown' })
+      expect(card('i3').attributes('tabindex')).toBe('0')
+
+      await card('i3').trigger('keydown', { key: 'ArrowDown' })
+      expect(card('i5').attributes('tabindex')).toBe('0')
+
+      // 末排再向下：同列无下一排，保持原位（不能夹到末项之外的其它列）
+      await card('i5').trigger('keydown', { key: 'ArrowDown' })
+      expect(card('i5').attributes('tabindex')).toBe('0')
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
+    }
+  })
+
   it('? 打开快捷键帮助', async () => {
     const wrapper = mountView()
     await flushPromises()

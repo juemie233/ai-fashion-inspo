@@ -268,7 +268,7 @@ const groupCount = computed(
   font-size: 11px;
 }
 .gen-item.is-pornographic .gen-item-porn {
-  color: var(--danger, var(--seal));
+  color: var(--seal);
   font-weight: 600;
 }
 .gen-item-meta {

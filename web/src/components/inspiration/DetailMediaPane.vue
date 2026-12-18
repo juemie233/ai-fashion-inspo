@@ -107,10 +107,10 @@ const cropOpen = defineModel<boolean>('cropOpen', { required: true })
   left: 20px;
   z-index: 3;
   padding: 2px 8px;
-  border: 1px solid var(--seal, #c0392b);
+  border: 1px solid var(--seal);
   border-radius: 2px;
   background: var(--glass);
-  color: var(--seal, var(--seal));
+  color: var(--seal);
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;

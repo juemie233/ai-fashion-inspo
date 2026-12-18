@@ -151,6 +151,7 @@ function handleGridKeydown(event: KeyboardEvent) {
   }
 
   let nextIndex: number | null = null
+  const vertical = key === 'ArrowUp' || key === 'ArrowDown'
   if (key === 'ArrowLeft') nextIndex = index - 1
   else if (key === 'ArrowRight') nextIndex = index + 1
   else if (key === 'ArrowUp') nextIndex = index - colCount.value
@@ -159,8 +160,13 @@ function handleGridKeydown(event: KeyboardEvent) {
   else if (key === 'End') nextIndex = props.items.length - 1
   if (nextIndex === null) return
   event.preventDefault()
-  const clamped = Math.max(0, Math.min(props.items.length - 1, nextIndex))
-  const next = props.items[clamped]
+  if (vertical) {
+    // 同列没有上一排/下一排时保持原位，不能把越界索引 clamp 到末项导致跨列跳转
+    if (nextIndex < 0 || nextIndex >= props.items.length) return
+  } else {
+    nextIndex = Math.max(0, Math.min(props.items.length - 1, nextIndex))
+  }
+  const next = props.items[nextIndex]
   if (next) focusCard(next.id)
 }
 
