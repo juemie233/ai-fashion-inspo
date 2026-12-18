@@ -24,6 +24,7 @@ from app.models.scraper import (
     ScraperHashtag,
     ScraperSchedule,
     ScraperTask,
+    XhsAuthorSchedule,
 )
 from app.models.task import PendingVectorBackfill, TaskQueue
 from app.models.task_run_log import TaskRunLog
@@ -57,6 +58,7 @@ __all__ = [
     "ScraperTask",
     "ScraperSchedule",
     "F2AuthorSchedule",
+    "XhsAuthorSchedule",
     "ScraperHashtag",
     "F2HashtagWork",
     "TaskQueue",

@@ -170,6 +170,67 @@ class F2AuthorScheduleOut(BaseModel):
         return format_utc(dt)
 
 
+class XhsAuthorScheduleCreate(BaseModel):
+    """为单个已登记小红书博主创建自动采集排期。"""
+
+    blogger_id: int = Field(..., ge=1, description="已登记小红书博主 ID")
+    interval_minutes: int = Field(
+        default=1440, ge=30, le=10080, description="执行间隔（分钟）；默认每天"
+    )
+    max_notes: int = Field(
+        default=30, ge=1, le=200, description="每次最多检查/采集多少篇最新笔记"
+    )
+    enabled: bool = Field(default=True, description="创建后是否启用")
+
+
+class XhsAuthorScheduleUpdate(BaseModel):
+    """更新小红书博主自动采集排期（仅更新传入字段）。"""
+
+    interval_minutes: int | None = Field(
+        default=None, ge=30, le=10080, description="执行间隔（分钟）"
+    )
+    max_notes: int | None = Field(
+        default=None, ge=1, le=200, description="每次最多检查多少篇最新笔记"
+    )
+    enabled: bool | None = Field(default=None, description="启用状态")
+
+
+class XhsAuthorScheduleBulkCreate(BaseModel):
+    """为全部已登记小红书博主补齐自动采集排期。"""
+
+    interval_minutes: int = Field(default=1440, ge=30, le=10080)
+    max_notes: int = Field(default=30, ge=1, le=200)
+    enable_existing: bool = Field(
+        default=True, description="已有排期时是否重新启用（不覆盖其间隔/篇数）"
+    )
+
+
+class XhsAuthorScheduleOut(BaseModel):
+    """小红书博主自动采集排期输出。"""
+
+    id: int
+    blogger_id: int
+    blogger_name: str
+    platform_user_id: str | None = None
+    profile_url: str | None = None
+    enabled: bool
+    interval_minutes: int
+    max_notes: int
+    next_run_at: datetime | None = None
+    last_run_at: datetime | None = None
+    last_task_id: int | None = None
+    run_count: int
+    last_error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+    @field_serializer("next_run_at", "last_run_at", "created_at", "updated_at")
+    def serialize_datetime(self, dt: datetime | None, _info: Any) -> str | None:
+        return format_utc(dt)
+
+
 class F2ImportRequest(BaseModel):
     """``POST /api/scraper/f2-import`` 的可选 JSON 请求体（2026-11-27）。
 

@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-18，共 27 个模块 / 379 个端点）。
+> **状态**：自动生成（2026-12-18，共 27 个模块 / 387 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -31,7 +31,7 @@
 | [models](#models) | `/api/models` | 26 |
 | [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
-| [scraper](#scraper) | `/api/scraper` | 52 |
+| [scraper](#scraper) | `/api/scraper` | 60 |
 | [search](#search) | `/api/search` | 6 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
@@ -486,6 +486,14 @@
 | `PATCH` | `/api/scraper/f2-schedules/{schedule_id}` | `update_f2_schedule` | 更新 f2 博主排期的间隔/日期窗口/启用状态。 |
 | `DELETE` | `/api/scraper/f2-schedules/{schedule_id}` | `delete_f2_schedule` | 删除 f2 博主排期；删除后该博主回到全局 post 自动获取。 |
 | `POST` | `/api/scraper/f2-schedules/{schedule_id}/run` | `run_f2_schedule_now` | 立即为某个博主执行一次 f2 获取任务。 |
+| `GET` | `/api/scraper/xhs-author-schedules/eligible-bloggers` | `list_xhs_schedule_eligible_bloggers` | 列出可供配置小红书自动采集排期的小红书博主。 |
+| `GET` | `/api/scraper/xhs-author-schedules` | `list_xhs_author_schedules` | 列出小红书博主自动采集排期。 |
+| `POST` | `/api/scraper/xhs-author-schedules` | `create_xhs_author_schedule` | 为单个已登记小红书博主创建自动采集排期。 |
+| `POST` | `/api/scraper/xhs-author-schedules/bulk` | `bulk_create_xhs_author_schedules` | 为全部已登记小红书博主补齐/启用自动采集排期。 |
+| `PATCH` | `/api/scraper/xhs-author-schedules/{schedule_id}` | `update_xhs_author_schedule` | 更新小红书博主自动采集排期的间隔/篇数/启用状态。 |
+| `DELETE` | `/api/scraper/xhs-author-schedules/{schedule_id}` | `delete_xhs_author_schedule` | 删除小红书博主自动采集排期（不影响博主与已入库素材）。 |
+| `POST` | `/api/scraper/xhs-author-schedules/{schedule_id}/run` | `run_xhs_author_schedule_now` | 立即为某个小红书博主创建一次按博主采集任务。 |
+| `POST` | `/api/scraper/xhs-follow-sync` | `create_xhs_follow_sync` | 提交「同步我的小红书关注列表」后台任务。 |
 | `PUT` | `/api/scraper/f2-like-user` | `set_f2_like_user` | 保存「我的喜欢」用的主页链接。 |
 | `PUT` | `/api/scraper/f2-like-max-counts` | `set_f2_like_max_counts` | 保存「我的喜欢」每次最多翻多少条点赞作品。 |
 | `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 采集话题标签存档：详情页提取的 #话题 按平台隔离统计。 |

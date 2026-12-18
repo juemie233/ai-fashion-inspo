@@ -64,6 +64,17 @@ from app.services.scraper.schedules import (
     run_schedule_now,
     update_schedule,
 )
+from app.services.scraper.xhs_author_schedules import (
+    bulk_create_schedules as xhs_bulk_create_schedules,
+    create_schedule as xhs_create_author_schedule,
+    delete_schedule as xhs_delete_author_schedule,
+    ensure_schedules_for_bloggers as xhs_ensure_author_schedules,
+    list_eligible_bloggers as xhs_list_eligible_bloggers,
+    list_schedules as xhs_list_author_schedules,
+    run_due_xhs_author_schedules,
+    run_schedule_now as xhs_run_author_schedule_now,
+    update_schedule as xhs_update_author_schedule,
+)
 from app.services.scraper.extension import complete_extension_task, create_extension_task
 from app.services.scraper.results import (
     batch_delete_task_results,
@@ -128,6 +139,15 @@ __all__ = [
     "run_due_schedules",
     "run_schedule_now",
     "update_schedule",
+    "xhs_bulk_create_schedules",
+    "xhs_create_author_schedule",
+    "xhs_delete_author_schedule",
+    "xhs_ensure_author_schedules",
+    "xhs_list_eligible_bloggers",
+    "xhs_list_author_schedules",
+    "run_due_xhs_author_schedules",
+    "xhs_run_author_schedule_now",
+    "xhs_update_author_schedule",
     # extension
     "complete_extension_task",
     "create_extension_task",

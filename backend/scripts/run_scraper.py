@@ -467,7 +467,7 @@ def run_scraper_sync(task_id: int):
     seen_xhs_note_ids: set[str] = set()
     existing_xhs_source_urls: set[str] = (
         _load_existing_xhs_source_urls()
-        if platform == "xiaohongshu" and not is_blogger
+        if platform == "xiaohongshu"
         else set()
     )
 
@@ -653,6 +653,7 @@ def run_scraper_sync(task_id: int):
                         browser_cookies,
                         existing_url_set,
                         content_hash_set,
+                        existing_source_urls=existing_xhs_source_urls,
                     )
                 )
             for n in blogger_notes:

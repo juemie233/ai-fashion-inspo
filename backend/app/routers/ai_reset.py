@@ -159,7 +159,12 @@ async def reset_all_data(
     )
     from app.models.tag import InspirationTag, Tag, TagAlias
     from app.models.task import TaskQueue
-    from app.models.scraper import ScraperSchedule, ScraperSeenURL, ScraperTask
+    from app.models.scraper import (
+        ScraperSchedule,
+        ScraperSeenURL,
+        ScraperTask,
+        XhsAuthorSchedule,
+    )
 
     # 防护 1：执行前快照（DB 一致性备份 + 素材目录移动，秒级）
     snapshot_dir, snap_moved = await aio.to_thread(_take_pre_reset_snapshot)
@@ -176,6 +181,7 @@ async def reset_all_data(
             (InspirationModel, "inspiration_models"),
             (ScraperTask, "scraper_tasks"),
             (Inspiration, "inspirations"),
+            (XhsAuthorSchedule, "xhs_author_schedules"),  # 小红书博主排期防复活
             (Blogger, "bloggers"),
             (Model, "models"),
             (TagAlias, "tag_aliases"),

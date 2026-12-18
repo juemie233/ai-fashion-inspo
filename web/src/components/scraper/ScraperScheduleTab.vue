@@ -14,6 +14,7 @@ import {
 import { PLATFORM_LABELS } from '@/composables/useScraperTasks'
 import F2AutoCard from '@/components/scraper/F2AutoCard.vue'
 import F2AuthorScheduleCard from '@/components/scraper/F2AuthorScheduleCard.vue'
+import XhsAuthorScheduleCard from '@/components/scraper/XhsAuthorScheduleCard.vue'
 import type { ScraperSchedule } from '@/types/scraper'
 
 const {
@@ -278,6 +279,9 @@ function getColumns() {
 
 <template>
   <div>
+    <!-- 小红书博主自动采集：关注同步 + 按博主定时增量 -->
+    <XhsAuthorScheduleCard />
+
     <!-- 抖音 f2 通道的排期：每日自动获取（密钥词计划是本页另一类排期） -->
     <F2AutoCard />
     <F2AuthorScheduleCard />

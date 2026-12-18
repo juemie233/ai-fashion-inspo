@@ -352,6 +352,17 @@ export function summarizeResult(
           .filter(Boolean)
           .join(' · ') || '同步完成'
       )
+    case 'xhs_follow_sync':
+      return (
+        [
+          r.following_total != null ? `关注 ${r.following_total}` : '',
+          r.created ? `新增 ${r.created}` : '',
+          r.updated ? `补全 ${r.updated}` : '',
+          r.skipped ? `跳过 ${r.skipped}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || '同步完成'
+      )
     case 'blogger_avatar_fill':
       // 头像补全：只报「补上 / 跳过（没有来源）/ 失败」三个数，明细在结果面板
       return [

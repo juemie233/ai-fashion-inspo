@@ -228,6 +228,15 @@ describe('summarizeResult', () => {
     expect(text).toBe('关注列表 120 · 已关注 8 · 未关注 110 · 无法判断 2')
   })
 
+  it('xhs_follow_sync 汇报关注列表与博主登记结果', () => {
+    const text = summarizeResult(
+      'xhs_follow_sync',
+      { following_total: 15, created: 3, updated: 2, skipped: 1 },
+      null,
+    )
+    expect(text).toBe('关注 15 · 新增 3 · 补全 2 · 跳过 1')
+  })
+
   it('f2_import 入库量与计划量一致时只显示入库数', () => {
     const text = summarizeResult(
       'f2_import',

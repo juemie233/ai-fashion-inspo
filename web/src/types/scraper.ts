@@ -122,6 +122,35 @@ export interface F2AuthorSchedule {
   updated_at: string
 }
 
+/** 小红书博主自动采集排期（后端 GET /api/scraper/xhs-author-schedules）。 */
+export interface XhsAuthorSchedule {
+  id: number
+  blogger_id: number
+  blogger_name: string
+  platform_user_id: string | null
+  profile_url: string | null
+  enabled: boolean
+  interval_minutes: number
+  max_notes: number
+  next_run_at: string | null
+  last_run_at: string | null
+  last_task_id: number | null
+  run_count: number
+  last_error: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** 可配置小红书自动采集的小红书博主。 */
+export interface XhsEligibleBlogger {
+  id: number
+  name: string
+  platform_user_id: string | null
+  profile_url: string | null
+  has_schedule: boolean
+  can_schedule: boolean
+}
+
 /** 入库前预览结果（后端 `GET /api/scraper/f2-preview`，与入库共用判重链路）。 */
 export interface F2PreviewResult {
   /** 扫描根目录 */

@@ -119,6 +119,9 @@ async def _scraper_schedule_loop() -> None:
     from app.database import async_session
     from app.services import scraper_service
     from app.services.scraper.f2_schedules import run_due_f2_schedules
+    from app.services.scraper.xhs_author_schedules import (
+        run_due_xhs_author_schedules,
+    )
     from app.services.task_runner import maybe_schedule_auto_import
 
     while True:
@@ -128,6 +131,11 @@ async def _scraper_schedule_loop() -> None:
                 triggered = await scraper_service.run_due_schedules(db)
                 if triggered:
                     logger.info(f"[定时采集] 本次触发 {triggered} 个计划")
+                xhs_scheduled = await run_due_xhs_author_schedules(db)
+                if xhs_scheduled:
+                    logger.info(
+                        f"[小红书博主排期] 本次创建 {xhs_scheduled} 个任务"
+                    )
                 f2_scheduled = await run_due_f2_schedules(db)
                 if f2_scheduled:
                     logger.info(f"[f2 独立排期] 本次创建 {f2_scheduled} 个任务")

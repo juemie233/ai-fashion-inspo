@@ -961,3 +961,51 @@ def test_run_blogger_mode_api_failure_stops_without_playwright_fallback(monkeypa
             existing_url_set=set(),
             content_hash_set=set(),
         )
+
+
+def test_run_blogger_mode_skips_existing_notes(monkeypatch):
+    """博主模式对已入库 token-free 源地址跳过详情请求与下载（增量语义）。"""
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: False)
+    monkeypatch.setattr(sx, "try_fetch_blogger_notes", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        sx,
+        "collect_blogger_note_urls",
+        lambda *_a, **_k: [
+            "https://www.xiaohongshu.com/explore/n1",
+            "https://www.xiaohongshu.com/explore/n2",
+        ],
+    )
+    extracted: list[str] = []
+
+    def _fake_extract(_page, note_url):
+        extracted.append(note_url)
+        return {
+            "img_urls": ["https://img.example/2.jpg"],
+            "video_urls": [],
+            "caption": "",
+            "tags": [],
+        }
+
+    monkeypatch.setattr(sx, "extract_note_detail", _fake_extract)
+    _capture_downloads(monkeypatch)
+
+    found, added, logs = sx.run_blogger_mode(
+        page=None,
+        task_id=42,
+        blogger_id=7,
+        config={"profile_url": "https://www.xiaohongshu.com/user/profile/7"},
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={},
+        existing_url_set=set(),
+        content_hash_set=set(),
+        existing_source_urls={"https://www.xiaohongshu.com/explore/n1"},
+    )
+
+    assert extracted == ["https://www.xiaohongshu.com/explore/n2"]
+    assert (found, added) == (1, 1)
+    assert len(logs) == 2
+    assert logs[0]["note"] == "https://www.xiaohongshu.com/explore/n1"
+    assert logs[0]["skipped"] == "已入库"

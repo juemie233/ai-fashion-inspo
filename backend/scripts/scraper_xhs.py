@@ -1036,6 +1036,7 @@ def run_blogger_mode(
     browser_cookies: dict,
     existing_url_set: set[str],
     content_hash_set: set[str],
+    existing_source_urls: set[str] | None = None,
 ) -> tuple[int, int, list[dict]]:
     """按博主采集：取博主笔记列表 → 逐篇提取全量内容并入库。
 
@@ -1053,6 +1054,8 @@ def run_blogger_mode(
 
     风控缓解：详情页/接口访问间隔 2~4s（可经 config["detail_delay"] 调整）；
     单条提取失败跳过并记录，不影响其余笔记；致命风控停止整轮（不重试）。
+    已在素材库按 token-free 源地址存在的笔记直接跳过，不再请求详情/下载，
+    实现重复定时运行时的增量拉取。
 
     Args:
         page: Playwright 页面对象（回退路径使用；走接口时不需要）。
@@ -1066,6 +1069,7 @@ def run_blogger_mode(
         browser_cookies: 浏览器 Cookie 字典（接口路径的签名同样需要）。
         existing_url_set: 已存在 URL 集合。
         content_hash_set: 内容 MD5 集合。
+        existing_source_urls: 素材库中已存在的 token-free 小红书笔记源地址。
 
     Returns:
         (items_found, items_added, notes_log) — 提取数 / 入库数 / 每篇笔记漏斗。
@@ -1084,6 +1088,7 @@ def run_blogger_mode(
     max_notes = int(config.get("max_notes", 50))
     max_scrolls = int(config.get("max_scrolls", 15))
     detail_delay = float(config.get("detail_delay", 3.0))  # 详情页间隔（秒）
+    existing_source_urls = existing_source_urls or set()
 
     print(f"按博主采集：blogger_id={blogger_id}，目标 {max_notes} 篇笔记")
 
@@ -1132,6 +1137,23 @@ def run_blogger_mode(
     meta_map: dict[str, dict] = {}
 
     for i, note_url in enumerate(note_urls, 1):
+        source_url = (
+            note_url_of({"note_id": note_id_of(note_url)})
+            or note_url.split("?", 1)[0]
+        )
+        if source_url in existing_source_urls:
+            notes_log.append(
+                {
+                    "note": source_url,
+                    "skipped": "已入库",
+                    "img_count": 0,
+                    "video_count": 0,
+                    "caption_len": 0,
+                    "added": 0,
+                }
+            )
+            print(f"  [{i}/{len(note_urls)}] 跳过已入库笔记: {source_url}")
+            continue
         try:
             if api_scraper is not None:
                 note = api_notes_by_url[note_url]

@@ -17,9 +17,14 @@ from app.schemas.scraper import (
     ScraperScheduleUpdate,
     ScraperTaskCreate,
     ScraperTaskOut,
+    XhsAuthorScheduleBulkCreate,
+    XhsAuthorScheduleCreate,
+    XhsAuthorScheduleOut,
+    XhsAuthorScheduleUpdate,
 )
 from app.services import scraper_service
 from app.services.scraper import f2_schedules
+from app.services.scraper import xhs_author_schedules
 from app.services.chrome_manager import chrome_manager
 from app.utils.auth import require_api_key
 from app.utils.time import format_utc
@@ -745,6 +750,112 @@ async def run_f2_schedule_now(
 ) -> dict:
     """立即为某个博主执行一次 f2 获取任务。"""
     return await f2_schedules.run_schedule_now(db, schedule_id)
+
+
+@router.get("/xhs-author-schedules/eligible-bloggers")
+async def list_xhs_schedule_eligible_bloggers(
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """列出可供配置小红书自动采集排期的小红书博主。"""
+    return await xhs_author_schedules.list_eligible_bloggers(db)
+
+
+@router.get("/xhs-author-schedules", response_model=list[XhsAuthorScheduleOut])
+async def list_xhs_author_schedules(
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """列出小红书博主自动采集排期。"""
+    return await xhs_author_schedules.list_schedules(db)
+
+
+@router.post(
+    "/xhs-author-schedules",
+    response_model=XhsAuthorScheduleOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_xhs_author_schedule(
+    data: XhsAuthorScheduleCreate,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """为单个已登记小红书博主创建自动采集排期。"""
+    return await xhs_author_schedules.create_schedule(db, data)
+
+
+@router.post("/xhs-author-schedules/bulk")
+async def bulk_create_xhs_author_schedules(
+    data: XhsAuthorScheduleBulkCreate,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """为全部已登记小红书博主补齐/启用自动采集排期。"""
+    return await xhs_author_schedules.bulk_create_schedules(db, data)
+
+
+@router.patch(
+    "/xhs-author-schedules/{schedule_id}",
+    response_model=XhsAuthorScheduleOut,
+)
+async def update_xhs_author_schedule(
+    schedule_id: int,
+    data: XhsAuthorScheduleUpdate,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """更新小红书博主自动采集排期的间隔/篇数/启用状态。"""
+    return await xhs_author_schedules.update_schedule(db, schedule_id, data)
+
+
+@router.delete("/xhs-author-schedules/{schedule_id}")
+async def delete_xhs_author_schedule(
+    schedule_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """删除小红书博主自动采集排期（不影响博主与已入库素材）。"""
+    return await xhs_author_schedules.delete_schedule(db, schedule_id)
+
+
+@router.post("/xhs-author-schedules/{schedule_id}/run")
+async def run_xhs_author_schedule_now(
+    schedule_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """立即为某个小红书博主创建一次按博主采集任务。"""
+    return await xhs_author_schedules.run_schedule_now(db, schedule_id)
+
+
+@router.post("/xhs-follow-sync", status_code=status.HTTP_201_CREATED)
+async def create_xhs_follow_sync(
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """提交「同步我的小红书关注列表」后台任务。
+
+    拉取当前登录账号的关注列表，幂等登记/补全小红书博主；同步完成后可在
+    「小红书博主自动采集」中为博主开启定时增量采集。
+    """
+    from pathlib import Path
+
+    from app.config import settings
+    from app.services.task_runners.xhs_follow_sync import (
+        create_xhs_follow_sync_task,
+    )
+
+    cookie_path = Path(settings.storage_root) / "cookies" / "xiaohongshu_cookies.json"
+    if not cookie_path.exists():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "未找到小红书 Cookie（storage/cookies/xiaohongshu_cookies.json），"
+                "请先在源配置页导入小红书 Cookie 后再同步关注列表"
+            ),
+        )
+    task, running_id = await create_xhs_follow_sync_task(db)
+    if task is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"已有进行中的小红书关注同步任务（#{running_id}）",
+        )
+    return {
+        "task_id": task.id,
+        "message": "已提交小红书关注列表同步任务",
+    }
 
 
 @router.put("/f2-like-user")

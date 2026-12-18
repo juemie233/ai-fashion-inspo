@@ -58,6 +58,7 @@ _ALL_TABLES = [
     "scraper_seen_urls",
     "scraper_schedules",
     "f2_author_schedules",
+    "xhs_author_schedules",
     "scraper_tasks",
     "scraper_hashtags",
     "f2_hashtag_works",
