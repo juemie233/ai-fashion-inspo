@@ -459,7 +459,9 @@ async def _build_material_vectors(
     返回:
         与 inss 等长的结果列表
     """
+    from app.services import video_service
     from app.services.vector.embedding import (
+        aggregate_image_embeddings,
         build_inspiration_text,
         generate_image_embeddings,
         generate_text_embedding,
@@ -490,7 +492,7 @@ async def _build_material_vectors(
     has_text = [bool(text) for text in texts]
     text_all_failed = any(has_text) and not any(vec is not None for vec in text_vecs)
     if text_all_failed and with_images:
-        image_count = sum(1 for insp in inss if insp.media_type == "image")
+        image_count = sum(1 for insp in inss if insp.media_type in ("image", "video"))
         if image_count:
             # P2-3：区分「Ollama 连不上」和「文本内容/单条数据导致的嵌入失败」，
             # 后者不是 Ollama 故障，日志不能误导成服务不可用（任务无论如何都会失败收尾）。
@@ -509,23 +511,48 @@ async def _build_material_vectors(
 
     image_vecs: list[list[float] | None] = [None] * len(inss)
     if with_images and not text_all_failed:
-        image_paths = [
-            str(settings.storage_root / insp.file_path)
-            for insp in inss
-            if insp.media_type == "image"
+        # 每个素材的编码源帧：图片为原图；视频为均匀采样的多帧关键帧（聚合为一条向量）
+        image_source_paths: dict[int, list[str]] = {}
+        for i, insp in enumerate(inss):
+            if insp.media_type == "image":
+                # 图片沿用原逻辑直接拼路径（文件缺失交给 CLIP 编码失败计数，不在此预先过滤）
+                paths = (
+                    [settings.storage_root / insp.file_path]
+                    if insp.file_path
+                    else []
+                )
+            elif insp.media_type == "video":
+                try:
+                    paths = await video_service.resolve_vector_frames(insp)
+                except Exception as exc:  # noqa: BLE001 —— 单素材解析失败按编码失败降级
+                    logger.debug(
+                        "向量回填解析视频源帧失败（按无法编码处理）%s: %s",
+                        insp.id,
+                        exc,
+                    )
+                    paths = []
+            else:
+                continue
+            if paths:
+                image_source_paths[i] = [str(path) for path in paths]
+        all_paths = [
+            path for paths in image_source_paths.values() for path in paths
         ]
-        if image_paths:
+        if all_paths:
             # 按 _ENCODE_BATCH_SIZE 切块（与进度提交间隔解耦，见该常量注释）
             by_path: dict[str, list[float] | None] = {}
-            for start in range(0, len(image_paths), _ENCODE_BATCH_SIZE):
-                chunk = image_paths[start : start + _ENCODE_BATCH_SIZE]
+            for start in range(0, len(all_paths), _ENCODE_BATCH_SIZE):
+                chunk = all_paths[start : start + _ENCODE_BATCH_SIZE]
                 encoded = await generate_image_embeddings(chunk)
                 # 等长契约由 generate_image_embeddings 保证；万一返回偏短，缺失的路径
                 # 取不到向量 → 该素材计入 image_failed（而不是整窗抛错中断任务）
                 by_path.update(dict(zip(chunk, encoded, strict=False)))
-            for i, insp in enumerate(inss):
-                if insp.media_type == "image":
-                    image_vecs[i] = by_path.get(str(settings.storage_root / insp.file_path))
+            for i, paths in image_source_paths.items():
+                frame_vecs = [by_path.get(path) for path in paths]
+                if len(paths) == 1:
+                    image_vecs[i] = frame_vecs[0]
+                else:
+                    image_vecs[i] = aggregate_image_embeddings(frame_vecs)
 
     return [
         _ItemVectors(
@@ -593,6 +620,7 @@ async def execute_vector_backfill(db: AsyncSession, task: TaskQueue) -> None:
     说明:
         - 素材在执行期间被删除时按「跳过」计，不影响任务完成。
         - 任务幂等：upsert 语义，重复执行不会产生重复向量。
+        - 视频素材：均匀采样关键帧分别编码后聚合为一条图像向量（与单素材重建一致）。
         - payload 支持 mode="text"：只重建文本向量（全量文本重建场景，
           如公式版本升级后），跳过图像向量避免无谓的 CLIP 全库编码；
           成功后把文本公式版本写入标记文件，管理页的「版本过期」提醒解除。

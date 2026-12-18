@@ -874,3 +874,23 @@ class TestProbeAndTimestampAssign:
         assert mapping["frame_001.jpg"] == 0.0
         assert mapping["frame_002.jpg"] == 12.0  # 按间隔估算并截断到视频时长
         assert mapping["frame_003.jpg"] == 12.0  # 不超过视频时长
+
+
+async def test_resolve_vector_frames_samples_evenly(monkeypatch):
+    """视频向量源帧：均匀采样最多 video_vector_max_frames 帧（首/中/尾）。"""
+    from types import SimpleNamespace
+
+    frames = [Path(f"frame_{index}.jpg") for index in range(1, 6)]
+
+    async def _extract(_insp):
+        return frames
+
+    monkeypatch.setattr(vs, "extract_keyframes", _extract)
+    monkeypatch.setattr(vs.settings, "video_vector_max_frames", 3)
+    out = await vs.resolve_vector_frames(SimpleNamespace(media_type="video"))
+    assert [path.name for path in out] == [
+        "frame_1.jpg",
+        "frame_3.jpg",
+        "frame_5.jpg",
+    ]
+    assert await vs.resolve_vector_frames(SimpleNamespace(media_type="document")) == []

@@ -227,6 +227,11 @@ def _iter_extracted_tags_raw(
         "atmosphere": "atmosphere",
         "expression": "expression",
         "leg_posture": LEG_POSTURE_CATEGORY,
+        # 视频专属结构化维度（仅视频 Prompt 后缀要求输出；图片路径通常不产出）
+        "action": "action",
+        "shot_type": "shot_type",
+        "outfit_change": "outfit_change",
+        "scene": "scene",
         "Atmosphere": "atmosphere",
         "Expression": "expression",
         "Leg_Posture": LEG_POSTURE_CATEGORY,

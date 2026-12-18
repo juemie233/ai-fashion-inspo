@@ -18,6 +18,7 @@
 import asyncio
 import json
 import logging
+import math
 import threading
 import time
 from pathlib import Path
@@ -426,6 +427,57 @@ async def generate_image_embedding(
     if file_path is None and image_bytes is None:
         return None
     return await asyncio.to_thread(_encode_image_sync, file_path, image_bytes)
+
+
+def aggregate_image_embeddings(
+    vectors: list[list[float] | None],
+) -> list[float] | None:
+    """聚合多帧图像向量：过滤无效项后求均值并做 L2 归一化。
+
+    单帧/全部同向时等价于原向量；跨帧穿搭的视频用多帧质心作为视频级视觉向量，
+    比只看首帧更能覆盖换装与后段镜头。全部无效或零向量返回 None。
+    """
+    valid: list[list[float]] = []
+    for vec in vectors:
+        if not isinstance(vec, list) or not vec:
+            continue
+        try:
+            floats = [float(x) for x in vec]
+        except (TypeError, ValueError) as exc:
+            logger.debug("跳过非法图像向量（聚合忽略）: %s", exc)
+            continue
+        if all(math.isfinite(x) for x in floats):
+            valid.append(floats)
+    if not valid:
+        return None
+    dim = len(valid[0])
+    same_dim = [vec for vec in valid if len(vec) == dim]
+    if not same_dim:
+        return None
+    if len(same_dim) == 1:
+        return same_dim[0]
+    sums = [0.0] * dim
+    for vec in same_dim:
+        for i, value in enumerate(vec):
+            sums[i] += value
+    mean = [value / len(same_dim) for value in sums]
+    norm = math.sqrt(sum(value * value for value in mean))
+    if norm <= 0 or not math.isfinite(norm):
+        return None
+    return [value / norm for value in mean]
+
+
+async def generate_image_embedding_aggregate(
+    file_paths: list[str],
+) -> list[float] | None:
+    """为同一素材的多帧图像生成聚合向量（单帧走原路径，多帧均值+归一化）。"""
+    paths = [path for path in file_paths if path]
+    if not paths:
+        return None
+    if len(paths) == 1:
+        return await generate_image_embedding(file_path=paths[0])
+    vectors = await generate_image_embeddings(paths)
+    return aggregate_image_embeddings(vectors)
 
 
 async def generate_image_embeddings(file_paths: list[str]) -> list[list[float] | None]:

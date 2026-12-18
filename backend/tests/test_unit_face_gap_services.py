@@ -607,3 +607,43 @@ async def test_write_detections_preserves_excluded_and_reindexes():
     assert len(new_rows) == 1
     assert new_rows[0].face_index == 2
     assert new_rows[0].embedding == emb_new
+
+
+async def test_execute_face_scan_samples_video_frames_evenly(tmp_path, monkeypatch):
+    """视频人脸扫描均匀采样（首/中/尾），不再是只取前 N 帧。"""
+    frames = []
+    for index in range(5):
+        frame = tmp_path / f"frame_{index + 1}.jpg"
+        frame.write_bytes(f"frame-{index}".encode())
+        frames.append(frame)
+
+    async def _fake_keyframes(_insp_id, _fpath):
+        return frames
+
+    monkeypatch.setattr(
+        "app.services.task_runners.face_scan.video_service.extract_keyframes_for_video",
+        _fake_keyframes,
+    )
+    monkeypatch.setattr(settings, "face_scan_video_max_frames", 3)
+    seen_images: list[list[bytes]] = []
+
+    async def _fake_embed_batch(images, filenames=None):
+        seen_images.append(list(images))
+        return {
+            "items": [
+                {"index": i, "faces": [{"embedding": [0.1] * 4, "bbox": [0, 0, 2, 2], "det_score": 0.9}]}
+                for i in range(len(images))
+            ]
+        }
+
+    monkeypatch.setattr(runner.face_client, "embed_batch", _fake_embed_batch)
+    await _image_insp("scan-video-sample", data=b"fake", media="video")
+    task_id = await _make_scan_task()
+
+    async with async_session() as db:
+        task = await db.get(TaskQueue, task_id)
+        await runner.execute_face_scan(db, task)
+        await db.refresh(task)
+
+    assert seen_images == [[b"frame-0", b"frame-2", b"frame-4"]]
+    assert task.result["faces"] == 3

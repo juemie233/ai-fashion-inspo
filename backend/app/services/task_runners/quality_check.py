@@ -15,6 +15,7 @@ from app.config import settings
 from app.database import async_session
 from app.models.inspiration import AIAnalysisLog, AIQualityReview, Inspiration
 from app.models.task import TaskQueue
+from app.services import video_service
 from app.services.ai_service import check_image_quality
 from app.services.task_runners.common import (
     PermanentTaskError,
@@ -38,8 +39,9 @@ QUALITY_FAIL_WARN_RATIO = 0.2
 def quality_review_media_types() -> tuple[str, ...]:
     """当前质量审核允许的素材类型。
 
-    默认只审图片；``quality_review_include_video=True`` 时才把视频（首帧）纳入。
-    任务创建和执行共用这一口径，避免 API 提交了视频、执行器又跳过造成“总数虚高”。
+    默认只审图片；``quality_review_include_video=True`` 时才把视频（从关键帧均匀采样
+    多帧送审）纳入。任务创建和执行共用这一口径，避免 API 提交了视频、执行器又跳过造成
+    “总数虚高”。
     """
     return ("image", "video") if settings.quality_review_include_video else ("image",)
 
@@ -76,16 +78,17 @@ async def create_quality_check_task(
 async def _quality_check_one(
     sem: asyncio.Semaphore,
     inspiration_id: str,
-    file_path: str,
+    file_path: str | list[str],
     prefilter_vector: list[float] | None = None,
     force: bool = False,
     stats: dict | None = None,
 ) -> tuple[str, str, str, bool]:
-    """审核单张图片（独立数据库会话），返回 (素材 ID, 状态, 原因, 是否疑似 AI)。
+    """审核单张图片或视频采样帧（独立数据库会话），返回 (素材 ID, 状态, 原因, 是否疑似 AI)。
 
     状态为 approved/rejected/pending（审核失败保持 pending）。
 
     参数:
+        file_path: 图片相对路径或视频采样帧相对路径列表
         force: 为 True 时覆盖写入已审查素材（随机复审场景）
         prefilter_vector: 预取的图像向量，供负样本初筛器复用（避免逐条全表扫描）
     """
@@ -132,23 +135,55 @@ async def _quality_check_one(
 
 
 def _audit_path(media_type: str, file_path: str, thumbnail_path: str | None) -> str:
-    """返回送审用的文件路径。
-
-    视频审核用首帧缩略图（AI 视觉模型只接受图片）：上传时 ffmpeg 已抽好首帧，
-    审核时直接用，避免逐条再跑 ffmpeg；没有缩略图才退回原文件（会读图失败 → 保持
-    pending 并在原因里写明，不静默漏审）。图片始终用原文件，保证复审能看清细节。
-
-    Args:
-        media_type: 素材类型（image / video）
-        file_path: 原始文件相对路径
-        thumbnail_path: 缩略图相对路径（视频首帧）
-
-    Returns:
-        实际传给 AI 审核的文件相对路径
-    """
+    """视频关键帧不可用时的兜底送审路径：首帧缩略图（无缩略图则原文件）。"""
     if media_type == "video" and thumbnail_path:
         return thumbnail_path
     return file_path
+
+
+async def _resolve_quality_frame_paths(
+    inspiration_id: str,
+    media_type: str,
+    file_path: str,
+    thumbnail_path: str | None,
+) -> list[str]:
+    """解析质量审核送审帧路径列表（相对 storage_root）。
+
+    - 图片：原图单帧；
+    - 视频：懒提取/复用关键帧后按 ``quality_review_video_max_frames`` 均匀采样
+      （首尾优先覆盖全片，而非只看首帧缩略图）；关键帧提取失败或无可读帧时
+      回退首帧缩略图/原文件（保持旧降级路径，不静默漏审）。
+    """
+    if media_type != "video":
+        return [file_path]
+    try:
+        frames = await video_service.extract_keyframes_for_video(
+            inspiration_id, file_path
+        )
+    except Exception as exc:  # noqa: BLE001 —— 抽帧失败降级回缩略图/原文件
+        logger.debug(
+            "质量审核提取视频关键帧失败（回退缩略图/原文件）%s: %s",
+            inspiration_id,
+            exc,
+        )
+        frames = []
+    if frames:
+        sampled = video_service.sample_frames(
+            frames, max(1, int(settings.quality_review_video_max_frames or 1))
+        )
+        rel_paths: list[str] = []
+        for frame in sampled:
+            try:
+                rel_paths.append(frame.relative_to(settings.storage_root).as_posix())
+            except ValueError:
+                logger.debug(
+                    "质量审核关键帧不在 storage_root 下（跳过）%s: %s",
+                    inspiration_id,
+                    frame,
+                )
+        if rel_paths:
+            return rel_paths
+    return [_audit_path(media_type, file_path, thumbnail_path)]
 
 
 async def execute_quality_check(db: AsyncSession, task: TaskQueue) -> None:
@@ -198,14 +233,18 @@ async def execute_quality_check(db: AsyncSession, task: TaskQueue) -> None:
     ).where(
         Inspiration.id.in_(inspiration_ids),
         Inspiration.deleted_at.is_(None),
-        # 默认只审图片；打开 quality_review_include_video 后才把视频首帧纳入。
+        # 默认只审图片；打开 quality_review_include_video 后才把视频采样帧纳入。
         Inspiration.media_type.in_(media_types),
     )
     if not is_random:
         stmt = stmt.where(Inspiration.quality_status == "pending")
     result = await db.execute(stmt)
     rows = result.all()
-    insp_map = {r[0]: _audit_path(r[2], r[1], r[3]) for r in rows}
+    insp_map: dict[str, list[str]] = {}
+    for row in rows:
+        insp_map[row[0]] = await _resolve_quality_frame_paths(
+            row[0], row[2], row[1], row[3]
+        )
     items = [(iid, insp_map[iid]) for iid in inspiration_ids if iid in insp_map]
 
     # 一次性批量预取全部图像向量供初筛器复用：逐条 get_vector 每次都会全表加载

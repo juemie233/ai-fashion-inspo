@@ -311,20 +311,21 @@ def _should_sample_ai_check(inspiration_id: str, rate: float) -> bool:
 async def check_image_quality(
     db: AsyncSession,
     inspiration_id: str,
-    file_path: str,
+    file_path: str | list[str],
     force: bool = False,
     prefilter_vector: list[float] | None = None,
     stats: dict | None = None,
 ) -> tuple[str, str, bool]:
     """轻量质量审核：先做穿搭二分类；AI 生成检测仅在配置开启时执行（默认关闭）。
 
-    与完整分析不同，这里输出简短、速度快。审核结果直接写回
-    Inspiration 的 quality_status / quality_reason / is_ai_generated 字段。
+    图片传单个相对路径；视频可传均匀采样后的多帧相对路径列表：逐帧判断，
+    任一帧确认「完整真人穿搭」即通过（提前结束省调用）；全部帧被拒才拒绝，
+    全部帧调用/解析失败保持 pending。结果只写回一次素材字段。
 
     参数:
         db: 数据库会话
         inspiration_id: 素材 UUID
-        file_path: 图片文件的相对路径
+        file_path: 图片相对路径，或视频采样帧相对路径列表
         force: 为 True 时覆盖写入，忽略素材当前审核状态（用于随机复审已审查素材）；
             默认 False 仅写入 pending 素材，避免覆盖人工翻案
         prefilter_vector: 预取的图像向量（批量审核场景由任务执行器一次性批量读取，
@@ -338,6 +339,13 @@ async def check_image_quality(
         (status, reason, is_ai_generated) — status 为 approved/rejected/pending
         （审核失败保持 pending）；is_ai_generated 为是否疑似 AI 生成标记
     """
+    frame_paths = (
+        [file_path] if isinstance(file_path, str) else [p for p in file_path if p]
+    )
+    if not frame_paths:
+        return "pending", "审核失败: 无可用图片", False
+    single_image = len(frame_paths) == 1
+
     # 默认不审查任何素材的 AI 生成问题：关闭时所有路径都不调用 AI 检测，
     # 也不改写 is_ai_generated（保留历史标记与本地出图不变量）。
     check_ai_generated = bool(settings.quality_review_check_ai_generated)
@@ -371,10 +379,27 @@ async def check_image_quality(
         stats["prompt_hash"] = outfit_prompt_hash
         stats["model_name"] = settings.ollama_vision_model
 
+    loaded_images: list[str] = []
+    first_read_error: Exception | None = None
     try:
-        image_data, _ = await _read_image_base64(file_path)
-        # 规则预检：命中即拒，省掉两次 VLM 调用（原因码进 stats，供复盘与统计）
-        precheck_code = _precheck_image(image_data) if settings.quality_precheck_enabled else None
+        for path in frame_paths:
+            try:
+                image_data, _ = await _read_image_base64(path)
+                loaded_images.append(image_data)
+            except Exception as exc:  # noqa: BLE001 —— 单帧读取失败：记录后由后续判定兜底
+                if first_read_error is None:
+                    first_read_error = exc
+        if not loaded_images:
+            raise first_read_error or FileNotFoundError("无可用图片")
+        # 规则预检：命中即拒，省掉两次 VLM 调用（原因码进 stats，供复盘与统计）。
+        # 视频多帧：只有所有可读帧都命中预检才拒绝，避免单个近景/裁切帧误杀整段视频。
+        precheck_code = None
+        if settings.quality_precheck_enabled:
+            codes = [_precheck_image(image_data) for image_data in loaded_images]
+            if single_image:
+                precheck_code = codes[0]
+            elif all(codes):
+                precheck_code = next((code for code in codes if code), None)
         if precheck_code:
             precheck_reason = {
                 "low_quality": "前置规则：图片过小或近乎纯色，无法判断穿搭",
@@ -452,31 +477,81 @@ async def check_image_quality(
                     return "pending", err, False
                 return "rejected", reason, False
 
-    # 第一步：穿搭二分类
-    raw, err = await _ollama_vision_chat(image_data, outfit_prompt, model_cfg, temperature=0.1)
-    if err:
-        return "pending", f"审核失败: {err}", False
+    # 第一步：穿搭二分类（视频逐帧判断，任一帧确认为完整穿搭即通过）
+    first_error: str | None = None
+    first_invalid_parse: str | None = None
+    first_invalid_value: str | None = None
+    evaluated_any = False
+    decided_is_outfit: bool | None = None
+    approved_reason: str | None = None
+    approved_image_data: str | None = None
+    rejected_reason: str | None = None
+    rejected_reason_code: str | None = None
+    for image_data in loaded_images:
+        raw, err = await _ollama_vision_chat(
+            image_data, outfit_prompt, model_cfg, temperature=0.1
+        )
+        if err:
+            if single_image:
+                return "pending", f"审核失败: {err}", False
+            if first_error is None:
+                first_error = err
+            continue
 
-    if stats is not None:
-        # 只留穿搭分类这一步的原始输出：它才是 quality_status 的依据
-        stats["raw_output"] = raw[:2000]
-    # 解析 JSON（复用增强过的解析器，能处理注释/脏输出）
-    parsed = parse_analysis_response(raw)
-    if not isinstance(parsed, dict) or "is_outfit" not in parsed:
-        return "pending", f"无法解析模型输出: {raw[:100]}", False
+        if stats is not None:
+            # 只留穿搭分类这一步的原始输出：它才是 quality_status 的依据
+            stats["raw_output"] = raw[:2000]
+        parsed = parse_analysis_response(raw)
+        if not isinstance(parsed, dict) or "is_outfit" not in parsed:
+            message = f"无法解析模型输出: {raw[:100]}"
+            if single_image:
+                return "pending", message, False
+            if first_invalid_parse is None:
+                first_invalid_parse = message
+            continue
+        is_outfit = parse_is_outfit(parsed.get("is_outfit"))
+        if is_outfit is None:
+            message = f"无法判定 is_outfit 值: {raw[:100]}"
+            if single_image:
+                return "pending", message, False
+            if first_invalid_value is None:
+                first_invalid_value = message
+            continue
 
-    is_outfit = parse_is_outfit(parsed.get("is_outfit"))
-    if is_outfit is None:
-        return "pending", f"无法判定 is_outfit 值: {raw[:100]}", False
+        evaluated_any = True
+        reason = str(parsed.get("reason", "")).strip() or (
+            "穿搭照片" if is_outfit else "非穿搭内容"
+        )
+        code_raw = str(parsed.get("reason_code", "")).strip()
+        if is_outfit:
+            decided_is_outfit = True
+            approved_reason = reason
+            approved_image_data = image_data
+            break
+        decided_is_outfit = False
+        if rejected_reason is None:
+            rejected_reason = reason
+            rejected_reason_code = (
+                code_raw if code_raw in REASON_CODES else "not_outfit"
+            )
 
-    reason = str(parsed.get("reason", "")).strip() or ("穿搭照片" if is_outfit else "非穿搭内容")
-    status = "approved" if is_outfit else "rejected"
-    # 结构化原因码：模型给了合法值就用，否则按判定兜底（rejected → not_outfit），
-    # approved **一律 None**。自由文本 reason 仍保留（人看），code 用于筛选与统计。
-    # 先判 is_outfit 再取值：模型在通过时也可能顺手给个 reason_code（如 partial），
-    # 直接采用会让 approved 素材带上拒绝原因码，筛选/统计把它算成被拒项。
-    code_raw = str(parsed.get("reason_code", "")).strip()
-    reason_code = None if is_outfit else (code_raw if code_raw in REASON_CODES else "not_outfit")
+    if not evaluated_any:
+        if first_invalid_parse or first_invalid_value:
+            return "pending", (first_invalid_parse or first_invalid_value), False
+        if first_error:
+            return "pending", f"审核失败: {first_error}", False
+        return "pending", "审核失败: 无可用判定", False
+
+    if decided_is_outfit:
+        status = "approved"
+        reason = approved_reason or "穿搭照片"
+        reason_code = None
+        target_image = approved_image_data or loaded_images[0]
+    else:
+        status = "rejected"
+        reason = rejected_reason or "非穿搭内容"
+        reason_code = rejected_reason_code or "not_outfit"
+        target_image = loaded_images[0]
     if stats is not None:
         stats["reason_code"] = reason_code
 
@@ -484,12 +559,12 @@ async def check_image_quality(
     ai_generated = False
     if check_ai_generated:
         # 通过穿搭必检；被拒素材按比例抽样检测（让「AI 生成且非穿搭」可统计，成本可控）
-        should_check_ai = is_outfit or _should_sample_ai_check(
+        should_check_ai = status == "approved" or _should_sample_ai_check(
             inspiration_id, settings.quality_rejected_ai_sample_rate
         )
         if should_check_ai:
             raw_ai, err_ai = await _ollama_vision_chat(
-                image_data, ai_prompt, model_cfg, temperature=0.0
+                target_image, ai_prompt, model_cfg, temperature=0.0
             )
             # AI 检测失败/空结果默认不标记，宁可不标，避免误报
             if not err_ai:
@@ -501,7 +576,7 @@ async def check_image_quality(
         db,
         inspiration_id,
         status,
-        reason if not is_outfit else None,
+        reason if status != "approved" else None,
         ai_generated,
         force,
         reason_code,

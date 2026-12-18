@@ -867,6 +867,55 @@ def _merge_video_frame_tags(
     return fused, details
 
 
+def _derive_video_outfit_change(
+    frame_tags: list[tuple[int, list[tuple[str, str, float]]]],
+    *,
+    ok_frames: int,
+    min_frame_support: int = 1,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """按帧单品/颜色集合差异推断视频是否换装。
+
+    单帧模型无法知道跨帧是否换装，因此在融合阶段做确定性判断：
+    - 取每帧已提取的 ``item_type`` + ``color`` 标签名作为「穿搭签名」；
+    - 至少 2 个非空帧才判断；任意两帧 Jaccard 相似度最低值 < 0.5 判为换装，
+      否则为同套穿搭；
+    - 结果作为额外标签返回（类别 ``outfit_change``），并附带 derived 摘要。
+    """
+    valid: list[tuple[int, set[str]]] = []
+    for frame_idx, tags in frame_tags:
+        tokens = {
+            name
+            for name, category, _confidence in tags
+            if category in ("item_type", "color") and name
+        }
+        if tokens:
+            valid.append((frame_idx, tokens))
+    effective_min = max(1, min(int(min_frame_support or 1), ok_frames))
+    if len(valid) < 2 or len(valid) < effective_min:
+        return None, None
+    min_similarity = 1.0
+    for i, (_idx_i, tokens_i) in enumerate(valid):
+        for _idx_j, tokens_j in valid[i + 1 :]:
+            union = tokens_i | tokens_j
+            similarity = len(tokens_i & tokens_j) / len(union) if union else 1.0
+            min_similarity = min(min_similarity, similarity)
+    changed = min_similarity < 0.5
+    label = "换装" if changed else "同套穿搭"
+    confidence = 0.82 if changed else 0.85
+    frames = sorted(frame_idx for frame_idx, _tokens in valid)
+    detail: dict[str, Any] = {
+        "name": label,
+        "category": "outfit_change",
+        "confidence": confidence,
+        "frames": frames,
+        "support": len(frames),
+        "support_ratio": round(len(frames) / ok_frames, 4) if ok_frames else 0.0,
+        "derived": True,
+        "outfit_similarity": round(min_similarity, 4),
+    }
+    return label, detail
+
+
 async def _verify_video_frame_tags(
     frames: list[tuple[int, str, dict]],
     model_cfg: dict,
@@ -1052,6 +1101,7 @@ async def analyze_video_detail(
     frame_records: list[tuple[int, str, dict]] = []  # (帧序号, 帧路径, 原始解析结果)
     frame_entries: list[dict[str, Any]] = []  # 所有帧（含失败帧）的有序处理记录
     video_frame_snapshot: dict[str, Any] | None = None
+    outfit_change_label: str | None = None
     aggregated_colors: list[str] = []
     raw_parts: list[str] = []  # 各帧原始输出（日志留痕）
     frame_errors: list[str] = []
@@ -1167,6 +1217,17 @@ async def analyze_video_detail(
             ok_frames=ok_frames,
             min_frame_support=getattr(settings, "video_tag_min_frame_support", 1),
         )
+        outfit_change_label, outfit_change_detail = _derive_video_outfit_change(
+            frame_tag_batches,
+            ok_frames=ok_frames,
+            min_frame_support=getattr(settings, "video_tag_min_frame_support", 1),
+        )
+        if outfit_change_label and outfit_change_detail:
+            fused[outfit_change_label] = (
+                outfit_change_detail["category"],
+                outfit_change_detail["confidence"],
+            )
+            tag_merge_details.append(outfit_change_detail)
         suffix_text = (getattr(settings, "video_analysis_prompt_suffix", "") or "").strip()
         if raw_parts:
             merge_summary = {
@@ -1176,6 +1237,7 @@ async def analyze_video_detail(
                 "prompt_suffix_version": _prompt_version(suffix_text),
                 "min_frame_support": getattr(settings, "video_tag_min_frame_support", 1),
                 "dominant_colors": aggregated_colors,
+                "outfit_change": outfit_change_label,
                 "tags": tag_merge_details,
             }
             raw_parts.append(

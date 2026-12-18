@@ -2,8 +2,8 @@
 
 - ``face_scan``：批量检测素材人脸（增量/半增量/全量） → embed-batch 批量检测
   → 人脸明细写入 detections 表（每张人脸一条，含 embedding/bbox）。
-  扫描范围覆盖图片与视频素材：图片检测原图，视频提取关键帧后检测前 N 帧
-  （``settings.face_scan_video_max_frames``），检出人脸归属该视频素材。
+  扫描范围覆盖图片与视频素材：图片检测原图，视频提取关键帧后均匀采样最多 N 帧
+  （``settings.face_scan_video_max_frames``，首尾优先，避免只看到开头），检出人脸归属该视频素材。
   三种范围：
   - incremental：只扫无任何检测记录的素材（断点续跑：取消/失败后重跑自动
     跳过已扫部分）；
@@ -249,14 +249,17 @@ async def execute_face_scan(db: AsyncSession, task: TaskQueue) -> None:
             fpath, media_type = info
             try:
                 if media_type == "video":
-                    # 视频：懒提取/复用关键帧，取前 N 帧参与检测，
-                    # 检出人脸归属该视频素材（帧数不足 N 时按实际帧数）
+                    # 视频：懒提取/复用关键帧，均匀采样最多 N 帧参与检测（首尾优先），
+                    # 避免只检测开头镜头漏掉后段人脸；检出人脸归属该视频素材
                     frames = await video_service.extract_keyframes_for_video(
                         insp_id, fpath
                     )
+                    sampled = video_service.sample_frames(
+                        frames, max(1, int(settings.face_scan_video_max_frames or 1))
+                    )
                     images = [
                         await asyncio.to_thread(frame.read_bytes)
-                        for frame in frames[: settings.face_scan_video_max_frames]
+                        for frame in sampled
                     ]
                     if not images:
                         raise OSError("无可用人脸检测关键帧")

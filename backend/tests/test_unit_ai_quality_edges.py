@@ -742,3 +742,84 @@ async def test_quality_prefilter_write_failure_returns_pending(
         result = await q.check_image_quality(db, insp_id, "images/q.jpg")
 
     assert result[0] == "pending" and result[1] == "写回失败: db down"
+
+
+async def test_quality_video_frames_approve_when_any_frame_is_complete(
+    client, quality_env
+):
+    """视频多帧审核：首帧局部特写被拒，后一帧确认完整穿搭即通过，且不继续调用。"""
+    insp_id = await _insp(quality_status="pending")
+    calls = quality_env["set_chat"](
+        ('{"is_outfit": false, "reason": "局部特写", "reason_code": "partial"}', None),
+        ('{"is_outfit": true, "reason": "后段完整穿搭"}', None),
+        ('{"is_outfit": true, "reason": "不应调用"}', None),
+    )
+    stats: dict = {}
+
+    async with async_session() as db:
+        result = await q.check_image_quality(
+            db, insp_id, ["keyframes/v/1.jpg", "keyframes/v/2.jpg"], stats=stats
+        )
+
+    assert result == ("approved", "后段完整穿搭", False)
+    assert len(calls["chat"]) == 2
+    assert stats["reason_code"] is None
+    assert "后段完整穿搭" in stats["raw_output"]
+    row = await _get(insp_id)
+    assert row.quality_status == "approved"
+    assert row.quality_reason is None
+
+
+async def test_quality_video_frames_reject_only_when_all_frames_rejected(
+    client, quality_env
+):
+    """视频多帧审核：所有帧都判非穿搭才拒绝，原因码取第一条有效拒绝原因。"""
+    insp_id = await _insp(quality_status="pending")
+    calls = quality_env["set_chat"](
+        ('{"is_outfit": false, "reason": "只有腿部特写", "reason_code": "partial"}', None),
+        ('{"is_outfit": false, "reason": "纯文字画面", "reason_code": "ad"}', None),
+    )
+
+    async with async_session() as db:
+        result = await q.check_image_quality(
+            db, insp_id, ["keyframes/v/1.jpg", "keyframes/v/2.jpg"]
+        )
+
+    assert result == ("rejected", "只有腿部特写", False)
+    assert len(calls["chat"]) == 2
+    row = await _get(insp_id)
+    assert row.quality_status == "rejected"
+    assert row.quality_reason == "只有腿部特写"
+    assert row.quality_reason_code == "partial"
+
+
+async def test_quality_video_frames_tolerate_single_frame_error(client, quality_env):
+    """视频多帧审核：某一帧调用失败不直接判失败，其余帧通过仍可通过；全失败保持 pending。"""
+    insp_id = await _insp(quality_status="pending")
+    calls = quality_env["set_chat"](
+        ("", "调用 Ollama 超时"),
+        ('{"is_outfit": true, "reason": "完整穿搭"}', None),
+    )
+
+    async with async_session() as db:
+        result = await q.check_image_quality(
+            db, insp_id, ["keyframes/v/1.jpg", "keyframes/v/2.jpg"]
+        )
+    assert result == ("approved", "完整穿搭", False)
+    assert len(calls["chat"]) == 2
+    row = await _get(insp_id)
+    assert row.quality_status == "approved"
+
+    insp2 = await _insp(quality_status="pending")
+    quality_env["set_chat"](
+        ("", "调用 Ollama 超时"),
+        ("", "无法连接 Ollama 服务"),
+    )
+    async with async_session() as db:
+        result2 = await q.check_image_quality(
+            db, insp2, ["keyframes/v/1.jpg", "keyframes/v/2.jpg"]
+        )
+    assert result2[0] == "pending"
+    assert "审核失败" in result2[1]
+    row2 = await _get(insp2)
+    assert row2.quality_status == "pending"

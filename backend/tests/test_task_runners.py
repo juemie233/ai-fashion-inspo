@@ -955,3 +955,39 @@ async def test_quality_check_generic_call_failure_is_recoverable(client, upload,
         with pytest.raises(RecoverableTaskError) as exc_info:
             await execute_quality_check(db, task)
         assert "调用失败" in str(exc_info.value)
+
+
+async def test_build_material_vectors_aggregates_video_frames(monkeypatch):
+    """向量回填任务：视频素材均匀采样多帧编码后聚合为一条图像向量。"""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from app.services import video_service
+    from app.services.task_runners import vector_backfill as vb
+    from app.services.vector import embedding as emb
+
+    async def _text(_content):
+        return [0.1, 0.2]
+
+    async def _frames(insp):
+        assert insp.media_type == "video"
+        return [Path("f1.jpg"), Path("f2.jpg")]
+
+    async def _image_embs(paths):
+        assert paths == ["f1.jpg", "f2.jpg"]
+        return [[1.0, 0.0], [0.0, 1.0]]
+
+    monkeypatch.setattr(emb, "generate_text_embedding", _text)
+    monkeypatch.setattr(emb, "generate_image_embeddings", _image_embs)
+    monkeypatch.setattr(video_service, "resolve_vector_frames", _frames)
+    insp = SimpleNamespace(
+        id="video-vec-1",
+        media_type="video",
+        file_path="videos/v.mp4",
+        tags=[],
+        dominant_colors=None,
+        source_author=None,
+        caption="",
+    )
+    built = await vb._build_material_vectors([insp], with_images=True)
+    assert built[0].image == pytest.approx([0.70710678, 0.70710678], abs=1e-6)

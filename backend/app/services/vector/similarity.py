@@ -29,22 +29,34 @@ from app.services.vector import store as vector_store
 from app.services.vector.embedding import (
     build_inspiration_text,
     generate_image_embedding,
+    generate_image_embedding_aggregate,
     generate_text_embedding,
 )
 
 logger = logging.getLogger(__name__)
 
-# 支持生成图像向量的素材类型：图片用原图，视频用第一关键帧
+# 支持生成图像向量的素材类型：图片用原图，视频用均匀采样的多帧关键帧聚合
 _VECTOR_MEDIA_TYPES = ("image", "video")
 
 
-async def _resolve_vector_source_path(insp: Inspiration) -> Path | None:
-    """解析图像向量的编码源文件路径（绝对路径）。
+async def _resolve_vector_source_paths(insp: Inspiration) -> list[Path]:
+    """解析图像向量的编码源帧列表。
 
-    - 图片素材：原图文件；
-    - 视频素材：第一关键帧（懒提取，video_service.ensure_first_frame）。
-    文件缺失或无帧可提取时返回 None，调用方按「无法编码」降级处理。
+    - 图片素材：沿用 ``_resolve_vector_source_path``（原图）；
+    - 视频素材：懒提取关键帧后均匀采样最多 ``video_vector_max_frames`` 帧，
+      编码后由 ``generate_image_embedding_aggregate`` 聚合为视频级向量；
+    - 其余/缺失返回空列表。
     """
+    if insp.media_type == "video":
+        from app.services.video_service import resolve_vector_frames
+
+        return await resolve_vector_frames(insp)
+    single = await _resolve_vector_source_path(insp)
+    return [single] if single else []
+
+
+async def _resolve_vector_source_path(insp: Inspiration) -> Path | None:
+    """解析单帧图像向量编码源路径（图片原图 / 视频首帧兜底）。"""
     if insp.media_type == "video":
         from app.services.video_service import ensure_first_frame
 
@@ -54,6 +66,13 @@ async def _resolve_vector_source_path(insp: Inspiration) -> Path | None:
         return None
     full_path = settings.storage_root / insp.file_path
     return full_path if full_path.exists() else None
+
+
+async def _embed_vector_paths(paths: list[Path]) -> list[float] | None:
+    """把素材的源帧编码为图像向量（单帧兼容旧测试打桩，多帧聚合）。"""
+    if len(paths) == 1:
+        return await generate_image_embedding(file_path=str(paths[0]))
+    return await generate_image_embedding_aggregate([str(path) for path in paths])
 
 
 async def backfill_all_vectors(
@@ -74,7 +93,7 @@ async def backfill_all_vectors(
 
     说明:
         文本向量基于素材标签拼接文本（build_inspiration_text）生成；
-        图像向量基于素材图片文件（视频素材用第一关键帧）生成（需 CLIP 可用）。
+        图像向量基于素材图片文件（视频素材均匀采样多帧关键帧并均值聚合）生成（需 CLIP 可用）。
         该函数同步执行，素材量大时耗时较长，可放入脚本或后台任务运行。
     """
     if not vector_store.is_lancedb_available():
@@ -142,11 +161,11 @@ async def backfill_all_vectors(
             elif insp.media_type not in _VECTOR_MEDIA_TYPES:
                 stats["skipped_non_image"] += 1
             else:
-                source_path = await _resolve_vector_source_path(insp)
-                if source_path is None:
+                source_paths = await _resolve_vector_source_paths(insp)
+                if not source_paths:
                     stats["image_failed"] += 1
                 else:
-                    vec = await generate_image_embedding(file_path=str(source_path))
+                    vec = await _embed_vector_paths(source_paths)
                     if vec:
                         image_items.append((insp.id, vec))
                         stats["image_added"] += 1
@@ -185,11 +204,11 @@ async def _get_or_build_image_vector(db: AsyncSession, inspiration: Inspiration)
     if inspiration.media_type not in _VECTOR_MEDIA_TYPES:
         return None
 
-    source_path = await _resolve_vector_source_path(inspiration)
-    if source_path is None:
+    source_paths = await _resolve_vector_source_paths(inspiration)
+    if not source_paths:
         return None
 
-    vec = await generate_image_embedding(file_path=str(source_path))
+    vec = await _embed_vector_paths(source_paths)
     if vec and vector_store.is_lancedb_available():
         await vector_store.upsert_vector("image", inspiration.id, vec)
     return vec
@@ -226,7 +245,7 @@ async def rebuild_image_vector(db: AsyncSession, inspiration_id: str) -> bool:
 
     语义:
         图像向量由 CLIP 编码生成，写入 LanceDB 图像向量表：图片素材编码原图，
-        视频素材编码其第一关键帧（关键帧懒提取，见 video_service）。
+        视频素材均匀采样多帧关键帧分别编码后聚合（见 video_service.resolve_vector_frames）。
         素材不存在、类型不支持（非图片/视频）、LanceDB 未安装、CLIP 不可用或
         源文件缺失时静默降级返回 False，不抛错（不阻断入库/分析主流程）。
 
@@ -238,10 +257,10 @@ async def rebuild_image_vector(db: AsyncSession, inspiration_id: str) -> bool:
     insp = await db.get(Inspiration, inspiration_id)
     if insp is None or insp.media_type not in _VECTOR_MEDIA_TYPES:
         return False
-    source_path = await _resolve_vector_source_path(insp)
-    if source_path is None:
+    source_paths = await _resolve_vector_source_paths(insp)
+    if not source_paths:
         return False
-    vec = await generate_image_embedding(file_path=str(source_path))
+    vec = await _embed_vector_paths(source_paths)
     if not vec:
         return False
     return await vector_store.upsert_vector("image", insp.id, vec)
@@ -251,7 +270,7 @@ async def rebuild_inspiration_vectors(db: AsyncSession, inspiration_id: str) -> 
     """重建单个素材的文本 + 图像向量（上传 / AI 分析完成后的统一入口）。
 
     文本向量依赖标签内容，无标签时自动跳过（返回 False）；图像向量对图片
-    素材编码原图、对视频素材编码第一关键帧。任一步骤失败均静默降级，
+    素材编码原图、对视频素材均匀采样多帧关键帧聚合。任一步骤失败均静默降级，
     不影响主流程。
 
     返回:

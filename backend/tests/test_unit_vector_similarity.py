@@ -550,3 +550,32 @@ async def _await_return(value):
 
 async def _await_len(items) -> int:
     return len(items)
+
+
+async def test_rebuild_image_vector_aggregates_video_frames(client, monkeypatch):
+    """视频图像向量：均匀采样多帧后聚合为一条视频级向量写入 LanceDB。"""
+    from pathlib import Path
+
+    monkeypatch.setattr(sim.vector_store, "is_lancedb_available", lambda: True)
+    paths = [Path("frame_1.jpg"), Path("frame_2.jpg"), Path("frame_3.jpg")]
+    upserted: list[tuple[str, str, list[float]]] = []
+
+    async def _paths(_insp):
+        return paths
+
+    async def _aggregate(file_paths):
+        assert file_paths == ["frame_1.jpg", "frame_2.jpg", "frame_3.jpg"]
+        return [0.6, 0.8]
+
+    async def _upsert(kind, insp_id, vec):
+        upserted.append((kind, insp_id, vec))
+        return True
+
+    monkeypatch.setattr(sim, "_resolve_vector_source_paths", _paths)
+    monkeypatch.setattr(sim, "generate_image_embedding_aggregate", _aggregate)
+    monkeypatch.setattr(sim.vector_store, "upsert_vector", _upsert)
+    await _insp("rb-video", media_type="video")
+
+    async with async_session() as db:
+        assert await sim.rebuild_image_vector(db, "rb-video") is True
+    assert upserted == [("image", "rb-video", [0.6, 0.8])]

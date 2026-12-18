@@ -137,7 +137,7 @@ def parse_analysis_response(raw: str) -> dict:
 
     # 策略1：找到所有完整 { ... } 块，按「更像分析结果」打分
     # 评分标准：含有越多预期键（style/items/fit等），得分越高
-    EXPECTED_KEYS = {"style", "items", "fit", "wear_style", "attributes", "dominant_colors", "Atmosphere", "Expression", "Leg_Posture"}
+    EXPECTED_KEYS = {"style", "items", "fit", "wear_style", "attributes", "dominant_colors", "Atmosphere", "Expression", "Leg_Posture", "action", "shot_type", "outfit_change", "scene"}
     candidates = []
     for m in re.finditer(r'\{', cleaned):
         depth = 0

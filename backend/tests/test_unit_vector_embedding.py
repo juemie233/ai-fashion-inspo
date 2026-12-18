@@ -558,3 +558,37 @@ def test_build_inspiration_text_tolerates_bad_colors_json():
 
 def test_text_formula_version_is_positive():
     assert emb.get_text_formula_version() >= 1
+
+
+def test_aggregate_image_embeddings_mean_and_normalize():
+    """多帧向量聚合：均值后 L2 归一化；无效帧跳过；全空/零向量返回 None。"""
+    import pytest
+
+    out = emb.aggregate_image_embeddings([[1.0, 0.0], None, [0.0, 1.0]])
+    assert out == pytest.approx([0.70710678, 0.70710678], abs=1e-6)
+    assert emb.aggregate_image_embeddings([[0.5, 0.5], None]) == [0.5, 0.5]
+    assert emb.aggregate_image_embeddings([None, []]) is None
+    assert emb.aggregate_image_embeddings([[0.0, 0.0], [0.0, 0.0]]) is None
+    # 维度不一致的脏向量跳过，不抛错
+    assert emb.aggregate_image_embeddings([[1.0, 0.0], [1.0, 0.0, 0.0]]) == [1.0, 0.0]
+
+
+async def test_generate_image_embedding_aggregate_single_and_multi(monkeypatch):
+    """单帧走原编码路径（保留兼容与缓存），多帧批量编码后聚合。"""
+    seen: list[list[str]] = []
+
+    async def _single(file_path=None, image_bytes=None):
+        return [0.7, 0.1]
+
+    async def _batch(paths):
+        seen.append(list(paths))
+        return [[1.0, 0.0], [0.0, 1.0]]
+
+    monkeypatch.setattr(emb, "generate_image_embedding", _single)
+    monkeypatch.setattr(emb, "generate_image_embeddings", _batch)
+    assert await emb.generate_image_embedding_aggregate(["a.jpg"]) == [0.7, 0.1]
+    assert seen == []
+    out = await emb.generate_image_embedding_aggregate(["a.jpg", "b.jpg"])
+    assert out == pytest.approx([0.70710678, 0.70710678], abs=1e-6)
+    assert seen == [["a.jpg", "b.jpg"]]
+    assert await emb.generate_image_embedding_aggregate([]) is None

@@ -1198,3 +1198,79 @@ async def test_analyze_image_log_has_no_frame_details(_fake_http):
             )
         ).scalar_one()
     assert raw is None
+
+
+def test_video_prompt_suffix_requests_video_dimensions():
+    """视频专用后缀要求额外输出 action/shot_type/scene，且不要求逐帧输出 outfit_change。"""
+    from app.config import _DEFAULT_VIDEO_ANALYSIS_PROMPT_SUFFIX as suffix
+
+    assert "action" in suffix
+    assert "shot_type" in suffix
+    assert "scene" in suffix
+    assert "outfit_change" in suffix
+    assert "不要输出 outfit_change" in suffix
+
+
+def test_derive_video_outfit_change_same_and_changed():
+    same = [
+        (1, [("针织开衫", "item_type", 0.8), ("米色", "color", 0.8)]),
+        (2, [("针织开衫", "item_type", 0.8), ("米色", "color", 0.8)]),
+    ]
+    label, detail = az._derive_video_outfit_change(same, ok_frames=2)
+    assert label == "同套穿搭"
+    assert detail is not None and detail["category"] == "outfit_change"
+    assert detail["derived"] is True
+    assert detail["frames"] == [1, 2]
+
+    changed = [
+        (1, [("针织开衫", "item_type", 0.8), ("米色", "color", 0.8)]),
+        (2, [("连衣裙", "item_type", 0.8), ("黑色", "color", 0.8)]),
+    ]
+    label2, detail2 = az._derive_video_outfit_change(changed, ok_frames=2)
+    assert label2 == "换装"
+    assert detail2 is not None and detail2["outfit_similarity"] == 0.0
+
+    # 不足两帧非空或低于最小命中帧数 → 不产出换装维度标签
+    assert az._derive_video_outfit_change(same[:1], ok_frames=1) == (None, None)
+    assert az._derive_video_outfit_change(
+        same, ok_frames=3, min_frame_support=3
+    ) == (None, None)
+
+
+async def test_analyze_video_adds_outfit_change_dimension(_fake_http):
+    """多帧融合阶段自动产出 outfit_change 标签并写入融合摘要。"""
+    await _insp("v-outfit-change", media_type="video")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({"message": {"content": json.dumps(
+            {"items": [{"type": "针织开衫", "color": "米色"}]}, ensure_ascii=False
+        )}}),
+        _Resp({"message": {"content": json.dumps(
+            {"items": [{"type": "黑色连衣裙", "color": "黑色"}]}, ensure_ascii=False
+        )}}),
+    ])
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(
+            db, "v-outfit-change", ["kf/1.jpg", "kf/2.jpg"]
+        )
+    assert outcome.success is True
+    from app.models.tag import Tag
+
+    async with async_session() as db:
+        rows = (
+            await db.execute(
+                select(Tag.name, Tag.category)
+                .join(InspirationTag, InspirationTag.tag_id == Tag.id)
+                .where(InspirationTag.inspiration_id == "v-outfit-change")
+            )
+        ).all()
+    assert ("换装", "outfit_change") in rows
+    async with async_session() as db:
+        raw = (
+            await db.execute(
+                select(AIAnalysisLog.raw_response).where(
+                    AIAnalysisLog.inspiration_id == "v-outfit-change"
+                )
+            )
+        ).scalar_one()
+    summary = json.loads(raw.split("[融合摘要] ", 1)[1])
+    assert summary["outfit_change"] == "换装"

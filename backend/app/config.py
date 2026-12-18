@@ -22,6 +22,12 @@ _DEFAULT_VIDEO_ANALYSIS_PROMPT_SUFFIX = (
     "- 本帧只提取画面中能直接看见的穿搭内容，不要根据常见搭配或相邻镜头脑补本帧未出现的单品、颜色、风格；\n"
     "- 若本帧模糊、黑场、转场瞬间、严重遮挡或没有可辨认的穿搭内容，按原结构返回空数组，不要硬凑标签；\n"
     "- 袜子/鞋/面料等需要细节判断的标签，本帧看不清就宁可不输出，不要猜测；\n"
+    "- 在基础 JSON 顶层额外输出以下视频维度键（与 style/items 同级，均为字符串数组，最多 2 个；\n"
+    "  只写画面中直接可见的内容，没有把握就返回空数组）：\n"
+    "  · action：动作或步态，如 行走/迈步/转身/回眸/跑动/跳跃/舞蹈/摆拍/自拍/整理衣物/展示穿搭；\n"
+    "  · shot_type：镜头类型或转场特征，如 全身景/半身景/中景/特写/俯拍/仰拍/平视/自拍视角/镜面拍摄/手持运镜/固定机位/转场帧；\n"
+    "  · scene：可见场景，如 室内/室外/卧室/客厅/教室/商场/街道/咖啡店/公园/海边/校园/试衣间/健身房/地铁站；\n"
+    "  不要输出 outfit_change（多帧换装变化由下游融合自动推断）。\n"
     "- 仍严格按上面的 JSON 结构输出，不要输出帧号、解释或额外文字。"
 )
 
@@ -111,7 +117,9 @@ class Settings(BaseSettings):
     keyframe_interval_seconds: float = 3.0  # 固定间隔/混合模式兜底间隔（秒）
     keyframe_scene_threshold: float = 0.3  # 场景变化阈值（>0 启用混合场景+间隔；0=仅固定间隔）
     keyframe_max_frames: int = 60  # 单视频关键帧数量上限（防长视频刷爆磁盘）
-    face_scan_video_max_frames: int = 3  # 人脸扫描每个视频取前 N 帧
+    face_scan_video_max_frames: int = 3  # 人脸扫描每个视频均匀采样 N 帧（首尾+中点）
+    # 视频向量：均匀采样 N 帧分别编码 CLIP 后做均值 + L2 归一化聚合
+    video_vector_max_frames: int = Field(default=3, ge=1, le=8)
 
     # AI / Ollama
     ollama_base_url: str = "http://localhost:11434"
@@ -207,8 +215,11 @@ class Settings(BaseSettings):
     # （与软删除不变量一致，可在垃圾桶恢复），并从质量审核列表里消失。
     quality_auto_trash_rejected: bool = False
     # 质量审核是否分析视频素材。默认 False：只审核图片（视频不参与、保持 pending）。
-    # 视频审核取首帧缩略图，AI 视觉模型只能看图片；需要恢复视频审核时设 True。
+    # 开启后视频从关键帧中均匀采样若干帧依次送审（任一帧确认为完整穿搭即通过），
+    # 关键帧提取失败时才回退首帧缩略图；需要恢复视频审核时设 True。
     quality_review_include_video: bool = False
+    # 视频质量审核均匀采样的最大帧数（仅 quality_review_include_video=True 生效）
+    quality_review_video_max_frames: int = Field(default=3, ge=1, le=8)
 
     # 标签命名质量
     # 标签名超过该字数判定为「低质命名（过长）」：标签健康度扫描与 AI 打标提取共用同一阈值，

@@ -961,6 +961,30 @@ def sample_frames(frames: list[Path], max_n: int) -> list[Path]:
     return [frames[i] for i in dict.fromkeys(positions)]
 
 
+async def resolve_vector_frames(inspiration) -> list[Path]:
+    """解析素材的图像向量编码源帧列表（相对/绝对路径由本函数统一）。
+
+    - 图片素材 → 原图（存在时返回单元素列表）；
+    - 视频素材 → 懒提取关键帧后均匀采样最多 ``video_vector_max_frames`` 帧
+      （首尾优先，覆盖全片穿搭，而非只看首帧）；
+    - 其他类型 / 文件缺失 / 无可用关键帧 → 空列表（调用方按无法编码降级）。
+    """
+    media_type = getattr(inspiration, "media_type", None)
+    if media_type == "video":
+        frames = await extract_keyframes(inspiration)
+        if not frames:
+            return []
+        max_frames = max(1, int(getattr(settings, "video_vector_max_frames", 3) or 3))
+        return sample_frames(frames, max_frames)
+    if media_type == "image":
+        rel_path = getattr(inspiration, "file_path", None)
+        if not rel_path:
+            return []
+        full_path = settings.storage_root / rel_path
+        return [full_path] if full_path.exists() else []
+    return []
+
+
 async def resolve_analysis_frames(inspiration) -> list[str]:
     """解析素材的「多帧分析源」：返回相对 storage_root 的帧路径列表。
 

@@ -330,3 +330,22 @@ async def test_scan_category_stats(client, upload):
     assert stats["item_type"]["top_share"] == 0.75  # 衬衫 3 / 共 4 次
 
     assert set(stats) >= {"style", "item_type"}
+
+
+def test_video_dimension_keys_extract_to_categories():
+    """视频专属维度键 action/shot_type/scene/outfit_change 提取到对应新类别。"""
+    from app.services.ai_tag_saver import iter_extracted_tags
+
+    tags = list(iter_extracted_tags({
+        "action": ["行走", "转身"],
+        "shot_type": ["全身景"],
+        "scene": ["街道"],
+        "outfit_change": ["换装"],
+    }))
+    by_cat: dict[str, list[str]] = {}
+    for name, category, _conf in tags:
+        by_cat.setdefault(category, []).append(name)
+    assert by_cat["action"] == ["行走", "转身"]
+    assert by_cat["shot_type"] == ["全身景"]
+    assert by_cat["scene"] == ["街道"]
+    assert by_cat["outfit_change"] == ["换装"]
