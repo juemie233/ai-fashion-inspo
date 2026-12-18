@@ -452,6 +452,38 @@ def test_blogger_notes_paginates_and_stops_at_max():
 
 
 @requires_xhshow
+def test_blogger_notes_max_notes_zero_fetches_all_pages():
+    """max_notes=0 表示全量历史：按游标翻到 has_more=false，不再按 200 截断。"""
+    scraper = _make_scraper()
+    pages = [
+        {
+            "success": True,
+            "data": {"notes": [{"note_id": "n0"}], "cursor": "C1", "has_more": True},
+        },
+        {
+            "success": True,
+            "data": {
+                "notes": [{"note_id": "n1"}, {"note_id": "n2"}],
+                "cursor": "C2",
+                "has_more": False,
+            },
+        },
+    ]
+    params_seen: list[dict] = []
+
+    def fake_get(path, params, referer):
+        params_seen.append(params)
+        return pages[len(params_seen) - 1]
+
+    scraper._signed_get = fake_get
+    notes = scraper.blogger_notes("uid1", max_notes=0)
+    assert [n["note_id"] for n in notes] == ["n0", "n1", "n2"]
+    assert len(params_seen) == 2
+    assert all(item["num"] == str(api.XHS_POSTED_PAGE_SIZE) for item in params_seen)
+    scraper.close()
+
+
+@requires_xhshow
 def test_blogger_notes_dedupes_by_note_id():
     """接口跨页重复返回同一篇：不能重复下载。"""
     scraper = _make_scraper()

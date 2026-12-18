@@ -418,3 +418,36 @@ async def bulk_create_schedules(
             + (f"，跳过 {result['skipped']} 位（已有排期/缺少主页信息）" if result["skipped"] else "")
         ),
     }
+
+
+async def create_full_history_task(
+    db: AsyncSession, blogger_ids: list[int] | None = None
+) -> dict:
+    """为全部/指定已登记小红书博主创建一次性全量历史采集任务。"""
+    stmt = select(Blogger).where(Blogger.platform == "xiaohongshu")
+    if blogger_ids:
+        stmt = stmt.where(Blogger.id.in_(blogger_ids))
+    bloggers = (await db.execute(stmt.order_by(Blogger.id))).scalars().all()
+    eligible = [blogger for blogger in bloggers if _has_identity(blogger)]
+    if not eligible:
+        raise HTTPException(
+            status_code=400,
+            detail="没有可采集的已登记小红书博主（请先同步关注列表或补全主页信息）",
+        )
+    ids = [blogger.id for blogger in eligible]
+    task = await create_scraper_task(
+        db,
+        ScraperTaskCreate(
+            platform="xiaohongshu",
+            collect_mode="user_batch",
+            blogger_ids=ids,
+            fetch_all_history=True,
+            headless=True,
+            cdp_port=settings.chrome_debug_port,
+        ),
+    )
+    return {
+        "task_id": task.id,
+        "blogger_count": len(ids),
+        "message": f"已提交 {len(ids)} 位小红书博主的全量历史采集任务",
+    }

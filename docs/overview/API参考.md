@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-18，共 27 个模块 / 387 个端点）。
+> **状态**：自动生成（2026-12-18，共 27 个模块 / 388 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -31,7 +31,7 @@
 | [models](#models) | `/api/models` | 26 |
 | [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
-| [scraper](#scraper) | `/api/scraper` | 60 |
+| [scraper](#scraper) | `/api/scraper` | 61 |
 | [search](#search) | `/api/search` | 6 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
@@ -493,6 +493,7 @@
 | `PATCH` | `/api/scraper/xhs-author-schedules/{schedule_id}` | `update_xhs_author_schedule` | 更新小红书博主自动采集排期的间隔/篇数/启用状态。 |
 | `DELETE` | `/api/scraper/xhs-author-schedules/{schedule_id}` | `delete_xhs_author_schedule` | 删除小红书博主自动采集排期（不影响博主与已入库素材）。 |
 | `POST` | `/api/scraper/xhs-author-schedules/{schedule_id}/run` | `run_xhs_author_schedule_now` | 立即为某个小红书博主创建一次按博主采集任务。 |
+| `POST` | `/api/scraper/xhs-author-schedules/fetch-all-history` | `fetch_all_xhs_author_history` | 为全部已登记小红书博主创建一个全量历史采集任务。 |
 | `POST` | `/api/scraper/xhs-follow-sync` | `create_xhs_follow_sync` | 提交「同步我的小红书关注列表」后台任务。 |
 | `PUT` | `/api/scraper/f2-like-user` | `set_f2_like_user` | 保存「我的喜欢」用的主页链接。 |
 | `PUT` | `/api/scraper/f2-like-max-counts` | `set_f2_like_max_counts` | 保存「我的喜欢」每次最多翻多少条点赞作品。 |

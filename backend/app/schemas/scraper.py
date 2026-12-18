@@ -24,8 +24,16 @@ class ScraperTaskCreate(BaseModel):
         default=None,
         description="搜索排序: general | latest | popular（仅小红书搜索模式生效）",
     )
-    collect_mode: str | None = Field(default=None, description="采集模式: search | user（user=按博主采集，小红书/抖音均支持）")
+    collect_mode: str | None = Field(default=None, description="采集模式: search | user | user_batch（user_batch=批量按博主采集）")
     blogger_id: int | None = Field(default=None, description="按博主采集（collect_mode=user）时的博主 ID")
+    blogger_ids: list[int] | None = Field(
+        default=None,
+        description="批量按博主采集（collect_mode=user_batch）时的博主 ID 列表",
+    )
+    fetch_all_history: bool | None = Field(
+        default=None,
+        description="按博主采集时是否拉取全部历史作品（不按 max_notes 截断）",
+    )
     profile_url: str | None = Field(default=None, description="博主主页 URL（按博主采集；缺省从博主记录自动补齐）")
     platform_user_id: str | None = Field(default=None, description="博主平台用户 ID（按博主采集；缺省从博主记录自动补齐）")
     max_notes: int | None = Field(default=None, ge=1, le=200, description="按博主采集的笔记数上限")

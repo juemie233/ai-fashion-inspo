@@ -37,6 +37,7 @@ export function useXhsAuthorSchedules() {
   const runningId = ref<number | null>(null)
   const deletingId = ref<number | null>(null)
   const bulkBusy = ref(false)
+  const fetchAllBusy = ref(false)
   const syncing = ref(false)
   const syncProgress = ref(0)
   const syncMessage = ref('')
@@ -206,6 +207,27 @@ export function useXhsAuthorSchedules() {
     }
   }
 
+  async function fetchAllHistory(): Promise<boolean> {
+    if (fetchAllBusy.value) return false
+    fetchAllBusy.value = true
+    try {
+      const { data } = await apiClient.post<{
+        task_id: number
+        blogger_count: number
+        message: string
+      }>('/scraper/xhs-author-schedules/fetch-all-history')
+      Message.success(
+        data.message || `已提交全量历史采集任务 #${data.task_id}（${data.blogger_count} 位博主）`,
+      )
+      return true
+    } catch (e) {
+      Message.error(getApiErrorMessage(e, '提交全量历史采集失败'))
+      return false
+    } finally {
+      fetchAllBusy.value = false
+    }
+  }
+
   onUnmounted(() => {
     syncPollSeq += 1
   })
@@ -220,6 +242,7 @@ export function useXhsAuthorSchedules() {
     runningId,
     deletingId,
     bulkBusy,
+    fetchAllBusy,
     syncing,
     syncProgress,
     syncMessage,
@@ -231,5 +254,6 @@ export function useXhsAuthorSchedules() {
     runNow,
     bulkEnable,
     syncFollowing,
+    fetchAllHistory,
   }
 }

@@ -257,6 +257,24 @@ async def test_due_schedule_creation_failure_records_error_and_advances(
     assert refreshed.next_run_at > utcnow()
 
 
+async def test_full_history_task_uses_batch_all_history(client, task_state):
+    first = await _blogger("第一位", uid="u1")
+    second = await _blogger("第二位", uid="u2")
+    await _blogger("缺身份", uid=None)
+
+    async with async_session() as db:
+        result = await svc.create_full_history_task(db)
+
+    assert result["blogger_count"] == 2
+    assert result["task_id"] > 0
+    assert len(task_state["calls"]) == 1
+    payload = task_state["calls"][0]
+    assert payload.platform == "xiaohongshu"
+    assert payload.collect_mode == "user_batch"
+    assert payload.fetch_all_history is True
+    assert set(payload.blogger_ids or []) == {first, second}
+
+
 def test_schedule_routes_crud(client, monkeypatch):
     """HTTP 路由：创建/列表/批量/编辑/立即执行/删除表与响应字段可用。"""
     async def _seed() -> int:
@@ -304,6 +322,14 @@ def test_schedule_routes_crud(client, monkeypatch):
     run = client.post(f"/api/scraper/xhs-author-schedules/{schedule['id']}/run")
     assert run.status_code == 200
     assert run.json()["task_id"] == 123
+
+    async def _fake_full_history(_db):
+        return {"task_id": 321, "blogger_count": 2, "message": "已提交全量历史"}
+
+    monkeypatch.setattr(svc, "create_full_history_task", _fake_full_history)
+    full = client.post("/api/scraper/xhs-author-schedules/fetch-all-history")
+    assert full.status_code == 200
+    assert full.json()["task_id"] == 321
 
     deleted = client.delete(f"/api/scraper/xhs-author-schedules/{schedule['id']}")
     assert deleted.status_code == 200

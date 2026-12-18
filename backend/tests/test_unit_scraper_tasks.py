@@ -127,6 +127,55 @@ def test_create_task_rejects_unknown_sort_mode():
         _payload(sort_mode="time_descending")
 
 
+async def test_create_user_batch_task_builds_blogger_targets(client):
+    async with async_session() as db:
+        first = Blogger(
+            name="博主一",
+            platform="xiaohongshu",
+            platform_user_id="u1",
+        )
+        second = Blogger(
+            name="博主二",
+            platform="xiaohongshu",
+            platform_user_id="u2",
+        )
+        db.add_all([first, second])
+        await db.commit()
+        await db.refresh(first)
+        await db.refresh(second)
+
+        task = await scraper_tasks.create_scraper_task(
+            db,
+            ScraperTaskCreate(
+                platform="xiaohongshu",
+                collect_mode="user_batch",
+                blogger_ids=[first.id, second.id],
+                fetch_all_history=True,
+            ),
+        )
+
+    config = json.loads(task.config)
+    assert config["fetch_all_history"] is True
+    assert [item["blogger_id"] for item in config["bloggers"]] == [first.id, second.id]
+    assert config["bloggers"][0]["profile_url"] == (
+        "https://www.xiaohongshu.com/user/profile/u1"
+    )
+
+
+async def test_create_user_batch_task_requires_bloggers(client):
+    async with async_session() as db:
+        with pytest.raises(HTTPException) as exc:
+            await scraper_tasks.create_scraper_task(
+                db,
+                ScraperTaskCreate(
+                    platform="xiaohongshu",
+                    collect_mode="user_batch",
+                    fetch_all_history=True,
+                ),
+            )
+    assert exc.value.status_code == 400
+
+
 async def _blogger(**over) -> int:
     async with async_session() as db:
         blogger = Blogger(

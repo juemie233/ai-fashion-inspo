@@ -821,6 +821,18 @@ async def run_xhs_author_schedule_now(
     return await xhs_author_schedules.run_schedule_now(db, schedule_id)
 
 
+@router.post("/xhs-author-schedules/fetch-all-history")
+async def fetch_all_xhs_author_history(
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """为全部已登记小红书博主创建一个全量历史采集任务。
+
+    同一个采集任务内串行遍历博主，已入库 token-free 源地址跳过详情请求；
+    全量模式不受 max_notes=200 限制。需要调试 Chrome 可用且已登录小红书。
+    """
+    return await xhs_author_schedules.create_full_history_task(db)
+
+
 @router.post("/xhs-follow-sync", status_code=status.HTTP_201_CREATED)
 async def create_xhs_follow_sync(
     db: AsyncSession = Depends(get_db),

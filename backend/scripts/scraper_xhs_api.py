@@ -496,7 +496,8 @@ class XhsApiScraper:
 
         Args:
             user_id: 博主 user_id。
-            max_notes: 笔记数上限。
+            max_notes: 笔记数上限；<=0 表示拉取全部历史（按游标翻到底，
+                仅依赖接口 has_more / cursor 保护，不再按篇数截断）。
             delay: 翻页间隔基准（秒），实际取 0.5~1.5 倍随机。
 
         Returns:
@@ -510,11 +511,17 @@ class XhsApiScraper:
         seen_ids: set[str] = set()
         seen_cursors: set[str] = {""}
         cursor = ""
-        while len(notes) < max_notes:
+        unlimited = max_notes <= 0
+        while unlimited or len(notes) < max_notes:
+            page_size = (
+                XHS_POSTED_PAGE_SIZE
+                if unlimited
+                else min(XHS_POSTED_PAGE_SIZE, max_notes - len(notes))
+            )
             payload = self._signed_get(
                 XHS_USER_POSTED_PATH,
                 {
-                    "num": str(min(XHS_POSTED_PAGE_SIZE, max_notes - len(notes))),
+                    "num": str(page_size),
                     "cursor": cursor,
                     "user_id": user_id,
                     "image_formats": XHS_IMAGE_FORMATS,
@@ -528,7 +535,7 @@ class XhsApiScraper:
                     continue
                 seen_ids.add(note_id)
                 notes.append(note)
-                if len(notes) >= max_notes:
+                if not unlimited and len(notes) >= max_notes:
                     break
             # 游标不前进即止：接口异常时会一直回同一页，无保护会空转打满风控
             if not has_more or not next_cursor or next_cursor in seen_cursors:

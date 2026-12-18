@@ -1086,6 +1086,9 @@ def run_blogger_mode(
         )
 
     max_notes = int(config.get("max_notes", 50))
+    # 全量历史模式：不按篇数截断，交给 blogger_notes 沿游标翻到底。
+    if config.get("fetch_all_history"):
+        max_notes = 0
     max_scrolls = int(config.get("max_scrolls", 15))
     detail_delay = float(config.get("detail_delay", 3.0))  # 详情页间隔（秒）
     existing_source_urls = existing_source_urls or set()
@@ -1117,6 +1120,11 @@ def run_blogger_mode(
             raise RuntimeError(
                 "小红书站内接口未返回笔记（可能被限流/风控或接口结构变化）；"
                 "为避免自动回退 Playwright 详情页继续加压，本轮已停止"
+            )
+        if max_notes <= 0:
+            raise RuntimeError(
+                "小红书全量历史采集需要安装 xhshow 站内接口依赖，"
+                "当前只能回退到 Playwright（不支持无篇数上限的全历史拉取）"
             )
         note_urls = collect_blogger_note_urls(
             page, profile_url, max_notes, max_scrolls

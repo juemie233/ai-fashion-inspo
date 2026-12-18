@@ -1009,3 +1009,35 @@ def test_run_blogger_mode_skips_existing_notes(monkeypatch):
     assert len(logs) == 2
     assert logs[0]["note"] == "https://www.xiaohongshu.com/explore/n1"
     assert logs[0]["skipped"] == "已入库"
+
+
+def test_run_blogger_mode_fetch_all_history_passes_unlimited(monkeypatch):
+    """全量历史模式向站内接口传 max_notes=0（不按篇数截断）。"""
+    monkeypatch.setattr(sx, "xhs_api_available", lambda: True)
+    api = _StubDetailApi()
+    captured: dict = {}
+
+    def _fake_fetch(_profile_url, _puid, _cookies, max_notes, delay=1.0):
+        captured["max_notes"] = max_notes
+        return api, []
+
+    monkeypatch.setattr(sx, "try_fetch_blogger_notes", _fake_fetch)
+    found, added, logs = sx.run_blogger_mode(
+        page=None,
+        task_id=42,
+        blogger_id=7,
+        config={
+            "profile_url": "https://www.xiaohongshu.com/user/profile/7",
+            "fetch_all_history": True,
+        },
+        img_dir=None,
+        videos_dir=None,
+        today="2026-12",
+        httpx_module=None,
+        browser_cookies={},
+        existing_url_set=set(),
+        content_hash_set=set(),
+    )
+
+    assert captured["max_notes"] == 0
+    assert (found, added, logs) == (0, 0, [])

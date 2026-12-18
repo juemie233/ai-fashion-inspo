@@ -68,6 +68,44 @@ class TestParseTaskConfig:
         assert parsed.is_blogger is False
         assert parsed.blogger_id is None
 
+    def test_user_batch_bloggers_and_full_history(self) -> None:
+        parsed = parse_task_config(
+            {
+                "collect_mode": "user_batch",
+                "fetch_all_history": True,
+                "bloggers": [
+                    {
+                        "blogger_id": 1,
+                        "profile_url": "https://www.xiaohongshu.com/user/profile/u1",
+                        "platform_user_id": "u1",
+                    },
+                    {
+                        "blogger_id": 2,
+                        "profile_url": "",
+                        "platform_user_id": "u2",
+                    },
+                ],
+            },
+            "xiaohongshu",
+        )
+
+        assert parsed.is_blogger is True
+        assert parsed.blogger_id is None
+        assert [b["blogger_id"] for b in parsed.bloggers] == [1, 2]
+        assert parsed.fetch_all_history is True
+
+    def test_user_batch_requires_bloggers_and_xhs(self) -> None:
+        with pytest.raises(ValueError, match="缺少 bloggers"):
+            parse_task_config({"collect_mode": "user_batch"}, "xiaohongshu")
+        with pytest.raises(ValueError, match="仅支持小红书"):
+            parse_task_config(
+                {
+                    "collect_mode": "user_batch",
+                    "bloggers": [{"blogger_id": 1, "platform_user_id": "u1"}],
+                },
+                "douyin",
+            )
+
     def test_max_count_defaults_to_50_and_can_be_overridden(self) -> None:
         assert parse_task_config({"keywords": ["a"]}, "douyin").max_count == 50
         assert parse_task_config({"keywords": ["a"], "max_count": 8}, "douyin").max_count == 8

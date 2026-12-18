@@ -7,6 +7,7 @@ import ArcoVue from '@arco-design/web-vue'
 const mocks = vi.hoisted(() => ({
   syncFollowing: vi.fn(),
   bulkEnable: vi.fn(),
+  fetchAllHistory: vi.fn(),
   loadSchedules: vi.fn(),
   loadEligibleBloggers: vi.fn(),
 }))
@@ -33,6 +34,7 @@ vi.mock('@/composables/useXhsAuthorSchedules', async () => {
       runningId: ref(null),
       deletingId: ref(null),
       bulkBusy: ref(false),
+      fetchAllBusy: ref(false),
       syncing: ref(false),
       syncProgress: ref(0),
       syncMessage: ref(''),
@@ -44,6 +46,7 @@ vi.mock('@/composables/useXhsAuthorSchedules', async () => {
       runNow: vi.fn(),
       bulkEnable: mocks.bulkEnable,
       syncFollowing: mocks.syncFollowing,
+      fetchAllHistory: mocks.fetchAllHistory,
     }),
   }
 })

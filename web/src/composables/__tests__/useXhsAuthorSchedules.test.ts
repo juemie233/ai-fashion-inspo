@@ -146,4 +146,14 @@ describe('useXhsAuthorSchedules', () => {
     expect(await api.syncFollowing()).toBe(false)
     expect(mocks.message.error).toHaveBeenCalledWith('未找到小红书 Cookie')
   })
+
+  it('获取全部历史作品提交全量采集接口', async () => {
+    mocks.post.mockResolvedValueOnce({
+      data: { task_id: 88, blogger_count: 3, message: '已提交 3 位博主全量历史任务' },
+    })
+    const { api } = useComposable()
+    expect(await api.fetchAllHistory()).toBe(true)
+    expect(mocks.post).toHaveBeenCalledWith('/scraper/xhs-author-schedules/fetch-all-history')
+    expect(mocks.message.success).toHaveBeenCalledWith('已提交 3 位博主全量历史任务')
+  })
 })

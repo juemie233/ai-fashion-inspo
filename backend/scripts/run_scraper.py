@@ -54,7 +54,7 @@ from .scraper_douyin import (
 )
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import random
 import sqlite3 as _sqlite3
@@ -150,6 +150,8 @@ class TaskConfig:
     platform: str
     is_blogger: bool
     blogger_id: int | None
+    bloggers: list[dict] = field(default_factory=list)
+    fetch_all_history: bool = False
 
 
 def parse_task_config(config: dict, platform: str) -> TaskConfig:
@@ -167,15 +169,40 @@ def parse_task_config(config: dict, platform: str) -> TaskConfig:
     """
     keywords = [k.strip() for k in config.get("keywords", []) if k.strip()]
     max_count = int(config.get("max_count", 50))
-    # 采集模式：search 关键词搜索（默认）| user 按博主采集（小红书）
+    # 采集模式：search 关键词搜索（默认）| user 单个博主 | user_batch 批量博主
     mode = config.get("collect_mode") or config.get("mode") or "search"
-    is_blogger = mode == "user"
+    is_blogger = mode in ("user", "user_batch")
     blogger_id: int | None = None
+    bloggers: list[dict] = []
     if is_blogger:
-        raw_bid = config.get("blogger_id")
-        if not raw_bid:
-            raise ValueError("按博主采集缺少 blogger_id")
-        blogger_id = int(raw_bid)
+        if mode == "user_batch":
+            if platform != "xiaohongshu":
+                raise ValueError("批量按博主采集当前仅支持小红书")
+            raw_bloggers = config.get("bloggers")
+            if not isinstance(raw_bloggers, list) or not raw_bloggers:
+                raise ValueError("批量按博主采集缺少 bloggers")
+            for item in raw_bloggers:
+                if not isinstance(item, dict):
+                    raise ValueError("批量按博主采集配置格式不正确")
+                raw_bid = item.get("blogger_id")
+                profile_url = str(item.get("profile_url") or "").strip()
+                uid = str(item.get("platform_user_id") or "").strip()
+                if not raw_bid:
+                    raise ValueError("批量按博主采集缺少 blogger_id")
+                if not profile_url and not uid:
+                    raise ValueError("批量按博主采集缺少主页信息（profile_url / 平台用户 ID）")
+                bloggers.append(
+                    {
+                        "blogger_id": int(raw_bid),
+                        "profile_url": profile_url,
+                        "platform_user_id": uid,
+                    }
+                )
+        else:
+            raw_bid = config.get("blogger_id")
+            if not raw_bid:
+                raise ValueError("按博主采集缺少 blogger_id")
+            blogger_id = int(raw_bid)
     if not keywords and not is_blogger:
         raise ValueError("无关键词")
     return TaskConfig(
@@ -184,6 +211,8 @@ def parse_task_config(config: dict, platform: str) -> TaskConfig:
         platform=platform,
         is_blogger=is_blogger,
         blogger_id=blogger_id,
+        bloggers=bloggers,
+        fetch_all_history=bool(config.get("fetch_all_history")),
     )
 
 
@@ -412,6 +441,7 @@ def run_scraper_sync(task_id: int):
         platform = parsed.platform
         is_blogger = parsed.is_blogger
         blogger_id = parsed.blogger_id
+        bloggers = parsed.bloggers
 
         # 准备下载目录（图片与视频目录统一创建：抖音搜索模式同样会下载视频）
         today = utcnow().strftime("%Y-%m")
@@ -639,23 +669,62 @@ def run_scraper_sync(task_id: int):
                 total_skipped_network += skip_stats["sk_n"]
                 total_skipped_video += skip_stats["v_skipped"]
             else:
-                # 小红书按博主：主页笔记 → 详情页全量提取
-                items_found, items_added, blogger_notes = (
-                    run_blogger_mode(
-                        page,
-                        task_id,
-                        blogger_id,
-                        config,
-                        img_dir,
-                        videos_dir,
-                        today,
-                        httpx,
-                        browser_cookies,
-                        existing_url_set,
-                        content_hash_set,
-                        existing_source_urls=existing_xhs_source_urls,
-                    )
-                )
+                # 小红书按博主：主页笔记 → 详情页全量提取。
+                # user_batch 会在同一子进程内串行遍历多位博主；全量历史由
+                # config["fetch_all_history"] 传给 run_blogger_mode（max_notes=0）。
+                targets: list[dict | None] = bloggers if bloggers else [None]
+                batch_mode = bool(bloggers)
+                blogger_notes: list[dict] = []
+                if batch_mode:
+                    print(f"小红书批量按博主采集：共 {len(targets)} 位博主")
+                for target_idx, target in enumerate(targets, 1):
+                    if target is None:
+                        target_blogger_id = blogger_id
+                        target_config = config
+                    else:
+                        target_blogger_id = int(target["blogger_id"])
+                        target_config = {
+                            **config,
+                            "blogger_id": target_blogger_id,
+                            "profile_url": target.get("profile_url")
+                            or config.get("profile_url"),
+                            "platform_user_id": target.get("platform_user_id")
+                            or config.get("platform_user_id"),
+                        }
+                        print(
+                            f"\n[{target_idx}/{len(targets)}] 按博主采集："
+                            f"blogger_id={target_blogger_id}"
+                        )
+                    try:
+                        found, added, notes = run_blogger_mode(
+                            page,
+                            task_id,
+                            target_blogger_id,
+                            target_config,
+                            img_dir,
+                            videos_dir,
+                            today,
+                            httpx,
+                            browser_cookies,
+                            existing_url_set,
+                            content_hash_set,
+                            existing_source_urls=existing_xhs_source_urls,
+                        )
+                    except ScraperBlockedError:
+                        # 致命风控立即停止整任务，不继续访问后续博主；已入库
+                        # 素材保留，下次重跑会按 source_url 跳过。
+                        raise
+                    items_found += found
+                    items_added += added
+                    blogger_notes.extend(notes)
+                    if batch_mode:
+                        _update_task_sync(
+                            task_id,
+                            {
+                                "items_found": items_found,
+                                "items_added": items_added,
+                            },
+                        )
             for n in blogger_notes:
                 per_search.append(n)
             print(

@@ -193,7 +193,18 @@ async def create_scraper_task(db: AsyncSession, data: ScraperTaskCreate) -> Scra
         "cookie_file": data.cookie_file,
     }
     # 新增可选字段
-    extra = data.model_dump(exclude={"platform", "keywords", "max_count", "headless", "cdp_port", "cookie_file"}, exclude_none=True)
+    extra = data.model_dump(
+        exclude={
+            "platform",
+            "keywords",
+            "max_count",
+            "headless",
+            "cdp_port",
+            "cookie_file",
+            "blogger_ids",
+        },
+        exclude_none=True,
+    )
     config.update(extra)
 
     # 按博主采集（collect_mode=user）：校验博主存在，未传主页信息时从博主记录自动补齐。
@@ -225,6 +236,52 @@ async def create_scraper_task(db: AsyncSession, data: ScraperTaskCreate) -> Scra
                 status_code=400,
                 detail="该博主缺少主页信息（profile_url / 平台用户 ID），请先完善博主资料",
             )
+
+    # 批量按博主采集（collect_mode=user_batch）：一个任务串行遍历多位博主。
+    # 目前仅支持小红书；用于「一键获取全部关注博主历史作品」。
+    if data.collect_mode == "user_batch":
+        if data.platform != "xiaohongshu":
+            raise HTTPException(
+                status_code=400, detail="批量按博主采集当前仅支持小红书"
+            )
+        raw_ids = data.blogger_ids or []
+        ids = list(dict.fromkeys(int(item) for item in raw_ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="批量按博主采集缺少博主 ID 列表")
+        from app.models.person import Blogger
+
+        rows = (
+            await db.execute(select(Blogger).where(Blogger.id.in_(ids)))
+        ).scalars().all()
+        by_id = {blogger.id: blogger for blogger in rows}
+        targets: list[dict] = []
+        for blogger_id in ids:
+            blogger = by_id.get(blogger_id)
+            if blogger is None:
+                raise HTTPException(status_code=404, detail=f"博主未找到: {blogger_id}")
+            if blogger.platform and blogger.platform not in (data.platform, "other"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"博主 {blogger.name} 平台为 {blogger.platform}，与任务平台 {data.platform} 不符",
+                )
+            profile_url = str(blogger.profile_url or "").strip()
+            uid = str(blogger.platform_user_id or "").strip()
+            if not profile_url and uid:
+                profile_url = f"https://www.xiaohongshu.com/user/profile/{uid}"
+            if not profile_url and not uid:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"博主 {blogger.name} 缺少主页信息（profile_url / 平台用户 ID），请先完善博主资料",
+                )
+            targets.append(
+                {
+                    "blogger_id": blogger.id,
+                    "profile_url": profile_url,
+                    "platform_user_id": uid,
+                }
+            )
+        config["bloggers"] = targets
+        config["fetch_all_history"] = bool(data.fetch_all_history)
 
     task = ScraperTask(
         platform=data.platform,
