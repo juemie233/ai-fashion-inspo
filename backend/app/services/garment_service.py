@@ -300,70 +300,83 @@ async def create_extraction_job(
     """校验素材并创建提取任务。
 
     范围口径：仅图片素材、且必须已关联穿搭博主（来源 = 博主穿搭素材）。
+    「判重 + 建 job/task」在进程内锁中串行，避免同素材并发请求创建两个任务。
     """
     iid = (inspiration_id or "").strip()
     if not iid:
         raise GarmentError("请提供素材 ID", status_code=400)
-    inspiration = await db.get(Inspiration, iid)
-    if inspiration is None or inspiration.deleted_at is not None:
-        raise GarmentError("素材不存在或已删除", status_code=404)
-    if inspiration.media_type != "image":
-        raise GarmentError("当前仅支持从图片素材提取服饰单品（视频暂不支持）", status_code=400)
-    blogger_id = await _resolve_blogger_id(db, iid)
-    if blogger_id is None:
-        raise GarmentError("该素材未关联穿搭博主，当前仅支持从博主穿搭素材中提取单品", status_code=400)
+    async with _job_lock:
+        inspiration = await db.get(Inspiration, iid)
+        if inspiration is None or inspiration.deleted_at is not None:
+            raise GarmentError("素材不存在或已删除", status_code=404)
+        if inspiration.media_type != "image":
+            raise GarmentError("当前仅支持从图片素材提取服饰单品（视频暂不支持）", status_code=400)
+        blogger_id = await _resolve_blogger_id(db, iid)
+        if blogger_id is None:
+            raise GarmentError("该素材未关联穿搭博主，当前仅支持从博主穿搭素材中提取单品", status_code=400)
 
-    inflight = (
-        await db.execute(
-            select(func.count())
-            .select_from(GarmentExtractionJob)
-            .where(
-                GarmentExtractionJob.inspiration_id == iid,
-                GarmentExtractionJob.status.in_(("pending", "running")),
+        # 先把「任务已在队列侧取消/失败但 job 行仍是 pending/running」的陈旧记录对账，
+        # 否则用户在任务管理取消后重新提取会被误判为「已有进行中任务」。
+        candidate_jobs = (
+            (
+                await db.execute(
+                    select(GarmentExtractionJob)
+                    .where(
+                        GarmentExtractionJob.inspiration_id == iid,
+                        GarmentExtractionJob.status.in_(("pending", "running")),
+                    )
+                    .order_by(GarmentExtractionJob.id.desc())
+                )
             )
+            .scalars()
+            .all()
         )
-    ).scalar()
-    if inflight:
-        raise GarmentError("该素材已有进行中的单品提取任务，请等待完成或取消后再试", status_code=409)
+        changed = False
+        for old_job in candidate_jobs:
+            changed = await _sync_job_from_task(db, old_job) or changed
+        if changed:
+            await db.commit()
+        if any(j.status in ("pending", "running") for j in candidate_jobs):
+            raise GarmentError("该素材已有进行中的单品提取任务，请等待完成或取消后再试", status_code=409)
 
-    if raw_items:
-        items = normalize_items(raw_items)
-        if not items:
-            raise GarmentError("目标单品清单为空，请至少提供一个单品", status_code=400)
-    else:
-        items = await resolve_target_items(db, iid)
+        if raw_items:
+            items = normalize_items(raw_items)
+            if not items:
+                raise GarmentError("目标单品清单为空，请至少提供一个单品", status_code=400)
+        else:
+            items = await resolve_target_items(db, iid)
 
-    params = {
-        "items": items,
-        "seed_base": DEFAULT_SEED_BASE,
-        "negative": GARMENT_NEGATIVE_PROMPT,
-    }
-    job = GarmentExtractionJob(
-        inspiration_id=iid,
-        blogger_id=blogger_id,
-        status="pending",
-        method=METHOD_REDRAW,
-        model_key=GARMENT_MODEL_KEY,
-        total_items=len(items),
-        done_items=0,
-        params_json=json.dumps(params, ensure_ascii=False),
-    )
-    db.add(job)
-    await db.flush()
+        params = {
+            "items": items,
+            "seed_base": DEFAULT_SEED_BASE,
+            "negative": GARMENT_NEGATIVE_PROMPT,
+        }
+        job = GarmentExtractionJob(
+            inspiration_id=iid,
+            blogger_id=blogger_id,
+            status="pending",
+            method=METHOD_REDRAW,
+            model_key=GARMENT_MODEL_KEY,
+            total_items=len(items),
+            done_items=0,
+            params_json=json.dumps(params, ensure_ascii=False),
+        )
+        db.add(job)
+        await db.flush()
 
-    from app.services.task_runner import create_garment_extract_task
+        from app.services.task_runner import create_garment_extract_task
 
-    try:
-        task = await create_garment_extract_task(db, job, len(items))
-    except Exception:
-        await db.rollback()
-        raise
-    return {
-        "job_id": job.id,
-        "task_id": task.id,
-        "item_count": len(items),
-        "message": f"已创建单品提取任务 #{task.id}（共 {len(items)} 个单品）",
-    }
+        try:
+            task = await create_garment_extract_task(db, job, len(items))
+        except Exception:
+            await db.rollback()
+            raise
+        return {
+            "job_id": job.id,
+            "task_id": task.id,
+            "item_count": len(items),
+            "message": f"已创建单品提取任务 #{task.id}（共 {len(items)} 个单品）",
+        }
 
 
 def _candidate_urls(job_id: int, filename: str) -> tuple[str, str]:
@@ -371,21 +384,34 @@ def _candidate_urls(job_id: int, filename: str) -> tuple[str, str]:
     return base, f"{base}?w={_THUMB_WIDTH}"
 
 
-async def _reconcile_job_with_task(db: AsyncSession, job: GarmentExtractionJob) -> None:
-    """任务在队列侧已终态、但 job 行未同步（如排队中被取消）时补齐状态。"""
-    if job.status not in ("pending", "running") or not job.task_id:
-        return
+async def _effective_job_state(db: AsyncSession, job: GarmentExtractionJob) -> tuple[str, str | None]:
+    """计算 job 的有效状态（不写库）。
+
+    排队中的任务可能已在任务管理页被取消/失败，而 worker 尚未/无法回写 job 行；
+    GET 接口按任务侧真实状态返回，写操作（如重新创建任务）再调用
+    :func:`_sync_job_from_task` 把结果落库。
+    """
+    status, error = job.status, job.error
+    if status not in ("pending", "running") or not job.task_id:
+        return status, error
     task = await db.get(TaskQueue, job.task_id)
     if task is None:
-        return
+        return status, error
     if task.status == "cancelled":
-        job.status = "cancelled"
-        job.error = job.error or "已取消"
-        await db.commit()
-    elif task.status == "failed":
-        job.status = "failed"
-        job.error = task.error or "单品提取失败"
-        await db.commit()
+        return "cancelled", error or "已取消"
+    if task.status == "failed":
+        return "failed", error or task.error or "单品提取失败"
+    return status, error
+
+
+async def _sync_job_from_task(db: AsyncSession, job: GarmentExtractionJob) -> bool:
+    """任务侧已终态时把 job 行写成终态（不 commit，由调用方统一提交）。"""
+    status, error = await _effective_job_state(db, job)
+    if status == job.status and error == job.error:
+        return False
+    job.status = status
+    job.error = error
+    return True
 
 
 async def get_extraction_job_payload(db: AsyncSession, job_id: int) -> dict[str, Any]:
@@ -393,7 +419,7 @@ async def get_extraction_job_payload(db: AsyncSession, job_id: int) -> dict[str,
     job = await db.get(GarmentExtractionJob, job_id)
     if job is None:
         raise GarmentError("单品提取任务不存在", status_code=404)
-    await _reconcile_job_with_task(db, job)
+    effective_status, effective_error = await _effective_job_state(db, job)
     entries = await asyncio.to_thread(read_candidates_sync, job.id)
     candidates: list[dict[str, Any]] = []
     for e in entries:
@@ -430,12 +456,12 @@ async def get_extraction_job_payload(db: AsyncSession, job_id: int) -> dict[str,
             blogger_name = blogger.name
     return {
         "id": job.id,
-        "status": job.status,
+        "status": effective_status,
         "inspiration_id": job.inspiration_id,
         "blogger_id": job.blogger_id,
         "total_items": job.total_items,
         "done_items": job.done_items,
-        "error": job.error,
+        "error": effective_error,
         "method": job.method,
         "model_key": job.model_key,
         "candidates": candidates,
@@ -448,21 +474,29 @@ async def get_extraction_job_payload(db: AsyncSession, job_id: int) -> dict[str,
 
 
 async def get_latest_active_job_payload(db: AsyncSession, inspiration_id: str) -> dict[str, Any]:
-    """返回某素材最近一个进行中（pending/running）的提取任务；没有则 404。"""
-    job = (
-        await db.execute(
-            select(GarmentExtractionJob)
-            .where(
-                GarmentExtractionJob.inspiration_id == inspiration_id.strip(),
-                GarmentExtractionJob.status.in_(("pending", "running")),
+    """返回某素材最近一个**有效**进行中（pending/running）的提取任务；没有则 404。
+
+    已在队列侧取消/失败、仅 job 行尚未对账的陈旧记录不算进行中（GET 不写库）。
+    """
+    jobs = (
+        (
+            await db.execute(
+                select(GarmentExtractionJob)
+                .where(
+                    GarmentExtractionJob.inspiration_id == inspiration_id.strip(),
+                    GarmentExtractionJob.status.in_(("pending", "running")),
+                )
+                .order_by(GarmentExtractionJob.id.desc())
             )
-            .order_by(GarmentExtractionJob.id.desc())
-            .limit(1)
         )
-    ).scalar_one_or_none()
-    if job is None:
-        raise GarmentError("没有进行中的单品提取任务", status_code=404)
-    return await get_extraction_job_payload(db, job.id)
+        .scalars()
+        .all()
+    )
+    for job in jobs:
+        status, _error = await _effective_job_state(db, job)
+        if status in ("pending", "running"):
+            return await get_extraction_job_payload(db, job.id)
+    raise GarmentError("没有进行中的单品提取任务", status_code=404)
 
 
 def candidate_file_path(job_id: int, filename: str) -> Path:
@@ -514,6 +548,7 @@ async def confirm_candidates(db: AsyncSession, job_id: int, selections: Iterable
 
         created_files: list[Path] = []
         garment_ids: list[int] = []
+        seen_names: set[str] = set()
         try:
             for sel in sel_list:
                 if isinstance(sel, dict):
@@ -526,6 +561,9 @@ async def confirm_candidates(db: AsyncSession, job_id: int, selections: Iterable
                     override_name = _as_text(getattr(sel, "name", None), 128)
                     override_category = _as_text(getattr(sel, "category", None), 16)
                     override_color = getattr(sel, "color", None)
+                if filename in seen_names:
+                    raise GarmentError(f"候选文件名重复：{filename}", status_code=400)
+                seen_names.add(filename)
                 entry = by_name.get(filename)
                 if entry is None:
                     raise GarmentError(f"候选不存在：{filename}", status_code=400)
@@ -583,6 +621,23 @@ async def confirm_candidates(db: AsyncSession, job_id: int, selections: Iterable
                 entry["garment_id"] = gid
                 garment_ids.append(gid)
 
+            # 确认即结单：未勾选的 ok 候选按弹窗提示「随任务丢弃」——删文件并从候选清单移除；
+            # 已确认条目保留（幂等重确认用）、失败条目保留（供排查/重试）。
+            kept_entries: list[dict[str, Any]] = []
+            for entry_item in entries:
+                if entry_item.get("confirmed"):
+                    kept_entries.append(entry_item)
+                    continue
+                if str(entry_item.get("status")) == "ok":
+                    fname = str(entry_item.get("filename") or "")
+                    if fname:
+                        try:
+                            await asyncio.to_thread((folder / fname).unlink, True)
+                        except OSError as exc:
+                            logger.warning("清理未入库候选文件失败（忽略）：%s（%s）", fname, exc)
+                    continue
+                kept_entries.append(entry_item)
+            entries = kept_entries
             await asyncio.to_thread(write_candidates_sync, job_id, entries)
             await db.commit()
         except Exception:
@@ -593,6 +648,18 @@ async def confirm_candidates(db: AsyncSession, job_id: int, selections: Iterable
                 except OSError as exc:
                     logger.debug("清理入库失败后的残留文件忽略：%s（%s）", path, exc)
             raise
+        # 提交成功后再清掉已确认候选的候选图（正式图已复制到 garments/，候选清单只留
+        # 元数据用于幂等与追溯）；避免任务目录长期保留重复图片占用存储。
+        for entry_item in entries:
+            if not entry_item.get("confirmed"):
+                continue
+            fname = str(entry_item.get("filename") or "")
+            if not fname:
+                continue
+            try:
+                await asyncio.to_thread((folder / fname).unlink, True)
+            except OSError as exc:
+                logger.warning("清理已确认候选文件失败（忽略）：%s（%s）", fname, exc)
         return {
             "garment_ids": garment_ids,
             "count": len(garment_ids),

@@ -41,7 +41,6 @@ def build_garment_prompt(
     name: str,
     color: str | None = None,
     features: list[str] | None = None,
-    category: str | None = None,
 ) -> str:
     """为单个目标单品构造白底平铺商品图 prompt。
 
@@ -49,7 +48,6 @@ def build_garment_prompt(
         name: 单品名（如「黑色百褶短裙」）。
         color: 主色。
         features: 补充特征（款式/材质/细节）。
-        category: 规范类目（upper/dress/...），仅用于为空时补语义提示。
 
     Returns:
         中文 prompt 字符串。

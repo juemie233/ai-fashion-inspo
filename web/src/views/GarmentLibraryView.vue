@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 服饰鞋履素材库（独立单品素材）：网格浏览、类目/博主/关键词筛选、详情编辑与删除。 */
 
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import apiClient from '@/api/client'
@@ -33,6 +33,7 @@ const detailVisible = ref(false)
 const selected = ref<GarmentItem | null>(null)
 
 let loadSeq = 0
+let bloggerSearchSeq = 0
 
 function buildParams(targetPage: number) {
   return {
@@ -61,7 +62,23 @@ async function loadGarments() {
   }
 }
 
+/** 补全某个博主的名称（URL 直达筛选时下拉初始只有占位「博主 #id」） */
+async function loadBloggerName(id: number) {
+  const existing = bloggerOptions.value.find((o) => o.value === id)
+  if (existing && existing.label !== `博主 #${id}`) return
+  try {
+    const { data } = await apiClient.get<{ name?: string }>(`/bloggers/${id}`)
+    if (!data?.name) return
+    const idx = bloggerOptions.value.findIndex((o) => o.value === id)
+    if (idx >= 0) bloggerOptions.value.splice(idx, 1, { label: data.name, value: id })
+    else bloggerOptions.value.unshift({ label: data.name, value: id })
+  } catch {
+    /* 名称补全失败保留占位，不影响筛选 */
+  }
+}
+
 async function searchBloggers(search = '') {
+  const seq = ++bloggerSearchSeq
   bloggersLoading.value = true
   try {
     const params: Record<string, string | number> = { page: 1, size: search ? 20 : 50 }
@@ -74,14 +91,11 @@ async function searchBloggers(search = '') {
     const { data } = await apiClient.get<{
       items?: Array<{ id: number; name: string }>
     }>('/bloggers', { params })
+    if (seq !== bloggerSearchSeq) return
     const fetched = (data.items ?? []).map((b) => ({ label: b.name, value: b.id }))
-    if (search) {
-      bloggerOptions.value = fetched
-      return
-    }
-    // 保留当前已选博主（可能不在常用前 50 里），避免下拉显示成 ID
-    const merged = [...fetched]
+    // 保留当前已选博主（可能不在搜索结果/常用前 50 里），避免下拉显示成 ID
     const currentId = bloggerId.value
+    const merged = [...fetched]
     if (currentId != null && !merged.some((o) => o.value === currentId)) {
       const existing = bloggerOptions.value.find((o) => o.value === currentId)
       merged.unshift(existing ?? { label: `博主 #${currentId}`, value: currentId })
@@ -90,7 +104,7 @@ async function searchBloggers(search = '') {
   } catch {
     /* 博主下拉加载失败不影响列表浏览 */
   } finally {
-    bloggersLoading.value = false
+    if (seq === bloggerSearchSeq) bloggersLoading.value = false
   }
 }
 
@@ -134,19 +148,33 @@ function onDeleted(id: number) {
   void loadGarments()
 }
 
-function onRefresh() {
-  void loadGarments()
-  Message.success('已刷新')
+async function onRefresh() {
+  await loadGarments()
+  if (!error.value) Message.success('已刷新')
 }
 
 onMounted(() => {
   const routeBlogger = Number(route.query.blogger_id)
   if (Number.isFinite(routeBlogger) && routeBlogger > 0) {
     bloggerId.value = routeBlogger
+    void loadBloggerName(routeBlogger)
   }
   void searchBloggers()
   void loadGarments()
 })
+
+// 同页 query 变化（如从别处带 ?blogger_id= 跳入或浏览器前进后退）：同步筛选并重载
+watch(
+  () => route.query.blogger_id,
+  (raw) => {
+    const id = Number(raw)
+    const next = Number.isFinite(id) && id > 0 ? id : undefined
+    if (next === bloggerId.value) return
+    bloggerId.value = next
+    if (next != null) void loadBloggerName(next)
+    applyFilters()
+  },
+)
 </script>
 
 <template>
@@ -188,7 +216,6 @@ onMounted(() => {
           allow-clear
           style="width: 240px"
           @search="applyFilters"
-          @press-enter="applyFilters"
         />
         <a-button v-if="category || bloggerId != null || keyword" type="text" @click="clearFilters">
           清空筛选

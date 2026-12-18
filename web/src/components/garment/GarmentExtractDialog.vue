@@ -31,6 +31,9 @@ const emit = defineEmits<{
 }>()
 
 const POLL_INTERVAL_MS = 2000
+/** 轮询连续失败上限：达到后暂停自动轮询，界面给出错误 + 「重试查询」入口 */
+const MAX_POLL_FAILURES = 4
+const POLL_RETRY_MAX_DELAY_MS = 8000
 
 const job = ref<GarmentExtractionJob | null>(null)
 const starting = ref(false)
@@ -45,6 +48,7 @@ const edits = reactive<Record<string, { name: string; category: GarmentCategory;
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollSeq = 0
+let pollFailures = 0
 /** 已见过的候选文件名（新增候选自动勾选；已见候选保留用户的勾选/取消状态） */
 const knownFiles = new Set<string>()
 
@@ -91,6 +95,7 @@ function resetState() {
   confirming.value = false
   discarding.value = false
   selected.value = new Set()
+  pollFailures = 0
   knownFiles.clear()
   for (const key of Object.keys(edits)) delete edits[key]
 }
@@ -127,7 +132,7 @@ function applyJob(data: GarmentExtractionJob) {
   if (data.status === 'pending' || data.status === 'running') schedulePoll(data.id)
 }
 
-function schedulePoll(jobId: number) {
+function schedulePoll(jobId: number, delay = POLL_INTERVAL_MS) {
   stopPolling()
   const seq = pollSeq
   pollTimer = setTimeout(async () => {
@@ -136,26 +141,74 @@ function schedulePoll(jobId: number) {
     try {
       const data = await fetchGarmentExtractionJob(jobId)
       if (seq !== pollSeq || !props.visible) return
+      pollFailures = 0
+      error.value = ''
       applyJob(data)
     } catch (e) {
       if (seq !== pollSeq || !props.visible) return
-      // 轮询失败：静默重试几次；连续失败交给用户手动重开弹窗
-      error.value = getApiErrorMessage(e, '查询提取任务状态失败')
+      pollFailures += 1
+      const base = getApiErrorMessage(e, '查询提取任务状态失败')
+      if (pollFailures < MAX_POLL_FAILURES) {
+        error.value = `${base}，正在重试…`
+        schedulePoll(
+          jobId,
+          Math.min(POLL_INTERVAL_MS * (pollFailures + 1), POLL_RETRY_MAX_DELAY_MS),
+        )
+      } else {
+        error.value = `${base}（已暂停自动刷新，可点「重试查询」恢复）`
+      }
     }
-  }, POLL_INTERVAL_MS)
+  }, delay)
+}
+
+/** 手动重试查询当前任务（轮询暂停/错误态恢复） */
+async function refreshCurrentJob() {
+  const current = job.value
+  if (!current) {
+    if (props.inspirationId) await openFor(props.inspirationId)
+    return
+  }
+  const seq = pollSeq
+  error.value = ''
+  pollFailures = 0
+  try {
+    const data = await fetchGarmentExtractionJob(current.id)
+    if (seq !== pollSeq || !props.visible) return
+    applyJob(data)
+  } catch (e) {
+    if (seq !== pollSeq || !props.visible) return
+    error.value = getApiErrorMessage(e, '查询提取任务状态失败')
+  }
 }
 
 async function startNewJob(inspirationId: string) {
+  const seq = pollSeq
   starting.value = true
   error.value = ''
   try {
     const created = await startGarmentExtraction({ inspiration_id: inspirationId })
+    if (seq !== pollSeq || !props.visible) return
     const data = await fetchGarmentExtractionJob(created.job_id)
+    if (seq !== pollSeq || !props.visible) return
     applyJob(data)
   } catch (e) {
+    if (seq !== pollSeq || !props.visible) return
+    // 并发窗口内另一入口已创建任务（409）：回退尝试接回进行中任务
+    if ((e as { response?: { status?: number } } | undefined)?.response?.status === 409) {
+      try {
+        const latest = await fetchLatestGarmentJob(inspirationId)
+        if (seq !== pollSeq || !props.visible) return
+        if (latest) {
+          applyJob(latest)
+          return
+        }
+      } catch {
+        /* 回退失败则展示原始 409 文案 */
+      }
+    }
     error.value = getApiErrorMessage(e, '创建提取任务失败，请稍后重试')
   } finally {
-    starting.value = false
+    if (seq === pollSeq) starting.value = false
   }
 }
 
@@ -175,6 +228,10 @@ async function openFor(inspirationId: string) {
   }
   if (seq !== pollSeq || !props.visible) return
   await startNewJob(inspirationId)
+}
+
+function retryOpen() {
+  if (props.inspirationId) void openFor(props.inspirationId)
 }
 
 function close() {
@@ -281,12 +338,7 @@ onBeforeUnmount(stopPolling)
     <div class="garment-extract-dialog">
       <a-alert v-if="error && !job" type="error" :title="error">
         <div style="margin-top: 8px">
-          <a-button
-            size="small"
-            type="primary"
-            :loading="starting"
-            @click="inspirationId && startNewJob(inspirationId)"
-          >
+          <a-button size="small" type="primary" :loading="starting" @click="retryOpen">
             重试
           </a-button>
         </div>
@@ -326,6 +378,10 @@ onBeforeUnmount(stopPolling)
               <span class="progress-text">正在创建提取任务…</span>
             </div>
             <div v-if="job?.error" class="status-error">{{ job.error }}</div>
+            <div v-if="error && job" class="status-error">
+              {{ error }}
+              <a-link @click="refreshCurrentJob">重试查询</a-link>
+            </div>
           </div>
         </div>
 

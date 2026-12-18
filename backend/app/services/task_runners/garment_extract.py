@@ -176,10 +176,13 @@ async def _run_extraction(db: AsyncSession, task: TaskQueue, job: GarmentExtract
             return
 
         # ── 2) 上传参考图（整张来源素材）──
-        reference_name = await client.upload_image(
-            await asyncio.to_thread(source_path.read_bytes),
-            f"garment_src_{job.id}{source_path.suffix.lower() or '.png'}",
-        )
+        try:
+            reference_name = await client.upload_image(
+                await asyncio.to_thread(source_path.read_bytes),
+                f"garment_src_{job.id}{source_path.suffix.lower() or '.png'}",
+            )
+        except ComfyUIError as exc:
+            raise PermanentTaskError(friendly_comfy_error(exc)) from exc
 
         # ── 3) 逐件生成候选 ──
         success_count = 0
@@ -197,7 +200,7 @@ async def _run_extraction(db: AsyncSession, task: TaskQueue, job: GarmentExtract
             features = [str(f) for f in (data.get("features") or [])]
             seed = seed_for_item(seed_base, idx)
             filename = candidate_filename(idx, seed)
-            prompt = build_garment_prompt(name, color, features, category)
+            prompt = build_garment_prompt(name, color, features)
             entry: dict[str, Any] = {
                 "filename": filename,
                 "idx": idx,

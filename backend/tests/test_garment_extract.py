@@ -571,7 +571,7 @@ def test_pure_helpers_infer_category_and_prompt():
     assert items[0]["features"] == ["百褶"]
     assert items[1]["category"] == "upper"
 
-    prompt = build_garment_prompt("黑色百褶短裙", "黑色", ["格纹", "百褶"], "skirt")
+    prompt = build_garment_prompt("黑色百褶短裙", "黑色", ["格纹", "百褶"])
     assert "黑色百褶短裙" in prompt
     assert "白色背景" in prompt and "平铺" in prompt
     assert seed_for_item(12345, 1) == 12345
@@ -751,3 +751,153 @@ def test_execute_runner_failure_sets_job_failed(client, monkeypatch, blogger_ima
     job = asyncio.run(_job())
     assert job.status == "failed"
     assert job.error and "ComfyUI 未启动" in job.error
+    # 上传参考图阶段失败也走 friendly_comfy_error，给出可操作指引而非原始异常
+    assert "run_nvidia_gpu.bat" in job.error
+
+
+def test_confirm_discards_unselected_ok_candidates(client, blogger_image):
+    """确认即结单：未勾选的 ok 候选文件被删除并从候选清单移除；已确认条目保留。"""
+    iid, bid = blogger_image
+    job_id = asyncio.run(
+        _seed_done_job(
+            iid,
+            bid,
+            [
+                {"name": "黑色百褶短裙", "category": "skirt"},
+                {"name": "白色衬衫", "category": "upper"},
+            ],
+        )
+    )
+    folder = garment_service.job_dir(job_id)
+    second_file = folder / "02_seed-102.png"
+    assert second_file.exists()
+
+    r = client.post(
+        f"/api/garments/extraction-jobs/{job_id}/confirm",
+        json={"candidates": [{"filename": "01_seed-101.png"}]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 1
+
+    # 未选候选与已确认候选的候选图均已清理（正式图已复制到 garments/），
+    # 候选清单只保留元数据
+    assert not second_file.exists()
+    assert not (folder / "01_seed-101.png").exists()
+    entries = garment_service.read_candidates_sync(job_id)
+    assert [e["filename"] for e in entries] == ["01_seed-101.png"]
+    detail = client.get(f"/api/garments/extraction-jobs/{job_id}").json()
+    assert [c["filename"] for c in detail["candidates"]] == ["01_seed-101.png"]
+    assert detail["candidates"][0]["confirmed"] is True
+
+    # 已确认条目仍幂等：再次确认返回同一 id
+    again = client.post(
+        f"/api/garments/extraction-jobs/{job_id}/confirm",
+        json={"candidates": [{"filename": "01_seed-101.png"}]},
+    )
+    assert again.status_code == 200
+    assert again.json()["garment_ids"] == r.json()["garment_ids"]
+
+
+def test_confirm_rejects_duplicate_filenames(client, blogger_image):
+    iid, bid = blogger_image
+    job_id = asyncio.run(_seed_done_job(iid, bid, [{"name": "黑色短裙", "category": "skirt"}]))
+    r = client.post(
+        f"/api/garments/extraction-jobs/{job_id}/confirm",
+        json={
+            "candidates": [
+                {"filename": "01_seed-101.png"},
+                {"filename": "01_seed-101.png"},
+            ]
+        },
+    )
+    assert r.status_code == 400
+    assert "重复" in r.json()["detail"]
+    # 事务回滚：没有生成单品，源候选文件仍保留
+    assert client.get("/api/garments").json()["total"] == 0
+    assert (garment_service.job_dir(job_id) / "01_seed-101.png").exists()
+
+
+def test_stale_cancelled_job_does_not_block_new_extraction(client, blogger_image):
+    """队列侧已取消但 job 行仍 pending：GET 只按有效状态返回（不写库），
+    latest 视为无进行中任务，重新提取时对账后允许新建。"""
+    iid, bid = blogger_image
+    asyncio.run(_seed_analysis_log(iid, [{"type": "黑色百褶短裙", "color": "黑色", "features": []}]))
+
+    async def _seed_pending_cancelled() -> int:
+        async with async_session() as db:
+            task = TaskQueue(type="garment_extract", status="cancelled", total=1, done=0, error="已取消")
+            db.add(task)
+            await db.flush()
+            job = GarmentExtractionJob(
+                inspiration_id=iid,
+                blogger_id=bid,
+                task_id=task.id,
+                status="pending",
+                total_items=1,
+                params_json=json.dumps({"items": [{"name": "黑色百褶短裙"}]}),
+            )
+            db.add(job)
+            await db.flush()
+            job_id = job.id
+            await db.commit()
+            return job_id
+
+    old_job_id = asyncio.run(_seed_pending_cancelled())
+
+    # GET 详情按任务侧真实状态返回 cancelled，且不在 GET 中写库
+    detail = client.get(f"/api/garments/extraction-jobs/{old_job_id}")
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "cancelled"
+
+    async def _db_status() -> str:
+        async with async_session() as db:
+            job = await db.get(GarmentExtractionJob, old_job_id)
+            assert job is not None
+            return job.status
+
+    assert asyncio.run(_db_status()) == "pending"
+
+    # latest 不再把陈旧记录当成进行中任务
+    assert (
+        client.get("/api/garments/extraction-jobs/latest", params={"inspiration_id": iid}).status_code == 404
+    )
+
+    # 重新提取：先对账旧任务为 cancelled，再成功创建新任务
+    r = client.post("/api/garments/extract", json={"inspiration_id": iid})
+    assert r.status_code == 200, r.text
+    assert r.json()["job_id"] != old_job_id
+    assert asyncio.run(_db_status()) == "cancelled"
+
+
+def test_concurrent_extract_requests_create_only_one_job(client, blogger_image):
+    """同素材并发创建：进程内锁串行化「判重 + 建任务」，只允许一个成功、另一个 409。"""
+    iid, _bid = blogger_image
+    asyncio.run(_seed_analysis_log(iid, [{"type": "黑色百褶短裙", "color": "黑色", "features": []}]))
+
+    async def _race() -> list[Any]:
+        async with async_session() as db1, async_session() as db2:
+            return list(
+                await asyncio.gather(
+                    garment_service.create_extraction_job(db1, iid),
+                    garment_service.create_extraction_job(db2, iid),
+                    return_exceptions=True,
+                )
+            )
+
+    results = asyncio.run(_race())
+    successes = [r for r in results if isinstance(r, dict)]
+    conflicts = [r for r in results if isinstance(r, garment_service.GarmentError) and r.status_code == 409]
+    assert len(successes) == 1, results
+    assert len(conflicts) == 1, results
+
+    async def _job_count() -> int:
+        async with async_session() as db:
+            rows = (await db.execute(select_count_jobs())).scalar()
+            return int(rows or 0)
+
+    from sqlalchemy import func, select
+
+    def select_count_jobs() -> Any:
+        return select(func.count()).select_from(GarmentExtractionJob)
+
+    assert asyncio.run(_job_count()) == 1

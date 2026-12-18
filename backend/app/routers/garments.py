@@ -7,7 +7,7 @@
 
 注意：本 router 不 import SQLAlchemy / ``AsyncSession`` / ``app.models``
 （架构棘轮 ``test_router_db_coupling_ratchet`` 基线 23 不可涨），DB 逻辑全部在
-``app.services.garment_service``，因此 ``db`` 参数暂不加类型注解。
+``app.services.garment_service``；``db`` 参数以 ``Any`` 标注（注入的会话对象）。
 """
 
 import asyncio

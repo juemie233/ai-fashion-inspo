@@ -61,8 +61,24 @@ const dirty = computed(() => {
   )
 })
 
-function close() {
+function forceClose() {
   emit('update:visible', false)
+}
+
+function close() {
+  const g = props.garment
+  if (g && dirty.value) {
+    Modal.confirm({
+      title: '放弃未保存的修改？',
+      content: '当前单品的修改尚未保存，关闭后将丢失。',
+      okText: '放弃修改',
+      cancelText: '继续编辑',
+      okButtonProps: { status: 'danger' },
+      onOk: () => forceClose(),
+    })
+    return
+  }
+  forceClose()
 }
 
 async function save() {
@@ -92,7 +108,7 @@ async function save() {
 function openSource() {
   const id = props.garment?.source_inspiration_id
   if (!id) return
-  close()
+  forceClose()
   void router.push({ name: 'detail', params: { id } })
 }
 
@@ -111,7 +127,7 @@ function confirmDelete() {
         await deleteGarment(g.id)
         Message.success('单品已删除')
         emit('deleted', g.id)
-        close()
+        forceClose()
       } catch (e) {
         Message.error(getApiErrorMessage(e, '删除失败'))
       } finally {

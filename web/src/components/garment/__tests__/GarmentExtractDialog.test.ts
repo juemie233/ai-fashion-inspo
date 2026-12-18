@@ -210,4 +210,74 @@ describe('GarmentExtractDialog', () => {
     expect(wrapper.emitted('update:visible')?.at(-1)).toEqual([false])
     wrapper.unmount()
   })
+
+  it('轮询失败后自动重试，连续失败暂停自动刷新并提供「重试查询」入口', async () => {
+    vi.useFakeTimers()
+    const running = makeJob({ status: 'running', done_items: 0, candidates: [] })
+    mocks.api.fetchLatestGarmentJob.mockResolvedValue(running)
+    mocks.api.fetchGarmentExtractionJob
+      .mockRejectedValueOnce({ response: { data: { detail: '临时网络抖动' } } })
+      .mockRejectedValueOnce({ response: { data: { detail: '临时网络抖动' } } })
+      .mockRejectedValueOnce({ response: { data: { detail: '临时网络抖动' } } })
+      .mockRejectedValueOnce({ response: { data: { detail: '临时网络抖动' } } })
+      .mockResolvedValue(makeJob())
+
+    const wrapper = mount(GarmentExtractDialog, {
+      props: { visible: true, inspirationId: 'insp-1' },
+      global: { plugins: [ArcoVue] },
+      attachTo: document.body,
+    })
+    await settle()
+
+    // 第 1 次失败：显示「正在重试…」并自动续排
+    await vi.advanceTimersByTimeAsync(2000)
+    await settle()
+    expect(document.body.textContent).toContain('临时网络抖动')
+    expect(document.body.textContent).toContain('正在重试')
+
+    // 后续按退避间隔重试，第 4 次失败后停止自动刷新并给出重试入口
+    await vi.advanceTimersByTimeAsync(4000)
+    await settle()
+    await vi.advanceTimersByTimeAsync(6000)
+    await settle()
+    await vi.advanceTimersByTimeAsync(8000)
+    await settle()
+    expect(document.body.textContent).toContain('已暂停自动刷新')
+    expect(document.body.textContent).toContain('重试查询')
+
+    // 点「重试查询」手动恢复：成功拉到 done 候选
+    const retryLink = Array.from(document.body.querySelectorAll('a, button')).find((el) =>
+      (el.textContent || '').includes('重试查询'),
+    )
+    expect(retryLink).toBeTruthy()
+    retryLink!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await settle()
+    expect(inputValues()).toContain('黑色百褶短裙')
+    wrapper.unmount()
+  })
+
+  it('创建失败后的重试走 latest 检查（避免并发 409 循环）', async () => {
+    mocks.api.fetchLatestGarmentJob.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    mocks.api.startGarmentExtraction.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: '该素材已有进行中的单品提取任务' } },
+    })
+    mocks.api.fetchGarmentExtractionJob.mockResolvedValue(makeJob())
+
+    const wrapper = mount(GarmentExtractDialog, {
+      props: { visible: true, inspirationId: 'insp-1' },
+      global: { plugins: [ArcoVue] },
+      attachTo: document.body,
+    })
+    await settle()
+    expect(document.body.textContent).toContain('已有进行中的单品提取任务')
+
+    mocks.api.fetchLatestGarmentJob.mockResolvedValueOnce(makeJob({ status: 'running' }))
+    findButton('重试').click()
+    await settle()
+    // 重试先查 latest，接回已有任务而不是再次 POST
+    // （首次打开 1 次 + 409 回退 1 次 + 重试 1 次）
+    expect(mocks.api.startGarmentExtraction).toHaveBeenCalledTimes(1)
+    expect(mocks.api.fetchLatestGarmentJob).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
 })
