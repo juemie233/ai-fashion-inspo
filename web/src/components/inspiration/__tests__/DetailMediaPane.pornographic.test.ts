@@ -5,7 +5,7 @@
  * 模糊只发生在素材库缩略图。同时锁住图片裁剪入口随删除态隐藏、点击主图开灯箱。
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ArcoVue from '@arco-design/web-vue'
 import DetailMediaPane from '../DetailMediaPane.vue'
@@ -24,7 +24,10 @@ function detail(overrides: Record<string, unknown> = {}) {
   } as never
 }
 
-function mountPane(overrides: Record<string, unknown> = {}) {
+function mountPane(
+  overrides: Record<string, unknown> = {},
+  extraProps: Record<string, unknown> = {},
+) {
   return mount(DetailMediaPane, {
     props: {
       detail: detail(overrides),
@@ -33,6 +36,7 @@ function mountPane(overrides: Record<string, unknown> = {}) {
       fileVersion: 'v1',
       lightboxOpen: false,
       cropOpen: false,
+      ...extraProps,
     },
     global: {
       plugins: [ArcoVue],
@@ -98,5 +102,23 @@ describe('DetailMediaPane 色情标记与裁剪入口', () => {
 
     const deleted = mountPane({ deleted_at: '2026-12-01T00:00:00Z' })
     expect(deleted.find('.crop-entry-btn').exists()).toBe(false)
+  })
+})
+
+describe('DetailMediaPane 视频时间点定位', () => {
+  it('传入 seekToSeconds 时定位到视频时间点并播放', async () => {
+    const wrapper = mountPane({ media_type: 'video', file_path: 'videos/a.mp4' })
+    const video = wrapper.find('video.main-image').element as HTMLVideoElement
+    Object.defineProperty(video, 'readyState', { value: 1, configurable: true })
+    const play = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(video, 'play', { value: play, configurable: true })
+
+    await wrapper.setProps({ seekToSeconds: 5.5 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(video.currentTime).toBe(5.5)
+    expect(play).toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

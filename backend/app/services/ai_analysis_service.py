@@ -8,6 +8,7 @@
 路由层（routers/ai_analysis.py）负责解析参数、捕获本模块异常并转为 HTTPException。
 """
 
+import json
 import logging
 from datetime import datetime, UTC
 from typing import Any, NamedTuple
@@ -594,11 +595,139 @@ async def delete_failed_logs(db: AsyncSession) -> int:
     return count
 
 
+def parse_frame_details(raw: str | None) -> dict[str, Any] | None:
+    """解析/清洗视频帧级分析快照 JSON；损坏或非视频日志返回 None。
+
+    返回结构：``{version, duration_seconds, frames: [...]}``，每帧包含
+    frame_index/frame_path/frame_name/timestamp_seconds/success/error/tags。
+    对脏数据逐项容错（丢弃非法帧/标签），保证前端与旧日志兼容。
+    """
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        logger.debug("解析 frame_details 失败（按无快照处理）: %s", exc)
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw_frames = data.get("frames")
+    if not isinstance(raw_frames, list):
+        return None
+    frames: list[dict[str, Any]] = []
+    for item in raw_frames:
+        if not isinstance(item, dict):
+            continue
+        frame_index = item.get("frame_index")
+        if not isinstance(frame_index, int) or isinstance(frame_index, bool):
+            continue
+        raw_tags = item.get("tags")
+        tags: list[dict[str, Any]] = []
+        if isinstance(raw_tags, list):
+            for tag in raw_tags:
+                if not isinstance(tag, dict):
+                    continue
+                name = tag.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                raw_conf = tag.get("confidence", 0.0)
+                confidence = (
+                    round(float(raw_conf), 4)
+                    if isinstance(raw_conf, (int, float))
+                    and not isinstance(raw_conf, bool)
+                    else 0.0
+                )
+                tags.append({
+                    "name": name,
+                    "category": str(tag.get("category") or ""),
+                    "confidence": confidence,
+                })
+        raw_ts = item.get("timestamp_seconds")
+        timestamp = (
+            round(float(raw_ts), 3)
+            if isinstance(raw_ts, (int, float))
+            and not isinstance(raw_ts, bool)
+            else None
+        )
+        error = item.get("error")
+        frames.append({
+            "frame_index": frame_index,
+            "frame_path": item.get("frame_path") if isinstance(item.get("frame_path"), str) else None,
+            "frame_name": item.get("frame_name") if isinstance(item.get("frame_name"), str) else None,
+            "timestamp_seconds": timestamp,
+            "success": bool(item.get("success")),
+            "error": error if isinstance(error, str) and error else None,
+            "tags": tags,
+        })
+    if not frames:
+        return None
+    duration_raw = data.get("duration_seconds")
+    duration = (
+        round(float(duration_raw), 3)
+        if isinstance(duration_raw, (int, float))
+        and not isinstance(duration_raw, bool)
+        and float(duration_raw) > 0
+        else None
+    )
+    version_raw = data.get("version")
+    version = version_raw if isinstance(version_raw, int) else 1
+    return {"version": version, "duration_seconds": duration, "frames": frames}
+
+
+async def get_latest_video_frame_snapshot(
+    db: AsyncSession, inspiration_id: str
+) -> dict[str, Any] | None:
+    """取素材最近一次已应用的成功视频帧级快照（含日志元信息），无则返回 None。
+
+    详情页关键帧条带用：只认已应用到素材的日志（排除组合分析 apply_tags=False），
+    避免把只写快照的组合分析帧当作素材标签依据。
+    """
+    result = await db.execute(
+        select(
+            AIAnalysisLog.id,
+            AIAnalysisLog.model_name,
+            AIAnalysisLog.created_at,
+            AIAnalysisLog.frame_details,
+            AIAnalysisLog.apply_tags,
+        )
+        .where(
+            AIAnalysisLog.inspiration_id == inspiration_id,
+            _analysis_log_filter(),
+            _applied_log_condition(),
+            _success_error_condition(),
+            AIAnalysisLog.frame_details.isnot(None),
+        )
+        .order_by(AIAnalysisLog.created_at.desc(), AIAnalysisLog.id.desc())
+        .limit(1)
+    )
+    row = result.first()
+    if not row:
+        return None
+    snapshot = parse_frame_details(row.frame_details)
+    if not snapshot or not snapshot.get("frames"):
+        return None
+    frames = snapshot["frames"]
+    return {
+        "log_id": row.id,
+        "model_name": row.model_name,
+        "created_at": format_utc(row.created_at),
+        "version": snapshot.get("version", 1),
+        "duration_seconds": snapshot.get("duration_seconds"),
+        "frames": frames,
+        "frame_count": len(frames),
+        "success_count": sum(1 for frame in frames if frame["success"]),
+        "failed_count": sum(1 for frame in frames if not frame["success"]),
+    }
+
+
 async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
     """查询单条分析日志的详细信息（含关联标签、素材信息、解析结果与结构化快照），不存在返回 None。"""
     detail_result = await db.execute(
         select(AIAnalysisLog)
-        .options(undefer(AIAnalysisLog.raw_response))
+        .options(
+            undefer(AIAnalysisLog.raw_response),
+            undefer(AIAnalysisLog.frame_details),
+        )
         .where(AIAnalysisLog.id == log_id)
     )
     log = detail_result.scalar_one_or_none()
@@ -659,6 +788,8 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
         "created_at": format_utc(log.created_at),
         "thumbnail_path": insp.thumbnail_path if insp else None,
         "file_path": insp.file_path if insp else None,
+        "media_type": insp.media_type if insp else None,
+        "frame_details": parse_frame_details(log.frame_details),
         "tags": tags,
         "structured_tags": structured_tags,
         "quality_reviews": quality_reviews,

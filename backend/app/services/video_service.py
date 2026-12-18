@@ -862,6 +862,64 @@ async def get_keyframes(inspiration_id: str) -> list[Path]:
     return _list_frames(keyframes_dir(str(inspiration_id)))
 
 
+def get_keyframes_metadata(inspiration_id: str) -> dict[str, Any] | None:
+    """返回当前算法版本的有效关键帧元数据（缺失/旧版本返回 None）。"""
+    meta = _load_keyframes_meta(keyframes_dir(str(inspiration_id)))
+    if not meta or meta.get("version") != _KEYFRAME_META_VERSION:
+        return None
+    return meta
+
+
+def get_keyframe_timestamp_map(inspiration_id: str) -> dict[str, float]:
+    """返回关键帧文件名 → 时间戳（秒）映射；无有效元数据返回空字典。"""
+    meta = get_keyframes_metadata(inspiration_id)
+    if not meta:
+        return {}
+    result: dict[str, float] = {}
+    entries = meta.get("frames")
+    if not isinstance(entries, list):
+        return result
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        ts = entry.get("timestamp_seconds")
+        if (
+            isinstance(name, str)
+            and isinstance(ts, (int, float))
+            and math.isfinite(float(ts))
+            and float(ts) >= 0
+        ):
+            result[name] = round(float(ts), 3)
+    return result
+
+
+def get_analysis_frame_timings(
+    inspiration_id: str, frame_paths: list[str]
+) -> tuple[list[float | None], float | None]:
+    """解析参与分析帧的时间戳与视频时长（供帧级快照写入日志）。
+
+    按帧文件名匹配关键帧元数据；旧缓存/元数据缺失时时间戳为 None，
+    不阻断分析主流程（前端降级展示帧序号）。
+    """
+    meta = get_keyframes_metadata(inspiration_id)
+    if not meta:
+        return [None] * len(frame_paths), None
+    ts_by_name = get_keyframe_timestamp_map(inspiration_id)
+    raw_duration = meta.get("duration_seconds")
+    duration = (
+        float(raw_duration)
+        if isinstance(raw_duration, (int, float))
+        and math.isfinite(float(raw_duration))
+        and float(raw_duration) > 0
+        else None
+    )
+    timestamps: list[float | None] = []
+    for frame_path in frame_paths:
+        timestamps.append(ts_by_name.get(Path(frame_path).name))
+    return timestamps, duration
+
+
 async def ensure_first_frame(inspiration) -> Path | None:
     """确保关键帧已提取并返回第一帧路径（向量 / 人脸链路用）。
 

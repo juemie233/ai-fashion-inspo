@@ -1126,3 +1126,75 @@ async def test_video_leg_verification_failure_drops_together_for_all_group_frame
 
     assert calls == ["kf/1.jpg"]
     assert [data["leg_posture"] for _idx, _path, data in verified] == [[], []]
+
+
+async def test_analyze_video_persists_frame_details_with_timestamps_and_failures(
+    _fake_http, monkeypatch
+):
+    """视频分析落库 frame_details：逐帧时间戳/标签/置信度/成败，失败帧也保留记录。"""
+    await _insp("v-frame-snap", media_type="video")
+    _fake_http["client"] = _FakeOllama([
+        _Resp({"message": {"content": json.dumps(
+            {"items": [{"type": "针织开衫"}], "dominant_colors": ["#000000"]},
+            ensure_ascii=False,
+        )}}),
+        httpx.ConnectError("第 2 帧网络失败"),
+        _Resp({"message": {"content": json.dumps(
+            {"style": ["极简"]}, ensure_ascii=False,
+        )}}),
+    ])
+    from app.services import video_service
+
+    monkeypatch.setattr(
+        video_service,
+        "get_analysis_frame_timings",
+        lambda _insp_id, _paths: ([1.5, 4.0, 7.25], 12.0),
+    )
+    frames = [
+        "keyframes/v-frame-snap/frame_001.jpg",
+        "keyframes/v-frame-snap/frame_002.jpg",
+        "keyframes/v-frame-snap/frame_003.jpg",
+    ]
+    async with async_session() as db:
+        outcome = await az.analyze_video_detail(db, "v-frame-snap", frames)
+    assert outcome.success is True
+
+    log_id = (await _logs("v-frame-snap"))[0].id
+    from app.services import ai_analysis_service as ai_svc
+
+    async with async_session() as db:
+        detail = await ai_svc.get_analysis_detail(db, log_id)
+    assert detail is not None
+    snapshot = detail["frame_details"]
+    assert snapshot["version"] == 1
+    assert snapshot["duration_seconds"] == 12.0
+    by_index = {frame["frame_index"]: frame for frame in snapshot["frames"]}
+    assert sorted(by_index) == [1, 2, 3]
+    assert by_index[1]["success"] is True
+    assert by_index[1]["frame_name"] == "frame_001.jpg"
+    assert by_index[1]["timestamp_seconds"] == 1.5
+    assert any(t["name"] == "针织开衫" and 0 < t["confidence"] <= 1 for t in by_index[1]["tags"])
+    assert by_index[2]["success"] is False
+    assert "Ollama" in (by_index[2]["error"] or "")
+    assert by_index[2]["timestamp_seconds"] == 4.0
+    assert by_index[2]["tags"] == []
+    assert by_index[3]["success"] is True
+    assert by_index[3]["timestamp_seconds"] == 7.25
+    assert any(t["name"] == "极简" for t in by_index[3]["tags"])
+
+
+async def test_analyze_image_log_has_no_frame_details(_fake_http):
+    """图片单帧分析不写 frame_details（字段保持 NULL）。"""
+    await _insp("img-no-frame")
+    async with async_session() as db:
+        outcome = await az.analyze_image_detail(db, "img-no-frame", "images/x/img-no-frame.jpg")
+    assert outcome.success is True
+    async with async_session() as db:
+        raw = (
+            await db.execute(
+                select(AIAnalysisLog.frame_details).where(
+                    AIAnalysisLog.inspiration_id == "img-no-frame"
+                )
+            )
+        ).scalar_one()
+    assert raw is None

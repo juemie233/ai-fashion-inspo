@@ -1,9 +1,12 @@
 <script setup lang="ts">
-/** 分析详情弹窗：模型信息、提取标签与 AI 原始响应。 */
+/** 分析详情弹窗：模型信息、提取标签、视频帧级分析（可定位时间点）与 AI 原始响应。 */
 
 import { computed } from 'vue'
-import { formatMs, formatDate } from '@/utils/format'
-import type { AnalysisDetail } from '@/types/analysis'
+import { useRouter } from 'vue-router'
+import { formatMs, formatDate, formatVideoTimestamp } from '@/utils/format'
+import type { AnalysisDetail, VideoFrameDetail } from '@/types/analysis'
+
+const router = useRouter()
 
 const props = defineProps<{
   visible: boolean
@@ -21,6 +24,24 @@ const displayTags = computed(() => {
   if (!detail) return []
   return detail.extracted_tags ?? detail.structured_tags ?? detail.tags ?? []
 })
+
+/** 视频帧级分析快照（旧日志/图片可能没有） */
+const frameDetails = computed(() => props.detail?.frame_details ?? null)
+
+/** 按置信度倒序展示单帧标签 */
+function sortedFrameTags(frame: VideoFrameDetail) {
+  return [...frame.tags].sort((a, b) => b.confidence - a.confidence)
+}
+
+/** 点击帧时间/标签：跳转到素材详情页并定位到视频时间点（?t=秒数） */
+function locateVideo(timestamp: number | null) {
+  if (!props.detail || timestamp == null || !Number.isFinite(timestamp)) return
+  void router?.push({
+    name: 'detail',
+    params: { id: props.detail.inspiration_id },
+    query: { t: Math.max(0, timestamp).toFixed(2) },
+  })
+}
 
 /** 详情标签分类顺序（含历史 PascalCase 与穿搭大标签） */
 const tagCategories = [
@@ -93,6 +114,54 @@ const tagCategoryLabel: Record<string, string> = {
           </a-descriptions-item>
         </a-descriptions>
 
+        <div v-if="frameDetails && frameDetails.frames.length > 0" class="video-frame-analysis">
+          <h4 style="margin-bottom: 8px">
+            视频帧级分析
+            <span class="frame-analysis-hint">点击标签或时间点可定位视频</span>
+          </h4>
+          <div
+            v-for="frame in frameDetails.frames"
+            :key="frame.frame_index"
+            class="frame-row"
+            :class="{ failed: !frame.success }"
+          >
+            <div class="frame-meta">
+              <span class="frame-index">帧 {{ frame.frame_index }}</span>
+              <a
+                v-if="frame.timestamp_seconds != null"
+                class="frame-time"
+                title="打开素材详情并定位到该时间点"
+                @click="locateVideo(frame.timestamp_seconds)"
+              >
+                {{ formatVideoTimestamp(frame.timestamp_seconds) }}
+              </a>
+              <span v-else class="frame-time muted">时间未知</span>
+              <span v-if="!frame.success" class="frame-error">
+                分析失败{{ frame.error ? `：${frame.error}` : '' }}
+              </span>
+            </div>
+            <div v-if="frame.success && frame.tags.length > 0" class="frame-tags">
+              <a-tag
+                v-for="tag in sortedFrameTags(frame)"
+                :key="`${frame.frame_index}-${tag.name}`"
+                size="small"
+                class="frame-tag"
+                :class="{ clickable: frame.timestamp_seconds != null }"
+                :title="
+                  frame.timestamp_seconds != null
+                    ? `点击定位到视频 ${formatVideoTimestamp(frame.timestamp_seconds)}`
+                    : ''
+                "
+                @click="locateVideo(frame.timestamp_seconds)"
+              >
+                {{ tag.name }}
+                <span class="frame-tag-conf">{{ Math.round(tag.confidence * 100) }}%</span>
+              </a-tag>
+            </div>
+            <span v-else-if="frame.success" class="frame-empty">该帧无标签</span>
+          </div>
+        </div>
+
         <div v-if="displayTags.length > 0">
           <h4 style="margin-bottom: 8px">提取的标签</h4>
           <a-space
@@ -139,3 +208,76 @@ const tagCategoryLabel: Record<string, string> = {
     </a-spin>
   </a-modal>
 </template>
+
+<style scoped>
+.video-frame-analysis {
+  margin-bottom: 16px;
+}
+
+.frame-analysis-hint {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--ink-3);
+}
+
+.frame-row {
+  padding: 8px 0;
+  border-top: 1px dashed var(--line);
+}
+
+.frame-row:first-of-type {
+  border-top: none;
+}
+
+.frame-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.frame-index {
+  font-weight: 600;
+}
+
+.frame-time {
+  color: var(--color-primary-light-4);
+  cursor: pointer;
+}
+
+.frame-time.muted {
+  color: var(--ink-3);
+  cursor: default;
+}
+
+.frame-error {
+  color: var(--seal, rgb(var(--danger-6)));
+}
+
+.frame-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.frame-tag {
+  border-radius: 999px;
+}
+
+.frame-tag.clickable {
+  cursor: pointer;
+}
+
+.frame-tag-conf {
+  margin-left: 2px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.frame-empty {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+</style>

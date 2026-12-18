@@ -121,6 +121,15 @@ const {
   batchAddOutfitTags,
 } = useSimilarItems(detail, outfitTagOptions, outfitTags, (seq) => seq === detailSeq)
 
+/** 外部定位请求：分析历史帧级标签跳转 `/detail/:id?t=秒数` 时定位视频时间点 */
+const seekSeconds = computed<number | null>(() => {
+  const raw = route.query.t
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (value == null || value === '') return null
+  const seconds = Number(value)
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null
+})
+
 /** 灯箱可浏览图片列表：当前图 + 相似推荐中的图片（排除视频），支持灯箱左右切换 */
 const lightboxPaths = computed<string[]>(() => {
   const paths: string[] = []
@@ -575,6 +584,7 @@ async function onCorrectionRecorded(result: { applied: boolean }) {
             :main-image-src="mainImageSrc"
             :lightbox-paths="lightboxPaths"
             :file-version="fileVersion"
+            :seek-to-seconds="seekSeconds"
           />
 
           <!-- 右侧：信息和标签 -->

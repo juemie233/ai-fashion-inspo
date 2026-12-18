@@ -186,3 +186,12 @@ export function addDaysIso(date: string | null | undefined, days: number): strin
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
+
+/** 视频时间点格式化为 mm:ss（用于关键帧条带与帧级分析定位）。 */
+export function formatVideoTimestamp(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '--:--'
+  const total = Math.floor(seconds)
+  const minutes = Math.floor(total / 60)
+  const secs = total % 60
+  return `${minutes}:${String(secs).padStart(2, '0')}`
+}

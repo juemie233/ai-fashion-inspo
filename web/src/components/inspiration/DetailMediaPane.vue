@@ -4,12 +4,13 @@
  * 从 DetailView 模板原样抽出（提取式重构，标记与判定逻辑不变）。
  */
 
+import { nextTick, ref, watch } from 'vue'
 import type { InspirationDetailOut } from '@/api/inspirations'
 import { getFileUrl } from '@/api/inspirations'
 import ImageLightbox from '@/components/inspiration/ImageLightbox.vue'
 import VideoKeyframes from '@/components/inspiration/VideoKeyframes.vue'
 
-defineProps<{
+const props = defineProps<{
   /** 素材详情 */
   detail: InspirationDetailOut
   /** 主图地址（预览优先，无法预览回退原图） */
@@ -18,7 +19,34 @@ defineProps<{
   lightboxPaths: string[]
   /** 图片版本号（裁剪/替换后强制刷新缓存） */
   fileVersion: string
+  /** 外部请求定位的视频时间点（秒）；来自详情页 ?t= 或分析历史跳转 */
+  seekToSeconds?: number | null
 }>()
+
+/** 视频元素引用：点击关键帧/帧级标签时定位播放 */
+const videoRef = ref<HTMLVideoElement | null>(null)
+
+/** 跳转到视频指定时间点并播放（元数据未就绪时等 loadedmetadata 再定位） */
+function seekTo(seconds: number) {
+  const video = videoRef.value
+  if (!video || !Number.isFinite(seconds) || seconds < 0) return
+  const apply = () => {
+    video.currentTime = seconds
+    void video.play().catch(() => undefined)
+  }
+  if (video.readyState >= 1) apply()
+  else video.addEventListener('loadedmetadata', apply, { once: true })
+}
+
+watch(
+  () => props.seekToSeconds,
+  (seconds) => {
+    if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0) {
+      void nextTick(() => seekTo(seconds))
+    }
+  },
+  { immediate: true },
+)
 
 /** 灯箱开关（原视图状态，经 v-model 双向绑定） */
 const lightboxOpen = defineModel<boolean>('lightboxOpen', { required: true })
@@ -29,11 +57,21 @@ const cropOpen = defineModel<boolean>('cropOpen', { required: true })
 <template>
   <div class="image-section">
     <div v-if="detail.media_type === 'video'" class="main-image-wrap">
-      <video :src="getFileUrl(detail.file_path)" controls playsinline class="main-image" />
+      <video
+        ref="videoRef"
+        :src="getFileUrl(detail.file_path)"
+        controls
+        playsinline
+        class="main-image"
+      />
       <!-- 详情页明确展示色情标记，但不再模糊/遮挡内容；模糊只发生在素材库缩略图 -->
       <div v-if="detail.is_pornographic" class="porn-flag">色情图片</div>
-      <!-- 关键帧缩略图条带（懒提取，失败时组件内部静默隐藏） -->
-      <VideoKeyframes :inspiration-id="detail.id" />
+      <!-- 关键帧缩略图条带（懒提取，失败时组件内部静默隐藏；点击标签定位视频） -->
+      <VideoKeyframes
+        :inspiration-id="detail.id"
+        :refresh-key="detail.analysis_logs?.length ?? 0"
+        @seek="seekTo"
+      />
     </div>
     <div v-else class="main-image-wrap">
       <img :src="mainImageSrc" alt="穿搭素材" @click="lightboxOpen = true" class="main-image" />

@@ -1,9 +1,11 @@
 /** 历史分析详情弹窗必须展示该日志提取的标签，而不是素材当前标签。 */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ArcoVue from '@arco-design/web-vue'
+
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import AnalysisDetailModal from '../AnalysisDetailModal.vue'
 import type { AnalysisDetail } from '@/types/analysis'

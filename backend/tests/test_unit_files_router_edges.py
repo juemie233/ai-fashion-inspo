@@ -204,3 +204,83 @@ async def test_list_keyframes_video_extract_failure_degrades_to_empty(client, mo
 
     assert data["frames"] == []
     assert data["count"] == 0
+
+
+async def test_list_keyframes_marks_analysis_frames_and_timestamps(client, monkeypatch):
+    """关键帧接口附带时间戳与最近一次已应用分析快照的帧级标记/标签。"""
+    import json
+
+    from app.models.inspiration import AIAnalysisLog
+
+    insp_id = await _add_inspiration(media_type="video", file_path="videos/clip.mp4")
+    frames = [Path("frame_001.jpg"), Path("frame_002.jpg"), Path("frame_003.jpg")]
+
+    async def _frames(_insp_id: str):
+        return frames
+
+    monkeypatch.setattr(video_service, "get_keyframes", _frames)
+    monkeypatch.setattr(
+        video_service,
+        "get_keyframe_timestamp_map",
+        lambda _id: {"frame_001.jpg": 1.5, "frame_002.jpg": 3.0, "frame_003.jpg": 6.0},
+    )
+    monkeypatch.setattr(
+        video_service,
+        "get_keyframes_metadata",
+        lambda _id: {"duration_seconds": 12.0},
+    )
+    snapshot = {
+        "version": 1,
+        "duration_seconds": 12.0,
+        "frames": [
+            {
+                "frame_index": 1,
+                "frame_name": "frame_001.jpg",
+                "frame_path": f"keyframes/{insp_id}/frame_001.jpg",
+                "timestamp_seconds": 1.5,
+                "success": True,
+                "error": None,
+                "tags": [{"name": "针织开衫", "category": "item_type", "confidence": 0.9}],
+            },
+            {
+                "frame_index": 2,
+                "frame_name": "frame_002.jpg",
+                "frame_path": f"keyframes/{insp_id}/frame_002.jpg",
+                "timestamp_seconds": 3.0,
+                "success": False,
+                "error": "超时",
+                "tags": [],
+            },
+        ],
+    }
+    async with async_session() as db:
+        db.add(AIAnalysisLog(
+            inspiration_id=insp_id,
+            model_name="qwen3-vl:8b",
+            log_type="analysis",
+            apply_tags=True,
+            frame_details=json.dumps(snapshot, ensure_ascii=False),
+        ))
+        await db.commit()
+
+    async with async_session() as db:
+        data = await files_router.list_keyframes(insp_id, db)
+
+    assert data["duration_seconds"] == 12.0
+    items = {item["name"]: item for item in data["items"]}
+    assert items["frame_001.jpg"]["in_analysis"] is True
+    assert items["frame_001.jpg"]["analysis_frame_index"] == 1
+    assert items["frame_001.jpg"]["analysis_status"] == "success"
+    assert items["frame_001.jpg"]["timestamp_seconds"] == 1.5
+    assert items["frame_001.jpg"]["tags"][0]["name"] == "针织开衫"
+    assert items["frame_002.jpg"]["in_analysis"] is True
+    assert items["frame_002.jpg"]["analysis_status"] == "failed"
+    assert items["frame_002.jpg"]["error"] == "超时"
+    assert items["frame_003.jpg"]["in_analysis"] is False
+    assert items["frame_003.jpg"]["analysis_frame_index"] is None
+    assert items["frame_003.jpg"]["analysis_status"] is None
+    assert items["frame_003.jpg"]["timestamp_seconds"] == 6.0
+    assert data["analysis"]["log_id"]
+    assert data["analysis"]["frame_count"] == 2
+    assert data["analysis"]["success_count"] == 1
+    assert data["analysis"]["failed_count"] == 1

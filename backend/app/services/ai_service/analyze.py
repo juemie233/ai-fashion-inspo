@@ -18,6 +18,7 @@ import time
 
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -450,12 +451,14 @@ async def _write_analysis_log(
     extracted_tags: list[tuple[str, str, float]],
     model_name: str | None = None,
     apply_tags: bool = True,
+    frame_details: dict[str, Any] | None = None,
 ) -> bool:
     """记录分析日志与标签快照（同一会话写入，失败时回滚，避免脏会话）。
 
     参数:
         model_name: 本次分析所用模型名，缺省回退到全局默认视觉模型
         apply_tags: 本次分析是否合并素材标签（组合分析 False 时日志不计入「已分析」）
+        frame_details: 视频帧级分析快照（每帧时间戳/标签/置信度/成败），图片日志留空
 
     返回:
         True 表示日志已成功提交；False 表示写入失败（已回滚，调用方须把结果视为
@@ -483,6 +486,11 @@ async def _write_analysis_log(
             prompt_version=_prompt_version(prompt) if prompt else "",
             model_version=used_model,
             raw_response=raw_response,
+            frame_details=(
+                json.dumps(frame_details, ensure_ascii=False)
+                if frame_details is not None
+                else None
+            ),
             processing_time_ms=processing_time,
             error=normalized_error,
             apply_tags=apply_tags,
@@ -1042,6 +1050,8 @@ async def analyze_video_detail(
     tags_data_list: list[dict] = []  # 经二次验证后的各帧解析结果（主色调/标签融合）
     frame_tag_batches: list[tuple[int, list[tuple[str, str, float]]]] = []
     frame_records: list[tuple[int, str, dict]] = []  # (帧序号, 帧路径, 原始解析结果)
+    frame_entries: list[dict[str, Any]] = []  # 所有帧（含失败帧）的有序处理记录
+    video_frame_snapshot: dict[str, Any] | None = None
     aggregated_colors: list[str] = []
     raw_parts: list[str] = []  # 各帧原始输出（日志留痕）
     frame_errors: list[str] = []
@@ -1062,15 +1072,33 @@ async def analyze_video_detail(
                 tags_data = parse_analysis_response(raw_response)
                 if not tags_data:
                     frame_errors.append(f"第 {idx} 帧: AI 响应无法解析为 JSON")
+                    frame_entries.append({
+                        "frame_index": idx,
+                        "frame_path": frame_rel,
+                        "success": False,
+                        "error": "AI 响应无法解析为 JSON",
+                    })
                     logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧解析失败 {inspiration_id}")
                     continue
                 ok_frames += 1
                 raw_parts.append(f"[帧 {idx}] {raw_response}")
+                frame_entries.append({
+                    "frame_index": idx,
+                    "frame_path": frame_rel,
+                    "success": True,
+                    "error": None,
+                })
                 # 二次验证延后到全部帧解析完成：按风险分组只验证代表帧（避免逐帧调用
                 # 与帧间结论不一致），且 raw_parts 始终保留模型原始输出。
                 frame_records.append((idx, frame_rel, tags_data))
             except Exception as e:
                 frame_errors.append(f"第 {idx} 帧: {e}")
+                frame_entries.append({
+                    "frame_index": idx,
+                    "frame_path": frame_rel,
+                    "success": False,
+                    "error": str(e),
+                })
                 logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧分析失败 {inspiration_id}: {e}")
 
         verified_frames = await _verify_video_frame_tags(
@@ -1081,6 +1109,56 @@ async def analyze_video_detail(
             (idx, list(iter_extracted_tags(data, color_prefixes=color_prefixes)))
             for idx, _path, data in verified_frames
         ]
+        verified_by_index = {idx: data for idx, _path, data in verified_frames}
+        try:
+            from app.services import video_service
+
+            frame_timestamps, video_duration = await asyncio.to_thread(
+                video_service.get_analysis_frame_timings, inspiration_id, frame_paths
+            )
+        except Exception as exc:  # noqa: BLE001 —— 元数据读取失败降级为无时间戳
+            logger.debug("读取帧时间戳元数据失败（按未知时间戳继续）%s: %s", inspiration_id, exc)
+            frame_timestamps, video_duration = [None] * len(frame_paths), None
+        snapshot_frames: list[dict[str, Any]] = []
+        for entry in frame_entries:
+            idx = int(entry["frame_index"])
+            data = verified_by_index.get(idx) if entry["success"] else None
+            frame_tags: list[dict[str, Any]] = []
+            if isinstance(data, dict):
+                deduped: dict[str, tuple[str, float]] = {}
+                for name, category, confidence in iter_extracted_tags(
+                    data, color_prefixes=color_prefixes
+                ):
+                    previous = deduped.get(name)
+                    if previous is None or confidence > previous[1]:
+                        deduped[name] = (category, float(confidence))
+                frame_tags = [
+                    {
+                        "name": name,
+                        "category": category,
+                        "confidence": round(confidence, 4),
+                    }
+                    for name, (category, confidence) in deduped.items()
+                ]
+            timestamp = (
+                frame_timestamps[idx - 1]
+                if 0 <= idx - 1 < len(frame_timestamps)
+                else None
+            )
+            snapshot_frames.append({
+                "frame_index": idx,
+                "frame_path": entry["frame_path"],
+                "frame_name": Path(entry["frame_path"]).name,
+                "timestamp_seconds": timestamp,
+                "success": bool(entry["success"] and isinstance(data, dict)),
+                "error": entry["error"],
+                "tags": frame_tags,
+            })
+        video_frame_snapshot = {
+            "version": 1,
+            "duration_seconds": video_duration,
+            "frames": snapshot_frames,
+        }
         aggregated_colors = _aggregate_video_dominant_colors(
             [_clean_dominant_colors(data) for data in tags_data_list]
         )
@@ -1192,6 +1270,7 @@ async def analyze_video_detail(
             extracted,
             model_name=used_model,
             apply_tags=apply_tags,
+            frame_details=video_frame_snapshot,
         )
         if not logged:
             success = False

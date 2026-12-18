@@ -52,6 +52,7 @@ async def _log(
     log_type: str | None = None,
     apply_tags: bool = True,
     raw: str | None = None,
+    frame_details: str | None = None,
 ) -> int:
     async with async_session() as db:
         log = AIAnalysisLog(
@@ -66,6 +67,7 @@ async def _log(
             ),
             log_type=log_type or "analysis",
             apply_tags=apply_tags,
+            frame_details=frame_details,
         )
         db.add(log)
         await db.commit()
@@ -1027,3 +1029,63 @@ async def test_apply_log_does_not_resurrect_deleted_tags(client):
         assert (
             await db.execute(select(Tag).where(Tag.name == "已删除的 AP 标签"))
         ).scalar_one_or_none() is None
+
+
+def test_parse_frame_details_tolerates_dirty_payload():
+    """帧级快照解析对损坏 JSON/脏帧/脏标签容错，不抛异常。"""
+    assert svc.parse_frame_details(None) is None
+    assert svc.parse_frame_details("not json") is None
+    assert svc.parse_frame_details('{"frames": []}') is None
+    parsed = svc.parse_frame_details(json.dumps({
+        "version": 1,
+        "duration_seconds": "bad",
+        "frames": [
+            {"frame_index": 1, "success": True, "tags": [{"name": "针织开衫", "category": "item_type", "confidence": 0.9234}]},
+            {"frame_index": "bad"},
+        ],
+    }))
+    assert parsed is not None
+    assert parsed["duration_seconds"] is None
+    assert len(parsed["frames"]) == 1
+    assert parsed["frames"][0]["tags"][0]["confidence"] == 0.9234
+
+
+async def test_latest_video_frame_snapshot_uses_latest_applied_success():
+    """关键帧条带使用的快照取最近一次已应用的成功日志，排除失败与组合分析日志。"""
+    await _insp("v-snap", media_type="video")
+    snap1 = json.dumps({
+        "version": 1,
+        "duration_seconds": 10.0,
+        "frames": [{"frame_index": 1, "frame_name": "frame_001.jpg", "success": True, "tags": []}],
+    })
+    snap2 = json.dumps({
+        "version": 1,
+        "duration_seconds": 12.0,
+        "frames": [
+            {"frame_index": 1, "frame_name": "frame_001.jpg", "success": True, "tags": [{"name": "极简", "category": "style", "confidence": 0.9}]},
+            {"frame_index": 2, "frame_name": "frame_002.jpg", "success": False, "error": "超时", "tags": []},
+        ],
+    })
+    async with async_session() as db:
+        for raw in (snap1, snap2):
+            db.add(AIAnalysisLog(
+                inspiration_id="v-snap",
+                model_name="m",
+                log_type="analysis",
+                apply_tags=True,
+                frame_details=raw,
+            ))
+        await db.commit()
+    # 更晚的失败日志 / 组合分析日志都不能覆盖已应用成功快照
+    await _log("v-snap", error="最新失败", frame_details=snap1)
+    await _log("v-snap", apply_tags=False, frame_details=snap1)
+
+    async with async_session() as db:
+        latest = await svc.get_latest_video_frame_snapshot(db, "v-snap")
+
+    assert latest is not None
+    assert latest["duration_seconds"] == 12.0
+    assert latest["frame_count"] == 2
+    assert latest["success_count"] == 1
+    assert latest["failed_count"] == 1
+    assert latest["frames"][0]["tags"][0]["name"] == "极简"

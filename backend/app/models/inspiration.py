@@ -251,6 +251,13 @@ class AIAnalysisLog(Base):
     raw_response: Mapped[str | None] = mapped_column(
         Text, nullable=True, deferred=True
     )
+    # 视频帧级分析快照 JSON（仅视频多帧分析写入；图片/质量审核日志为 NULL）。
+    # 结构：{version, duration_seconds, frames: [{frame_index, frame_path,
+    # frame_name, timestamp_seconds, success, error, tags: [{name, category,
+    # confidence}]}]}；详情页/分析详情与关键帧条带据此展示「哪一帧支撑哪个标签」。
+    frame_details: Mapped[str | None] = mapped_column(
+        Text, nullable=True, deferred=True
+    )
     prompt_version: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
     )  # 分析所用 Prompt 的内容哈希（前 8 位），用于版本追溯

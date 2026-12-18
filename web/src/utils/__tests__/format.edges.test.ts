@@ -19,6 +19,7 @@ import {
   formatMs,
   formatSize,
   formatUptime,
+  formatVideoTimestamp,
   formatVram,
   safeJsonParse,
 } from '../format'
@@ -172,5 +173,19 @@ describe('时间相关边界', () => {
     expect(formatMs(999)).toBe('999ms')
     expect(formatMs(1000)).toBe('1.0s')
     expect(formatMs(1500)).toBe('1.5s')
+  })
+})
+
+describe('formatVideoTimestamp（视频时间点）', () => {
+  it('分秒格式化与非法输入', () => {
+    expect(formatVideoTimestamp(0)).toBe('0:00')
+    expect(formatVideoTimestamp(7.9)).toBe('0:07')
+    expect(formatVideoTimestamp(65.2)).toBe('1:05')
+    expect(formatVideoTimestamp(600)).toBe('10:00')
+    expect(formatVideoTimestamp(null)).toBe('--:--')
+    expect(formatVideoTimestamp(undefined)).toBe('--:--')
+    expect(formatVideoTimestamp(-1)).toBe('--:--')
+    expect(formatVideoTimestamp(Number.NaN)).toBe('--:--')
+    expect(formatVideoTimestamp(Number.POSITIVE_INFINITY)).toBe('--:--')
   })
 })

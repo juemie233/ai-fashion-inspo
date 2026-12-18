@@ -108,6 +108,10 @@ export interface AnalysisDetail {
   structured_tags?: TagDetail[]
   /** 该次分析实际提取的标签（快照优先，旧日志由后端从 raw_response 恢复） */
   extracted_tags?: TagDetail[]
+  /** 素材类型（image / video）；旧响应可能没有 */
+  media_type?: string | null
+  /** 视频帧级分析快照（仅视频多帧分析日志；旧日志/图片为 null） */
+  frame_details?: VideoFrameSnapshot | null
 }
 
 /** 分析结果对比数据 */
@@ -167,4 +171,29 @@ export interface CompareBatchData {
     processing_time_ms: number | null
     created_at: string | null
   }>
+}
+
+/** 视频帧级分析里单个标签（名称/类别/置信度） */
+interface VideoFrameTag {
+  name: string
+  category: string
+  confidence: number
+}
+
+/** 视频帧级分析的一帧（时间戳/成败/提取标签） */
+export interface VideoFrameDetail {
+  frame_index: number
+  frame_path: string | null
+  frame_name: string | null
+  timestamp_seconds: number | null
+  success: boolean
+  error: string | null
+  tags: VideoFrameTag[]
+}
+
+/** 视频帧级分析快照（来自 AI 分析日志 frame_details） */
+interface VideoFrameSnapshot {
+  version: number
+  duration_seconds: number | null
+  frames: VideoFrameDetail[]
 }

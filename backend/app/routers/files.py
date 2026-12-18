@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.models.inspiration import Inspiration
-from app.services import video_service
+from app.services import ai_analysis_service, video_service
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -44,11 +44,61 @@ async def list_keyframes(inspiration_id: str, db: AsyncSession = Depends(get_db)
     if not frames:
         frames = await video_service.extract_keyframes(insp)
     urls = [f"/api/files/keyframes/{inspiration_id}/{f.name}" for f in frames]
+    timestamp_map = video_service.get_keyframe_timestamp_map(inspiration_id)
+    snapshot = await ai_analysis_service.get_latest_video_frame_snapshot(db, inspiration_id)
+    analysis_by_name: dict[str, dict] = {}
+    if snapshot:
+        for frame in snapshot.get("frames", []):
+            name = frame.get("frame_name")
+            if not isinstance(name, str) and isinstance(frame.get("frame_path"), str):
+                name = frame["frame_path"].rsplit("/", 1)[-1]
+            if isinstance(name, str) and name:
+                analysis_by_name[name] = frame
+    items: list[dict] = []
+    for frame_path, url in zip(frames, urls, strict=True):
+        analyzed = analysis_by_name.get(frame_path.name)
+        # 参与分析的帧优先用分析时记录的时间戳（保证点击标签定位到 AI 实际看的那一帧）；
+        # 未参与分析的帧用当前关键帧元数据时间戳
+        timestamp = (
+            analyzed.get("timestamp_seconds") if analyzed else None
+        ) or timestamp_map.get(frame_path.name)
+        items.append({
+            "name": frame_path.name,
+            "url": url,
+            "timestamp_seconds": timestamp,
+            "in_analysis": analyzed is not None,
+            "analysis_frame_index": analyzed.get("frame_index") if analyzed else None,
+            "analysis_status": (
+                ("success" if analyzed.get("success") else "failed") if analyzed else None
+            ),
+            "tags": analyzed.get("tags", []) if analyzed else [],
+            "error": analyzed.get("error") if analyzed else None,
+        })
+    analysis_info = None
+    if snapshot:
+        analysis_info = {
+            "log_id": snapshot["log_id"],
+            "model_name": snapshot["model_name"],
+            "created_at": snapshot["created_at"],
+            "duration_seconds": snapshot.get("duration_seconds"),
+            "frame_count": snapshot["frame_count"],
+            "success_count": snapshot["success_count"],
+            "failed_count": snapshot["failed_count"],
+        }
+    meta = video_service.get_keyframes_metadata(inspiration_id)
+    duration_seconds = (
+        meta.get("duration_seconds") if isinstance(meta, dict) else None
+    )
+    if duration_seconds is None and snapshot:
+        duration_seconds = snapshot.get("duration_seconds")
     return {
         "inspiration_id": inspiration_id,
         "media_type": "video",
         "count": len(urls),
         "frames": urls,
+        "duration_seconds": duration_seconds,
+        "items": items,
+        "analysis": analysis_info,
     }
 
 
