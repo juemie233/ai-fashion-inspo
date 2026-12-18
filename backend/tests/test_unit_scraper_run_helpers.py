@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import run_scraper as runner
+from scripts.scraper_common import ScraperBlockedError
 from scripts.run_scraper import (
     SearchPlan,
     TaskConfig,
@@ -27,6 +28,7 @@ from scripts.run_scraper import (
     diagnose_empty_result,
     format_funnel_summary,
     parse_task_config,
+    run_blogger_batch,
 )
 
 
@@ -105,6 +107,48 @@ class TestParseTaskConfig:
                 },
                 "douyin",
             )
+
+
+class TestRunBloggerBatch:
+    """批量按博主循环：单博主失败不拖垮整批，致命风控才停止。"""
+
+    def test_nonfatal_error_continues_and_keeps_sample(self) -> None:
+        def _run_one(target, target_id):
+            if target_id == 2:
+                raise RuntimeError("接口未返回笔记")
+            return 1, 1, [{"note": f"n{i}"} for i in range(8)]
+
+        found, added, processed, summaries, failed = run_blogger_batch(
+            [
+                {"blogger_id": 1, "profile_url": "u1"},
+                {"blogger_id": 2, "profile_url": "u2"},
+                {"blogger_id": 3, "profile_url": "u3"},
+            ],
+            _run_one,
+        )
+
+        assert (found, added, processed, failed) == (2, 2, 16, 1)
+        assert len(summaries) == 3
+        assert summaries[1]["error"].startswith("RuntimeError")
+        assert summaries[1]["notes_processed"] == 0
+        assert len(summaries[0]["notes_sample"]) == 5
+
+    def test_fatal_block_stops_batch(self) -> None:
+        calls: list[int] = []
+
+        def _run_one(_target, target_id):
+            calls.append(target_id)
+            raise ScraperBlockedError("captcha", "触发验证码")
+
+        with pytest.raises(ScraperBlockedError):
+            run_blogger_batch(
+                [
+                    {"blogger_id": 1, "profile_url": "u1"},
+                    {"blogger_id": 2, "profile_url": "u2"},
+                ],
+                _run_one,
+            )
+        assert calls == [1]
 
     def test_max_count_defaults_to_50_and_can_be_overridden(self) -> None:
         assert parse_task_config({"keywords": ["a"]}, "douyin").max_count == 50

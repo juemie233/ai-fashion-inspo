@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from app.database import async_session
 from app.models.person import Blogger
 from app.models.scraper import ScraperTask
+from app.models.task import TaskQueue
 from app.schemas.scraper import ScraperTaskCreate
 from app.services.scraper import tasks as scraper_tasks
 
@@ -119,6 +120,28 @@ async def test_create_xhs_task_rejects_second_active_task(client):
 
     assert exc.value.status_code == 409
     assert "已有小红书采集任务" in exc.value.detail
+
+
+async def test_create_xhs_task_blocked_by_follow_sync_task(client):
+    """关注同步任务进行中时，不再创建新的小红书采集任务（共用账号/登录态）。"""
+    async with async_session() as db:
+        db.add(
+            TaskQueue(
+                type="xhs_follow_sync",
+                status="pending",
+                progress=0,
+                total=0,
+                done=0,
+                result={},
+                max_retries=2,
+            )
+        )
+        await db.commit()
+        with pytest.raises(HTTPException) as exc:
+            await scraper_tasks.create_scraper_task(db, _payload())
+
+    assert exc.value.status_code == 409
+    assert "关注同步任务" in exc.value.detail
 
 
 def test_create_task_rejects_unknown_sort_mode():

@@ -24,6 +24,7 @@ async def _blogger(
     platform="xiaohongshu",
     uid="uid1",
     profile_url=None,
+    source=None,
 ) -> int:
     async with async_session() as db:
         blogger = Blogger(
@@ -31,6 +32,7 @@ async def _blogger(
             platform=platform,
             platform_user_id=uid,
             profile_url=profile_url,
+            source=source,
         )
         db.add(blogger)
         await db.commit()
@@ -260,6 +262,7 @@ async def test_due_schedule_creation_failure_records_error_and_advances(
 async def test_full_history_task_uses_batch_all_history(client, task_state):
     first = await _blogger("第一位", uid="u1")
     second = await _blogger("第二位", uid="u2")
+    await _blogger("自动登记", uid="u3", source="auto_collect")
     await _blogger("缺身份", uid=None)
 
     async with async_session() as db:
@@ -354,3 +357,29 @@ def test_follow_sync_route_requires_cookie_and_creates_single_task(
     duplicate = client.post("/api/scraper/xhs-follow-sync")
     assert duplicate.status_code == 409
     assert f"#{task_id}" in duplicate.json()["detail"]
+
+
+def test_follow_sync_route_blocked_by_active_scraper(client, tmp_path, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "storage_root", tmp_path)
+    cookie_dir = tmp_path / "cookies"
+    cookie_dir.mkdir()
+    (cookie_dir / "xiaohongshu_cookies.json").write_text("[]", encoding="utf-8")
+    import asyncio
+
+    async def _active() -> None:
+        async with async_session() as db:
+            db.add(
+                ScraperTask(
+                    platform="xiaohongshu",
+                    status="running",
+                    config="{}",
+                )
+            )
+            await db.commit()
+
+    asyncio.run(_active())
+    r = client.post("/api/scraper/xhs-follow-sync")
+    assert r.status_code == 409
+    assert "已有小红书采集任务" in r.json()["detail"]

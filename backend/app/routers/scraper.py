@@ -845,10 +845,16 @@ async def create_xhs_follow_sync(
     from pathlib import Path
 
     from app.config import settings
+    from app.services.scraper.process import has_active_platform_scraper_task
     from app.services.task_runners.xhs_follow_sync import (
         create_xhs_follow_sync_task,
     )
 
+    if await has_active_platform_scraper_task(db, "xiaohongshu"):
+        raise HTTPException(
+            status_code=409,
+            detail="已有小红书采集任务正在运行或排队，请等待完成后再同步关注列表",
+        )
     cookie_path = Path(settings.storage_root) / "cookies" / "xiaohongshu_cookies.json"
     if not cookie_path.exists():
         raise HTTPException(

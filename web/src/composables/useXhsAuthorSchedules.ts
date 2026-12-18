@@ -138,7 +138,7 @@ export function useXhsAuthorSchedules() {
   }
 
   async function bulkEnable(intervalMinutes: number, maxNotes: number): Promise<boolean> {
-    if (bulkBusy.value) return false
+    if (bulkBusy.value || syncing.value || fetchAllBusy.value) return false
     bulkBusy.value = true
     try {
       const { data } = await apiClient.post<{ message: string }>(
@@ -161,7 +161,7 @@ export function useXhsAuthorSchedules() {
   }
 
   async function syncFollowing(): Promise<boolean> {
-    if (syncing.value) return false
+    if (syncing.value || bulkBusy.value || fetchAllBusy.value) return false
     syncing.value = true
     syncProgress.value = 0
     syncMessage.value = ''
@@ -208,7 +208,7 @@ export function useXhsAuthorSchedules() {
   }
 
   async function fetchAllHistory(): Promise<boolean> {
-    if (fetchAllBusy.value) return false
+    if (fetchAllBusy.value || syncing.value || bulkBusy.value) return false
     fetchAllBusy.value = true
     try {
       const { data } = await apiClient.post<{
@@ -217,7 +217,9 @@ export function useXhsAuthorSchedules() {
         message: string
       }>('/scraper/xhs-author-schedules/fetch-all-history')
       Message.success(
-        data.message || `已提交全量历史采集任务 #${data.task_id}（${data.blogger_count} 位博主）`,
+        `${
+          data.message || `已提交全量历史采集任务 #${data.task_id}（${data.blogger_count} 位博主）`
+        }；请在「采集任务」页签查看进度`,
       )
       return true
     } catch (e) {

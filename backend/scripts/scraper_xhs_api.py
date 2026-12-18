@@ -34,6 +34,7 @@
 
 import json
 import re
+import time
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
@@ -69,6 +70,14 @@ XHS_USER_POSTED_PATH = "/api/sns/web/v1/user_posted"
 
 """笔记列表单页条数。"""
 XHS_POSTED_PAGE_SIZE = 30
+
+"""全量历史模式的兜底安全上限：单博主最多翻 200 页（约 6000 篇）/ 1 小时。
+
+只限制 max_notes <= 0 的全量模式；普通按篇数模式仍以 max_notes 为准。
+避免接口异常持续返回新游标时任务无限运行、长期占用小红书活动任务互斥。
+"""
+XHS_ALL_HISTORY_MAX_PAGES = 200
+XHS_ALL_HISTORY_MAX_SECONDS = 3600.0
 
 """向接口声明可接受的图片格式（影响 urlDefault 的 `!nd_dft_*` 后缀）。"""
 XHS_IMAGE_FORMATS = "jpg,webp,avif"
@@ -512,7 +521,23 @@ class XhsApiScraper:
         seen_cursors: set[str] = {""}
         cursor = ""
         unlimited = max_notes <= 0
+        pages = 0
+        started_at = time.monotonic()
         while unlimited or len(notes) < max_notes:
+            if unlimited:
+                if pages >= XHS_ALL_HISTORY_MAX_PAGES:
+                    print(
+                        f"  全量历史达到最大页数 {XHS_ALL_HISTORY_MAX_PAGES}，"
+                        f"已获取 {len(notes)} 篇，停止翻页"
+                    )
+                    break
+                if time.monotonic() - started_at >= XHS_ALL_HISTORY_MAX_SECONDS:
+                    print(
+                        f"  全量历史达到最大时长 {XHS_ALL_HISTORY_MAX_SECONDS:.0f}s，"
+                        f"已获取 {len(notes)} 篇，停止翻页"
+                    )
+                    break
+            pages += 1
             page_size = (
                 XHS_POSTED_PAGE_SIZE
                 if unlimited

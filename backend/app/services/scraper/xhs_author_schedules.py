@@ -17,7 +17,7 @@ import logging
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -424,7 +424,10 @@ async def create_full_history_task(
     db: AsyncSession, blogger_ids: list[int] | None = None
 ) -> dict:
     """为全部/指定已登记小红书博主创建一次性全量历史采集任务。"""
-    stmt = select(Blogger).where(Blogger.platform == "xiaohongshu")
+    stmt = select(Blogger).where(
+        Blogger.platform == "xiaohongshu",
+        or_(Blogger.source.is_(None), Blogger.source != "auto_collect"),
+    )
     if blogger_ids:
         stmt = stmt.where(Blogger.id.in_(blogger_ids))
     bloggers = (await db.execute(stmt.order_by(Blogger.id))).scalars().all()

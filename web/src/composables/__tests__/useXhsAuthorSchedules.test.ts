@@ -154,6 +154,8 @@ describe('useXhsAuthorSchedules', () => {
     const { api } = useComposable()
     expect(await api.fetchAllHistory()).toBe(true)
     expect(mocks.post).toHaveBeenCalledWith('/scraper/xhs-author-schedules/fetch-all-history')
-    expect(mocks.message.success).toHaveBeenCalledWith('已提交 3 位博主全量历史任务')
+    expect(mocks.message.success).toHaveBeenCalledWith(
+      '已提交 3 位博主全量历史任务；请在「采集任务」页签查看进度',
+    )
   })
 })

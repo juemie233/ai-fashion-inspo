@@ -59,6 +59,7 @@ import json
 import random
 import sqlite3 as _sqlite3
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -356,6 +357,82 @@ def diagnose_empty_result(
     return None
 
 
+def run_blogger_batch(
+    targets: list[dict],
+    run_one: Callable[[dict, int], tuple[int, int, list[dict]]],
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> tuple[int, int, int, list[dict], int]:
+    """串行执行多博主采集：非致命错误按博主记录并继续，致命风控才停止。
+
+    Returns:
+        ``(items_found, items_added, notes_processed, summaries, failed_bloggers)``；
+        summaries 仅保留每个博主的聚合与最近 5 条笔记日志，避免全量历史把
+        诊断 JSON 撑爆。``run_one`` 出错时由本函数按博主隔离。
+    """
+    total_found = 0
+    total_added = 0
+    notes_processed = 0
+    failed_bloggers = 0
+    summaries: list[dict] = []
+    for idx, target in enumerate(targets, 1):
+        target_id = int(target.get("blogger_id") or 0)
+        profile_url = str(target.get("profile_url") or "")
+        print(f"\n[{idx}/{len(targets)}] 按博主采集：blogger_id={target_id}")
+        try:
+            found, added, notes = run_one(target, target_id)
+        except ScraperBlockedError as exc:
+            if exc.is_fatal:
+                raise
+            failed_bloggers += 1
+            summaries.append(
+                {
+                    "keyword": f"博主 #{target_id}",
+                    "blogger_id": target_id,
+                    "profile_url": profile_url,
+                    "items_found": 0,
+                    "items_added": 0,
+                    "notes_processed": 0,
+                    "error": str(exc)[:300],
+                }
+            )
+            print(f"  [跳过博主] {target_id}：{exc}")
+            continue
+        except Exception as exc:  # noqa: BLE001 单博主失败不拖垮整批
+            failed_bloggers += 1
+            summaries.append(
+                {
+                    "keyword": f"博主 #{target_id}",
+                    "blogger_id": target_id,
+                    "profile_url": profile_url,
+                    "items_found": 0,
+                    "items_added": 0,
+                    "notes_processed": 0,
+                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                }
+            )
+            print(f"  [跳过博主] {target_id}：{type(exc).__name__}: {exc}")
+            continue
+        total_found += found
+        total_added += added
+        notes_processed += len(notes)
+        summaries.append(
+            {
+                "keyword": f"博主 #{target_id}",
+                "blogger_id": target_id,
+                "profile_url": profile_url,
+                "items_found": found,
+                "items_added": added,
+                "notes_processed": len(notes),
+                # 只保留最近 5 条笔记日志作为样本，不把全历史写进 diagnostics
+                "notes_sample": notes[-5:],
+            }
+        )
+        if on_progress is not None:
+            on_progress(total_found, total_added)
+    return total_found, total_added, notes_processed, summaries, failed_bloggers
+
+
 def run_scraper_sync(task_id: int):
     """执行采集任务的同步入口函数。
 
@@ -617,6 +694,7 @@ def run_scraper_sync(task_id: int):
 
         # ── 按博主采集：主页作品 → 详情页全量提取（多图/视频/正文/博主标记）──
         if is_blogger:
+            blogger_processed_count = 0
             if platform == "douyin":
                 if page is None:
                     # 未走 CDP 时无法进博主主页逐篇采集，提前失败并给明确指引
@@ -668,38 +746,27 @@ def run_scraper_sync(task_id: int):
                 total_skipped_non200 += skip_stats["sk_h"]
                 total_skipped_network += skip_stats["sk_n"]
                 total_skipped_video += skip_stats["v_skipped"]
+                blogger_processed_count = len(blogger_notes)
             else:
                 # 小红书按博主：主页笔记 → 详情页全量提取。
                 # user_batch 会在同一子进程内串行遍历多位博主；全量历史由
                 # config["fetch_all_history"] 传给 run_blogger_mode（max_notes=0）。
-                targets: list[dict | None] = bloggers if bloggers else [None]
-                batch_mode = bool(bloggers)
-                blogger_notes: list[dict] = []
-                if batch_mode:
-                    print(f"小红书批量按博主采集：共 {len(targets)} 位博主")
-                for target_idx, target in enumerate(targets, 1):
-                    if target is None:
-                        target_blogger_id = blogger_id
-                        target_config = config
-                    else:
-                        target_blogger_id = int(target["blogger_id"])
+                if bloggers:
+                    print(f"小红书批量按博主采集：共 {len(bloggers)} 位博主")
+
+                    def _run_one(target: dict, target_id: int):
                         target_config = {
                             **config,
-                            "blogger_id": target_blogger_id,
+                            "blogger_id": target_id,
                             "profile_url": target.get("profile_url")
                             or config.get("profile_url"),
                             "platform_user_id": target.get("platform_user_id")
                             or config.get("platform_user_id"),
                         }
-                        print(
-                            f"\n[{target_idx}/{len(targets)}] 按博主采集："
-                            f"blogger_id={target_blogger_id}"
-                        )
-                    try:
-                        found, added, notes = run_blogger_mode(
+                        return run_blogger_mode(
                             page,
                             task_id,
-                            target_blogger_id,
+                            target_id,
                             target_config,
                             img_dir,
                             videos_dir,
@@ -710,25 +777,48 @@ def run_scraper_sync(task_id: int):
                             content_hash_set,
                             existing_source_urls=existing_xhs_source_urls,
                         )
-                    except ScraperBlockedError:
-                        # 致命风控立即停止整任务，不继续访问后续博主；已入库
-                        # 素材保留，下次重跑会按 source_url 跳过。
-                        raise
+                    found, added, processed_notes, summaries, failed = (
+                        run_blogger_batch(
+                            bloggers,
+                            _run_one,
+                            on_progress=lambda f, a: _update_task_sync(
+                                task_id,
+                                {"items_found": f, "items_added": a},
+                            ),
+                        )
+                    )
                     items_found += found
                     items_added += added
-                    blogger_notes.extend(notes)
-                    if batch_mode:
-                        _update_task_sync(
-                            task_id,
-                            {
-                                "items_found": items_found,
-                                "items_added": items_added,
-                            },
-                        )
+                    blogger_processed_count = processed_notes
+                    per_search.extend(summaries)
+                    blogger_notes = []
+                    print(
+                        f"小红书批量按博主采集完成：成功 {len(bloggers) - failed} 位，"
+                        f"跳过/失败 {failed} 位，处理作品 {processed_notes} 条，"
+                        f"提取 {found}，入库 {added}"
+                    )
+                else:
+                    found, added, blogger_notes = run_blogger_mode(
+                        page,
+                        task_id,
+                        blogger_id,
+                        config,
+                        img_dir,
+                        videos_dir,
+                        today,
+                        httpx,
+                        browser_cookies,
+                        existing_url_set,
+                        content_hash_set,
+                        existing_source_urls=existing_xhs_source_urls,
+                    )
+                    items_found += found
+                    items_added += added
+                    blogger_processed_count = len(blogger_notes)
             for n in blogger_notes:
                 per_search.append(n)
             print(
-                f"按博主采集完成：作品 {len(blogger_notes)} 条，"
+                f"按博主采集完成：作品 {blogger_processed_count} 条，"
                 f"提取 {items_found}，入库 {items_added}"
             )
         else:

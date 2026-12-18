@@ -1093,7 +1093,8 @@ def run_blogger_mode(
     detail_delay = float(config.get("detail_delay", 3.0))  # 详情页间隔（秒）
     existing_source_urls = existing_source_urls or set()
 
-    print(f"按博主采集：blogger_id={blogger_id}，目标 {max_notes} 篇笔记")
+    target_text = "全部历史" if max_notes <= 0 else f"{max_notes} 篇笔记"
+    print(f"按博主采集：blogger_id={blogger_id}，目标 {target_text}")
 
     # 优先走站内接口（scraper_xhs_api）：不渲染详情页 → 绕开渲染层风控，
     # 且 `noteDetailMap` 含轮播图全量（主页卡片只渲染封面）。仅在 xhshow

@@ -484,6 +484,31 @@ def test_blogger_notes_max_notes_zero_fetches_all_pages():
 
 
 @requires_xhshow
+def test_blogger_notes_unlimited_stops_at_safety_page_cap(monkeypatch):
+    """全量模式异常持续返回新游标时，也必须受页数安全上限保护。"""
+    monkeypatch.setattr(api, "XHS_ALL_HISTORY_MAX_PAGES", 2)
+    scraper = _make_scraper()
+    calls: list[dict] = []
+
+    def fake_get(path, params, referer):
+        calls.append(params)
+        return {
+            "success": True,
+            "data": {
+                "notes": [{"note_id": f"n{len(calls)}"}],
+                "cursor": f"C{len(calls)}",
+                "has_more": True,
+            },
+        }
+
+    scraper._signed_get = fake_get
+    notes = scraper.blogger_notes("uid1", max_notes=0)
+    assert [n["note_id"] for n in notes] == ["n1", "n2"]
+    assert len(calls) == 2
+    scraper.close()
+
+
+@requires_xhshow
 def test_blogger_notes_dedupes_by_note_id():
     """接口跨页重复返回同一篇：不能重复下载。"""
     scraper = _make_scraper()

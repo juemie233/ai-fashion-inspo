@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.scraper import ScraperSeenURL, ScraperTask
+from app.models.task import TaskQueue
 from app.schemas.scraper import ScraperTaskCreate
 from app.services.audit_service import record_audit_log
 from app.services.scraper.process import (
@@ -39,6 +40,25 @@ async def _ensure_platform_idle(db: AsyncSession, platform: str) -> None:
             status_code=409,
             detail="已有小红书采集任务正在运行或排队，请等待完成或取消后再试",
         )
+    if platform == "xiaohongshu":
+        follow_sync_id = (
+            await db.execute(
+                select(TaskQueue.id)
+                .where(
+                    TaskQueue.type == "xhs_follow_sync",
+                    TaskQueue.status.in_(["pending", "running"]),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if follow_sync_id is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"已有进行中的小红书关注同步任务（#{follow_sync_id}），"
+                    "请等待完成后再创建采集任务"
+                ),
+            )
 
 
 async def get_scraper_sources() -> dict:
