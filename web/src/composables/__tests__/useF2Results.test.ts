@@ -58,6 +58,7 @@ function respond(items: F2ResultItem[], over: Record<string, unknown> = {}) {
         error: null,
         imported: 3,
         failed: 0,
+        hashtags_saved: 2,
         fetch_ok: 2,
         fetch_total: 2,
       },

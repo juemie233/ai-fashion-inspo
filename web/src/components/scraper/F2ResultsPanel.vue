@@ -176,6 +176,7 @@ function stateTag(item: F2ResultItem): { text: string; color: string } | null {
         <span v-if="task" class="f2r-meta">
           任务 #{{ task.id }} · {{ formatDate(task.created_at) }} · 导入 {{ task.imported }} 条
           <template v-if="task.failed">（失败 {{ task.failed }}）</template>
+          · 话题 {{ task.hashtags_saved }} 条
           <template v-if="task.fetch_total">
             · 下载作者 {{ task.fetch_ok }}/{{ task.fetch_total }}
           </template>

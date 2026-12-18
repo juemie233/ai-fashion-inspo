@@ -65,6 +65,7 @@ function payload(items: ResultItem[] = [ITEM], counts: Partial<Record<string, nu
         error: null,
         imported: items.length,
         failed: 0,
+        hashtags_saved: 2,
         fetch_ok: 2,
         fetch_total: 2,
       },
@@ -109,6 +110,7 @@ describe('F2ResultsPanel', () => {
     expect(body.attributes('style')).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
     // 缩略图卡来自 common（内部含 HoverImagePreview 悬停大图）
     expect(wrapper.find('.thumb-card').exists()).toBe(true)
+    expect(wrapper.text()).toContain('话题 2 条')
   })
 
   it('切换密度按钮后按对应列数渲染（紧凑 6 / 标准 4）', async () => {

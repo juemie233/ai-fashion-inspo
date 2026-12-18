@@ -881,6 +881,7 @@ def run_douyin_notes_pipeline(
         meta: dict = {
             "caption": detail.get("caption") or "",
             "tags": detail.get("tags") or [],
+            "platform": "douyin",
             "source_kind": source_kind,
             "hashtags_saved": False,
         }

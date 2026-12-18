@@ -817,12 +817,16 @@ async def scraper_hashtags(
     sort: str = Query("count", pattern="^(count|recent)$"),
     min_count: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=200),
+    platform: str | None = Query(
+        None, pattern="^(xiaohongshu|douyin)$", description="按平台隔离话题榜"
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """采集话题标签存档：详情页提取的 #话题 全局去重统计。
+    """采集话题标签存档：详情页提取的 #话题 按平台隔离统计。
 
     供「话题 → 定时采集关键词」闭环：定时计划配置页按热度勾选话题
-    写入计划 keywords。sort=count（按出现次数）/ recent（按最近出现）。
+    写入计划 keywords。sort=count（按出现次数）/ recent（按最近出现）；
+    platform 传入时只返回该平台（小红书/抖音），不传保持全量兼容。
     """
     from sqlalchemy import select
 
@@ -832,6 +836,7 @@ async def scraper_hashtags(
     stmt = (
         select(
             ScraperHashtag.name,
+            ScraperHashtag.platform,
             ScraperHashtag.seen_count,
             ScraperHashtag.last_seen_at,
             ScraperHashtag.source_kind,
@@ -841,6 +846,8 @@ async def scraper_hashtags(
         .outerjoin(Blogger, Blogger.id == ScraperHashtag.source_id)
         .where(ScraperHashtag.seen_count >= min_count)
     )
+    if platform:
+        stmt = stmt.where(ScraperHashtag.platform == platform)
     if sort == "recent":
         stmt = stmt.order_by(ScraperHashtag.last_seen_at.desc(), ScraperHashtag.seen_count.desc())
     else:
@@ -851,11 +858,12 @@ async def scraper_hashtags(
         "items": [
             {
                 "name": r[0],
-                "seen_count": r[1],
-                "last_seen_at": r[2].isoformat() if r[2] else None,
-                "source_kind": r[3],
-                "source_id": r[4],
-                "blogger_name": r[5],
+                "platform": r[1],
+                "seen_count": r[2],
+                "last_seen_at": r[3].isoformat() if r[3] else None,
+                "source_kind": r[4],
+                "source_id": r[5],
+                "blogger_name": r[6],
             }
             for r in rows
         ],

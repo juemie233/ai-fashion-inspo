@@ -352,7 +352,7 @@ def test_plan_binds_blogger_only_when_unique(tmp_path):
 def test_apply_import_writes_material_files_and_rows(tmp_path):
     """端到端：复制文件 → 建行（含正文/来源/平台 ID）→ 缩略图 → 博主关联。
 
-    按方案 A：不写话题存档表，#话题 随 caption 落库（可被文本向量/语义搜索命中）。
+    #话题 随 caption 落库，同时按平台/作品级去重写入话题存档表。
     """
     root = tmp_path / "f2"
     _jpeg(root / "里香1√" / "2025-01-01 10-00-00_#jk_#穿搭_image_1.jpg")
@@ -380,7 +380,7 @@ def test_apply_import_writes_material_files_and_rows(tmp_path):
         assert row[0] == "douyin" and row[1] == "里香" and row[5] == "image"
         assert row[6] == "pending"  # 采集类素材默认待质量审核
         assert row[7]  # content_hash 已写入（去重主判据）
-        assert row[8] == "#jk #穿搭"  # 正文保留 #话题（不再单独写话题表）
+        assert row[8] == "#jk #穿搭"  # 正文保留 #话题
         assert row[9] is None  # source_url 留空（f2 无 aweme_id，不造伪链接）
     assert len({r[2] for r in rows}) == 2  # 平台 ID 全局唯一
     assert all(r[3].startswith("images/") for r in rows)
@@ -388,20 +388,51 @@ def test_apply_import_writes_material_files_and_rows(tmp_path):
     assert (storage / rows[0][3]).exists()
 
     assert conn.execute("SELECT COUNT(*) FROM inspiration_bloggers").fetchone()[0] == 2
-    # 不写话题存档表（方案 A）
-    tables = {
-        r[0]
-        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    }
-    assert "scraper_hashtags" not in tables
+    # 同一作品两张图只累计一次话题；话题按平台隔离并记 f2 来源
+    assert result["hashtags_saved"] == 2
+    hashtag_rows = conn.execute(
+        "SELECT name, platform, seen_count, source_kind, source_id "
+        "FROM scraper_hashtags ORDER BY name"
+    ).fetchall()
+    assert hashtag_rows == [
+        ("jk", "douyin", 1, "f2", 302),
+        ("穿搭", "douyin", 1, "f2", 302),
+    ]
+    assert conn.execute("SELECT COUNT(*) FROM f2_hashtag_works").fetchone()[0] == 1
     conn.close()
 
     # 批次清单落盘（可审计/可回滚）
     assert result["batch_file"]
     batch = json.loads(Path(result["batch_file"]).read_text(encoding="utf-8"))
     assert len(batch["imported"]) == 2
+    assert batch["hashtags_saved"] == 2
     assert batch["imported"][0]["platform_id"].startswith("f2:")
-    assert batch["imported"][0]["hashtags"] == ["jk", "穿搭"]  # 仅记录，不落表
+    assert batch["imported"][0]["hashtags"] == ["jk", "穿搭"]
+
+
+def test_apply_import_hashtags_deduped_across_reimport(tmp_path):
+    """同一作品回滚/重导时话题只累计一次（持久化作品级去重）。"""
+    root = tmp_path / "f2"
+    _jpeg(root / "A" / "2025-01-01 10-00-00_#jk_标题_image_1.jpg")
+    _jpeg(root / "A" / "2025-01-01 10-00-00_#jk_标题_image_2.jpg", "blue")
+    db = _import_lib(tmp_path)
+    storage = tmp_path / "storage"
+    decisions, _, _ = _decisions(f2.scan_directory(root))
+    imports = [d for d in decisions if d.action == "import"]
+
+    first = f2.apply_import(imports, db_path=db, storage_root=storage)
+    assert first["hashtags_saved"] == 1
+    # 模拟回滚：素材行删除但话题归档与作品去重记录保留
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM inspirations")
+    conn.commit()
+    conn.close()
+
+    second = f2.apply_import(imports, db_path=db, storage_root=storage)
+    assert second["hashtags_saved"] == 0
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT seen_count FROM scraper_hashtags WHERE name='jk'").fetchone()[0] == 1
+    conn.close()
 
 
 

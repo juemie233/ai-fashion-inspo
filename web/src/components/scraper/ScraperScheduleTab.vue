@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 定时采集页签：计划创建表单 + 计划列表（编辑/启用/停用、立即执行、删除）。 */
 
-import { h, onMounted, ref } from 'vue'
+import { h, onMounted, ref, watch } from 'vue'
 import { Button, Popconfirm, Switch, Tag } from '@arco-design/web-vue'
 import apiClient from '@/api/client'
 import { renderTimeCell } from '@/utils/format'
@@ -45,24 +45,53 @@ onMounted(() => {
 })
 
 // ===== 话题库（采集话题标签存档 → 定时采集关键词闭环）=====
-/** 话题存档列表：{name, seen_count, blogger_name}，按热度加载前 50 */
-const hashtags = ref<Array<{ name: string; seen_count: number; blogger_name: string | null }>>([])
+interface HashtagItem {
+  name: string
+  platform: string
+  seen_count: number
+  blogger_name: string | null
+}
+
+/** 话题存档列表：严格按当前平台隔离，按热度加载前 50 */
+const hashtags = ref<HashtagItem[]>([])
 const hashtagLoading = ref(false)
 
-async function loadHashtags() {
-  hashtagLoading.value = true
+async function fetchHashtags(platform: string): Promise<HashtagItem[]> {
   try {
-    const { data } = await apiClient.get<{
-      items: Array<{ name: string; seen_count: number; blogger_name: string | null }>
-    }>('/scraper/hashtags', { params: { sort: 'count', min_count: 1, limit: 50 } })
-    hashtags.value = data.items
+    const { data } = await apiClient.get<{ items: HashtagItem[] }>('/scraper/hashtags', {
+      params: { sort: 'count', min_count: 1, limit: 50, platform },
+    })
+    return data.items
   } catch {
     // 话题库加载失败静默（不影响计划创建）
-    hashtags.value = []
+    return []
+  }
+}
+
+async function loadHashtags(platform = formPlatform.value) {
+  hashtagLoading.value = true
+  try {
+    hashtags.value = await fetchHashtags(platform)
   } finally {
     hashtagLoading.value = false
   }
 }
+
+const editHashtags = ref<HashtagItem[]>([])
+const editHashtagLoading = ref(false)
+
+async function loadEditHashtags() {
+  editHashtagLoading.value = true
+  try {
+    editHashtags.value = await fetchHashtags(editPlatform.value)
+  } finally {
+    editHashtagLoading.value = false
+  }
+}
+
+watch(formPlatform, (platform) => {
+  void loadHashtags(platform)
+})
 
 /** 点击话题加入当前关键词（去重；不覆盖已有关键词） */
 function addHashtagToKeywords(name: string, target: string[]) {
@@ -93,6 +122,7 @@ function openEdit(r: ScraperSchedule) {
   editSortMode.value = r.sort_mode || 'general'
   editInterval.value = r.interval_minutes
   showEdit.value = true
+  void loadEditHashtags()
 }
 
 /** 提交编辑：成功后关闭弹窗 */
@@ -270,8 +300,8 @@ function getColumns() {
             </span>
           </template>
         </a-form-item>
-        <!-- 话题库：采集话题存档 → 点击加入关键词（仅小红书，话题来自按博主采集详情页正文） -->
-        <a-form-item v-if="formPlatform === 'xiaohongshu'" label="话题库">
+        <!-- 话题库：按当前平台隔离；小红书/抖音采集与 f2 导入正文中的 #话题 自动入库 -->
+        <a-form-item label="话题库">
           <a-spin :loading="hashtagLoading" style="display: block">
             <div class="hashtag-pool">
               <a-tag
@@ -286,7 +316,7 @@ function getColumns() {
               </a-tag>
               <a-empty
                 v-if="!hashtagLoading && hashtags.length === 0"
-                description="暂无话题存档 — 按博主采集笔记正文中的 #话题 会自动入库"
+                description="暂无话题存档 — 当前平台的采集正文与 f2 导入 #话题 会自动入库"
                 size="mini"
                 style="width: 100%"
               />
@@ -297,7 +327,7 @@ function getColumns() {
               <span style="font-size: 12px; color: var(--ink-3)"
                 >点击话题加入关键词，复用博主常发话题建定时采集</span
               >
-              <a-button size="mini" type="text" @click="loadHashtags">刷新</a-button>
+              <a-button size="mini" type="text" @click="loadHashtags()">刷新</a-button>
             </a-space>
           </template>
         </a-form-item>
@@ -355,26 +385,28 @@ function getColumns() {
             style="width: 100%"
           />
         </a-form-item>
-        <!-- 编辑弹窗同样提供话题库快捷加入 -->
-        <a-form-item v-if="editPlatform === 'xiaohongshu'" label="话题库">
-          <div class="hashtag-pool">
-            <a-tag
-              v-for="topic in hashtags"
-              :key="topic.name"
-              class="hashtag-tag"
-              color="arcoblue"
-              :title="`出现 ${topic.seen_count} 次 — 点击加入关键词`"
-              @click="addHashtagToKeywords(topic.name, editKeywords)"
-            >
-              #{{ topic.name }}（{{ topic.seen_count }}）
-            </a-tag>
-            <a-empty
-              v-if="hashtags.length === 0"
-              description="暂无话题存档"
-              size="mini"
-              style="width: 100%"
-            />
-          </div>
+        <!-- 编辑弹窗同样提供当前计划平台的话题库快捷加入 -->
+        <a-form-item label="话题库">
+          <a-spin :loading="editHashtagLoading" style="display: block">
+            <div class="hashtag-pool">
+              <a-tag
+                v-for="topic in editHashtags"
+                :key="topic.name"
+                class="hashtag-tag"
+                color="arcoblue"
+                :title="`出现 ${topic.seen_count} 次${topic.blogger_name ? `，来源博主：${topic.blogger_name}` : ''} — 点击加入关键词`"
+                @click="addHashtagToKeywords(topic.name, editKeywords)"
+              >
+                #{{ topic.name }}（{{ topic.seen_count }}）
+              </a-tag>
+              <a-empty
+                v-if="!editHashtagLoading && editHashtags.length === 0"
+                description="暂无话题存档"
+                size="mini"
+                style="width: 100%"
+              />
+            </div>
+          </a-spin>
         </a-form-item>
         <a-form-item label="数量">
           <a-input-number v-model="editMaxCount" :min="1" :max="500" style="width: 100px" />

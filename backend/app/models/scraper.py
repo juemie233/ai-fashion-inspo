@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text, func
+from sqlalchemy import Boolean, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -113,15 +113,19 @@ class ScraperHashtag(Base):
     供「话题 → 定时采集关键词」闭环：发现博主常发话题 → 作为搜索关键词
     建定时采集任务。仅存档采集上下文（不进入素材标签体系）。
 
-    - name 全局唯一（去 #、strip 后），重复出现累加 seen_count
-    - source_kind：blogger（先落地）/ search（预留）
+    - 同一平台下 name 唯一（去 #、strip 后），重复出现累加 seen_count；不同平台各自计数
+    - platform：xiaohongshu / douyin / other（严格按平台隔离话题榜）
+    - source_kind：blogger / search / f2
     - source_meta：JSON，最近若干条来源明细（保留 10 条，防膨胀）
     """
 
     __tablename__ = "scraper_hashtags"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # 话题词（去 #）
+    name: Mapped[str] = mapped_column(String(64), index=True)  # 话题词（去 #）
+    platform: Mapped[str] = mapped_column(
+        String(32), default="other", server_default="other", index=True
+    )  # xiaohongshu | douyin | other
     seen_count: Mapped[int] = mapped_column(Integer, default=1)  # 累计出现次数
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime, default=func.now(), server_default=func.now()
@@ -135,3 +139,33 @@ class ScraperHashtag(Base):
     source_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 博主 id 或任务 id
     note_url: Mapped[str | None] = mapped_column(Text, nullable=True)  # 最近来源笔记链接
     source_meta: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON 来源明细
+
+    __table_args__ = (
+        Index(
+            "ux_scraper_hashtags_name_platform",
+            "name",
+            "platform",
+            unique=True,
+        ),
+    )
+
+
+class F2HashtagWork(Base):
+    """f2 话题写入的作品级幂等记录。
+
+    一个 f2 作品（图集/视频）可能有多个文件；同一作品的 #话题 只能累计一次。
+    ``work_key`` 优先取真实 aweme_id，历史无作品 ID 时取文件名 work_hash；
+    与 ``inspirations.source_platform_id`` 中 ``f2:<key>#...`` 的 key 一致。
+    回滚素材不删除本表，历史话题计数保留，重复导入不会再次累计。
+    """
+
+    __tablename__ = "f2_hashtag_works"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    work_key: Mapped[str] = mapped_column(
+        String(64), nullable=False, unique=True, index=True
+    )
+    note_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now()
+    )

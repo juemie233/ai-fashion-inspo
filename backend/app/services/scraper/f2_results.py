@@ -86,6 +86,7 @@ def _result_summary(task: TaskQueue) -> dict:
     return {
         "imported": _int("import", "imported"),
         "failed": _int("import", "failed"),
+        "hashtags_saved": _int("import", "hashtags_saved"),
         "fetch_ok": _int("fetch", "ok"),
         "fetch_total": _int("fetch", "total"),
     }

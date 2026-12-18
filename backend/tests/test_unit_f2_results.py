@@ -107,11 +107,18 @@ class TestPureHelpers:
             },
         )
         summary = f2r._result_summary(task)
-        assert summary == {"imported": 8, "failed": 0, "fetch_ok": 10, "fetch_total": 12}
+        assert summary == {
+            "imported": 8,
+            "failed": 0,
+            "hashtags_saved": 0,
+            "fetch_ok": 10,
+            "fetch_total": 12,
+        }
 
         assert f2r._result_summary(TaskQueue(type="f2_import", status="success", result=None)) == {
             "imported": 0,
             "failed": 0,
+            "hashtags_saved": 0,
             "fetch_ok": 0,
             "fetch_total": 0,
         }

@@ -93,8 +93,8 @@ def _fake_mp4(path: Path, content: bytes | None = None) -> Path:
 def _import_lib(tmp_path: Path) -> Path:
     """建最小素材库表结构（列与 INSERT_F2_SQL 对齐）。
 
-    按方案 A，f2 导入**不写话题存档表**，故这里不建 scraper_hashtags：
-    #话题 随 caption 落库（见 test_apply_import_writes_material_files_and_rows）。
+    话题存档表按最新结构建出：f2 导入会按作品级去重写入 scraper_hashtags
+    （platform='douyin'，source_kind='f2'），并写 f2_hashtag_works 幂等记录。
     """
     db = tmp_path / "lib.db"
     conn = sqlite3.connect(db)
@@ -113,6 +113,34 @@ def _import_lib(tmp_path: Path) -> Path:
     # 回滚的「已改动」判据要查标签关联，故按真实库建出该表（内容留空）
     conn.execute(
         "CREATE TABLE inspiration_tags (inspiration_id TEXT, tag_id INTEGER, source TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE scraper_hashtags ("
+        "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
+        "name VARCHAR(64) NOT NULL, "
+        "platform VARCHAR(32) NOT NULL DEFAULT 'other', "
+        "seen_count INTEGER NOT NULL, "
+        "first_seen_at DATETIME NOT NULL, "
+        "last_seen_at DATETIME NOT NULL, "
+        "source_kind VARCHAR(16) NOT NULL, "
+        "source_id INTEGER, "
+        "note_url TEXT, "
+        "source_meta TEXT)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX ux_scraper_hashtags_name_platform "
+        "ON scraper_hashtags (name, platform)"
+    )
+    conn.execute(
+        "CREATE TABLE f2_hashtag_works ("
+        "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
+        "work_key VARCHAR(64) NOT NULL, "
+        "note_url TEXT, "
+        "created_at DATETIME NOT NULL)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX ux_f2_hashtag_works_work_key "
+        "ON f2_hashtag_works (work_key)"
     )
     conn.commit()
     conn.close()
@@ -174,4 +202,3 @@ def _imported_fixture(tmp_path: Path):
 def _new_name(body: str = "标题", kind: str = "image_1") -> str:
     """新模板产物名：{create}_{desc}_{aweme_id}_{kind}。"""
     return f"2025-01-01 10-00-00_{body}_{AWEME}_{kind}.webp"
-

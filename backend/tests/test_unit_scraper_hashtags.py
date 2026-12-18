@@ -20,6 +20,7 @@ _REAL_SCHEMA = (
     "CREATE TABLE scraper_hashtags ("
     "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
     "name VARCHAR(64) NOT NULL, "
+    "platform VARCHAR(32) NOT NULL DEFAULT 'other', "
     "seen_count INTEGER NOT NULL, "
     "first_seen_at DATETIME NOT NULL, "
     "last_seen_at DATETIME NOT NULL, "
@@ -40,13 +41,23 @@ def _reset_counter(monkeypatch):
 def conn():
     connection = sqlite3.connect(":memory:")
     connection.execute(_REAL_SCHEMA)
+    connection.execute(
+        "CREATE UNIQUE INDEX ux_scraper_hashtags_name_platform "
+        "ON scraper_hashtags (name, platform)"
+    )
     connection.commit()
     yield connection
     connection.close()
 
 
-def _meta(tags, blogger_id=None):
-    return {"tags": tags, "blogger_id": blogger_id, "hashtags_saved": False}
+def _meta(tags, blogger_id=None, platform="xiaohongshu", source_kind="blogger"):
+    return {
+        "tags": tags,
+        "blogger_id": blogger_id,
+        "platform": platform,
+        "source_kind": source_kind,
+        "hashtags_saved": False,
+    }
 
 
 def test_save_hashtags_writes_row_on_real_schema(conn):
@@ -56,11 +67,12 @@ def test_save_hashtags_writes_row_on_real_schema(conn):
 
     assert saved == 2
     rows = conn.execute(
-        "SELECT name, seen_count, first_seen_at, last_seen_at, source_kind, note_url "
+        "SELECT name, platform, seen_count, first_seen_at, last_seen_at, source_kind, note_url "
         "FROM scraper_hashtags ORDER BY name"
     ).fetchall()
     assert [r[0] for r in rows] == ["jk", "甜妹"]
-    for name, seen, first_seen, last_seen, kind, note_url in rows:
+    for _name, platform, seen, first_seen, last_seen, kind, note_url in rows:
+        assert platform == "xiaohongshu"
         assert seen == 1
         assert first_seen  # 曾经缺失导致整条 INSERT 失败
         assert last_seen
@@ -112,6 +124,24 @@ def test_save_hashtags_caps_per_note(conn):
     assert saved == sd._HASHTAG_PER_NOTE_MAX
 
 
+def test_save_hashtags_isolates_same_name_by_platform(conn):
+    """同一个话题在小红书/抖音各自计数，不能互相覆盖（严格平台隔离）。"""
+    sd.save_hashtags(conn, _meta(["jk"], platform="xiaohongshu"), "https://x/note/1")
+    conn.commit()
+    saved = sd.save_hashtags(
+        conn,
+        _meta(["jk"], platform="douyin", source_kind="f2"),
+        "https://www.douyin.com/note/1",
+    )
+    conn.commit()
+
+    assert saved == 1
+    rows = conn.execute(
+        "SELECT platform, seen_count, source_kind FROM scraper_hashtags ORDER BY platform"
+    ).fetchall()
+    assert rows == [("douyin", 1, "f2"), ("xiaohongshu", 1, "blogger")]
+
+
 def test_ensure_hashtag_table_matches_real_schema():
     """脚本侧兜底建表 DDL 必须与真实 schema 对齐（尤其 NOT NULL 约束）。
 
@@ -129,3 +159,4 @@ def test_ensure_hashtag_table_matches_real_schema():
     assert columns["last_seen_at"] == 1
     assert columns["source_kind"] == 1
     assert columns["name"] == 1
+    assert columns["platform"] == 1

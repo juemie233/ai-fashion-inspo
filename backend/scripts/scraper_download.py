@@ -20,6 +20,11 @@ import uuid
 from pathlib import Path
 
 from app.config import settings
+from app.services.scraper.hashtags import (
+    HASHTAG_META_MAX,
+    HASHTAG_PER_WORK_MAX,
+    upsert_hashtags,
+)
 
 from ._inspiration_insert import (
     INSERT_INSPIRATION_IMAGE_SQL,
@@ -38,7 +43,7 @@ from .scraper_common import (
 # ═══════════════════════════════════════════════════════════════
 
 """单条话题的来源明细保留条数（防 source_meta 无限膨胀）。"""
-_HASHTAG_META_MAX = 10
+_HASHTAG_META_MAX = HASHTAG_META_MAX
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -54,7 +59,7 @@ _HASHTAG_META_MAX = 10
 # 链路静默颗粒无收。故这些常量供回归测试直接执行，防止再次漂移。
 
 """每篇笔记提取的话题数上限（防脏数据）。"""
-_HASHTAG_PER_NOTE_MAX = 20
+_HASHTAG_PER_NOTE_MAX = HASHTAG_PER_WORK_MAX
 
 """本次脚本会话累计处理的话题数（含重复命中，供任务完成日志统计）。"""
 _HASHTAG_SAVED_COUNT = [0]
@@ -81,6 +86,7 @@ def ensure_hashtag_table(conn) -> None:
             "CREATE TABLE IF NOT EXISTS scraper_hashtags ("
             "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
             "name VARCHAR(64) NOT NULL, "
+            "platform VARCHAR(32) NOT NULL DEFAULT 'other', "
             "seen_count INTEGER NOT NULL, "
             "first_seen_at DATETIME NOT NULL, "
             "last_seen_at DATETIME NOT NULL, "
@@ -89,9 +95,30 @@ def ensure_hashtag_table(conn) -> None:
             "note_url TEXT, "
             "source_meta TEXT)"
         )
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(scraper_hashtags)").fetchall()
+        }
+        if "platform" not in columns:
+            conn.execute(
+                "ALTER TABLE scraper_hashtags ADD COLUMN "
+                "platform VARCHAR(32) NOT NULL DEFAULT 'other'"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_scraper_hashtags_name "
+            "ON scraper_hashtags (name)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_scraper_hashtags_platform "
+            "ON scraper_hashtags (platform)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_scraper_hashtags_name_platform "
+            "ON scraper_hashtags (name, platform)"
+        )
         conn.commit()
-    except Exception:
-        pass  # 建表失败不阻塞采集主流程
+    except Exception as exc:
+        # 建表失败不阻塞采集主流程，但必须留痕
+        print(f"    ⚠ 话题表检查失败: {type(exc).__name__}: {str(exc)[:120]}")
 
 
 def save_hashtags(conn, meta: dict | None, note_url: str) -> int:
@@ -114,56 +141,15 @@ def save_hashtags(conn, meta: dict | None, note_url: str) -> int:
     meta["hashtags_saved"] = True  # 先标记：即使后续失败也不再重复处理
     if not tags:
         return 0
-    now_str = utcnow().strftime("%Y-%m-%d %H:%M:%S")
-    kind = meta.get("source_kind", "blogger")
-    source_id = meta.get("blogger_id")
-    saved = 0
-    for tag in tags[:_HASHTAG_PER_NOTE_MAX]:
-        name = (tag or "").strip().lstrip("#").strip()
-        if not name or len(name) > 64:
-            continue
-        try:
-            row = conn.execute(
-                "SELECT seen_count, source_meta FROM scraper_hashtags "
-                "WHERE name = ?",
-                (name,),
-            ).fetchone()
-            item = {
-                "kind": kind,
-                "id": source_id,
-                "note_url": note_url,
-                "at": now_str,
-            }
-            if row is None:
-                # first_seen_at 在真实表里是 NOT NULL（无默认值），必须显式给值：
-                # 漏写会让 INSERT 必然 IntegrityError，进而被下面的 except 吞掉
-                conn.execute(
-                    "INSERT INTO scraper_hashtags "
-                    "(name, seen_count, first_seen_at, last_seen_at, source_kind, "
-                    "source_id, note_url, source_meta) "
-                    "VALUES (?, 1, ?, ?, ?, ?, ?, ?)",
-                    (name, now_str, now_str, kind, source_id, note_url,
-                     json.dumps([item], ensure_ascii=False)),
-                )
-            else:
-                try:
-                    items = json.loads(row[1]) if row[1] else []
-                except Exception:
-                    items = []
-                items = (items + [item])[-_HASHTAG_META_MAX:]
-                conn.execute(
-                    "UPDATE scraper_hashtags SET seen_count = seen_count + 1, "
-                    "last_seen_at = ?, source_kind = ?, source_id = ?, "
-                    "note_url = ?, source_meta = ? WHERE name = ?",
-                    (now_str, kind, source_id, note_url,
-                     json.dumps(items, ensure_ascii=False), name),
-                )
-            saved += 1
-            _HASHTAG_SAVED_COUNT[0] += 1
-        except Exception as exc:  # noqa: BLE001
-            # 话题写入失败不影响采集主流程，但**必须可见**：此前这里是静默 pass，
-            # 掩盖了「first_seen_at 缺失导致话题存档长期 0 行」的真实缺陷
-            print(f"    ⚠ 话题存档失败 #{name}: {type(exc).__name__}: {str(exc)[:80]}")
+    saved = upsert_hashtags(
+        conn,
+        tags,
+        platform=str(meta.get("platform") or "other"),
+        source_kind=str(meta.get("source_kind") or "blogger"),
+        source_id=meta.get("blogger_id"),
+        note_url=note_url,
+    )
+    _HASHTAG_SAVED_COUNT[0] += saved
     return saved
 
 

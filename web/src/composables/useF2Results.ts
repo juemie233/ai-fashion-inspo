@@ -54,6 +54,8 @@ export interface F2ResultTaskBrief {
   error: string | null
   imported: number
   failed: number
+  /** 本批按作品去重后写入话题库的记录数 */
+  hashtags_saved: number
   fetch_ok: number
   fetch_total: number
 }

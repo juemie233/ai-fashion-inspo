@@ -17,6 +17,7 @@ from app.services.file_service import (  # noqa: E402
     _generate_image_thumbnail_sync,
     validate_media,
 )
+from app.services.scraper.hashtags import upsert_hashtags  # noqa: E402
 from app.utils.time import utcnow  # noqa: E402
 from .video_thumbnail import extract_video_thumbnail_sync  # noqa: E402
 
@@ -26,6 +27,7 @@ from .plan import (  # noqa: E402
     ImportDecision,
     library_db_path,
     source_url_for,
+    work_hash,
 )
 
 
@@ -49,8 +51,9 @@ def apply_import(
     """把决策为 import 的文件复制进素材库并写库——**不做标签分析、不建向量**。
 
     步骤：合法性校验 → 复制文件 → 生成缩略图 → INSERT（含 content_hash /
-    caption / 平台 ID / 来源作者）→ 博主关联 → 落批次清单（不写话题存档表，
-    理由见模块 docstring 第 3 条）。单条失败只回滚该条（删掉已复制的文件），
+    caption / 平台 ID / 来源作者）→ 博主关联 → 作品级写入话题存档 → 落批次清单。
+    话题按作品（aweme_id / work_hash）去重写入 ``f2_hashtag_works``，同一作品的多张
+    图/多段视频只累计一次，重复导入/回滚后重导也不重复累计。单条失败只回滚该条（删掉已复制的文件），
     不影响整批。
 
     Args:
@@ -68,7 +71,8 @@ def apply_import(
             判重，下次还能导）。删失败只记日志，不算导入失败。
 
     Returns:
-        统计字典：imported / failed / ids / errors / batch_file / stopped / pruned。
+        统计字典：imported / failed / ids / errors / batch_file / stopped / pruned /
+        hashtags_saved。
     """
     db_path = db_path or library_db_path()
     storage_root = storage_root or settings.storage_root
@@ -85,6 +89,8 @@ def apply_import(
     processed = 0
     stopped = False
     pruned = 0
+    hashtags_saved = 0
+    saved_work_keys: set[str] = set()
 
     # 作品类型判据：同一作品下只要有 video 文件就是视频作品。封面（kind=cover）
     # 单看 kind 会被误判成图集，写出打不开的 /note/ 链接。
@@ -128,15 +134,16 @@ def apply_import(
 
             rel_path = f"{sub_dir}/{today}/{dest.name}"
             insp_id = str(uuid.uuid4())
+            source_url = source_url_for(
+                item, is_video_work=item.work_key in video_work_keys
+            )
             conn.execute(
                 INSERT_F2_SQL,
                 (
                     insp_id,
                     "douyin",
                     # 无作品 ID 的历史文件留空，不造伪链接
-                    source_url_for(
-                        item, is_video_work=item.work_key in video_work_keys
-                    ),
+                    source_url,
                     item.author_key or item.author_dir,
                     decision.platform_id,
                     rel_path,
@@ -172,6 +179,37 @@ def apply_import(
                     "blogger_id": decision.blogger_id,
                 }
             )
+
+            # 话题存档：按作品级持久化去重，同一作品多文件只写一次。
+            # 失败只告警，不阻断素材入库（与采集脚本通道口径一致）。
+            work_key = item.aweme_id or work_hash(item.work_key)
+            if work_key not in saved_work_keys:
+                saved_work_keys.add(work_key)
+                if item.hashtags:
+                    try:
+                        cur = conn.execute(
+                            "INSERT OR IGNORE INTO f2_hashtag_works "
+                            "(work_key, note_url, created_at) VALUES (?, ?, ?)",
+                            (work_key, source_url, now_str),
+                        )
+                        if cur.rowcount:
+                            hashtags_saved += upsert_hashtags(
+                                conn,
+                                item.hashtags,
+                                platform="douyin",
+                                source_kind="f2",
+                                source_id=decision.blogger_id,
+                                note_url=source_url,
+                                source_meta_extra={"work_key": work_key},
+                            )
+                        conn.commit()
+                    except Exception as exc:  # noqa: BLE001 —— 话题失败不阻断素材入库
+                        conn.rollback()
+                        logger.warning(
+                            "f2 话题写入失败（不阻断入库）work=%s: %s",
+                            work_key,
+                            exc,
+                        )
 
             # 入库已提交 → 可选删除 f2 下载目录里的源文件（默认可不开）。
             # 放在 commit 之后：先保库再删盘，删失败最多留一份冗余文件，不会出现
@@ -222,6 +260,7 @@ def apply_import(
                     "storage_root": str(storage_root),
                     "imported": imported_rows,
                     "errors": errors,
+                    "hashtags_saved": hashtags_saved,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -244,4 +283,5 @@ def apply_import(
         "batch_error": batch_error,
         "stopped": stopped,
         "pruned": pruned,
+        "hashtags_saved": hashtags_saved,
     }

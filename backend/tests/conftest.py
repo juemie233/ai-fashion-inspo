@@ -60,6 +60,7 @@ _ALL_TABLES = [
     "f2_author_schedules",
     "scraper_tasks",
     "scraper_hashtags",
+    "f2_hashtag_works",
     # 出图批次：清表隔离「姿势使用次数」等聚合口径（generation_runs 只记历史，
     # 不参与其它用例的前置依赖；候选图目录由下面 storage 清理负责）
     "generation_runs",

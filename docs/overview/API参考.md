@@ -488,7 +488,7 @@
 | `POST` | `/api/scraper/f2-schedules/{schedule_id}/run` | `run_f2_schedule_now` | 立即为某个博主执行一次 f2 获取任务。 |
 | `PUT` | `/api/scraper/f2-like-user` | `set_f2_like_user` | 保存「我的喜欢」用的主页链接。 |
 | `PUT` | `/api/scraper/f2-like-max-counts` | `set_f2_like_max_counts` | 保存「我的喜欢」每次最多翻多少条点赞作品。 |
-| `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 采集话题标签存档：详情页提取的 #话题 全局去重统计。 |
+| `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 采集话题标签存档：详情页提取的 #话题 按平台隔离统计。 |
 | `GET` | `/api/scraper/stats` | `scraper_stats` | 采集任务统计看板：近 N 天的总量/成功率/按平台与按日分布。 |
 | `GET` | `/api/scraper/collection-roi` | `collection_roi` | 采集 ROI 漏斗：按关键词 / 博主拆解「采集量 → 入库量 → 质量合格率」。 |
 | `GET` | `/api/scraper/cdp-check/{port}` | `check_cdp_endpoint` | 检查指定端口的 Chrome 调试连接是否就绪。 |

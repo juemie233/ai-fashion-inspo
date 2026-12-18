@@ -732,6 +732,7 @@ def run_blogger_mode(
         meta_map[note_url] = {
             "caption": caption,
             "blogger_id": blogger_id,
+            "platform": "xiaohongshu",
             "tags": detail.get("tags") or [],  # 话题存档（scraper_hashtags）
             "hashtags_saved": False,
         }
