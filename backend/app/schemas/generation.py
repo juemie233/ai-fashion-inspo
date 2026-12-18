@@ -81,3 +81,9 @@ class PromptPreviewRequest(BaseModel):
     """从素材反推 prompt。"""
 
     inspiration_ids: list[str] = Field(min_length=1, max_length=10)
+
+
+class PromptVisionRequest(BaseModel):
+    """用本地 Qwen4 识别参考图，生成图生图描述。"""
+
+    inspiration_ids: list[str] = Field(min_length=1, max_length=10)

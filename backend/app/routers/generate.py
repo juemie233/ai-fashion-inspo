@@ -29,8 +29,10 @@ from app.schemas.generation import (
     GenerationRunCreate,
     GenerationRunPatch,
     PromptPreviewRequest,
+    PromptVisionRequest,
 )
 from app.services import generation_service
+from app.services import qwen4_vision
 from app.services.comfyui import probe as probe_service
 from app.services.comfyui import prompt_builder
 
@@ -438,3 +440,14 @@ async def preview_prompt(
 ) -> dict:
     """从素材的标签/正文/主色反推出图 prompt（分段返回，前端可逐段删改）。"""
     return await prompt_builder.build_prompt(db, payload.inspiration_ids)
+
+
+@router.post("/prompt/vision")
+async def preview_prompt_vision(
+    payload: PromptVisionRequest, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """用本地 Qwen4 视觉模型识别参考图，返回图生图描述（只做提示词辅助）。"""
+    try:
+        return await qwen4_vision.describe_reference_images(db, payload.inspiration_ids)
+    except qwen4_vision.Qwen4VisionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from None

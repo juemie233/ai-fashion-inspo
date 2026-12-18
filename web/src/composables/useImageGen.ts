@@ -10,6 +10,7 @@ import { computed, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import {
+  analyzeReferencePrompt,
   cancelRun,
   confirmImport,
   createRun,
@@ -794,6 +795,23 @@ export function useImageGen() {
     }
   }
 
+  /** 用本地 Qwen4 识别参考图并返回图生图描述（失败保持原描述不变）。 */
+  async function promptFromQwen4(ids: string[]): Promise<string | null> {
+    if (!ids.length) return null
+    try {
+      const out = await analyzeReferencePrompt(ids)
+      const text = (out.prompt || '').trim()
+      if (!text) {
+        Message.error('Qwen4 返回了空描述')
+        return null
+      }
+      return text
+    } catch (e) {
+      Message.error(getApiErrorMessage(e, 'Qwen4 识别参考图失败'))
+      return null
+    }
+  }
+
   async function discard(): Promise<void> {
     const ids = groupRunIds.value.length
       ? groupRunIds.value
@@ -855,6 +873,7 @@ export function useImageGen() {
     confirm,
     cancel,
     promptFrom,
+    promptFromQwen4,
     loadHistory,
     retry,
     regenerate,

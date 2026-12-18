@@ -62,6 +62,26 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-18｜本地门禁：Qwen4 视觉接口新增导出类型触发死代码基线
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<Qwen4 图生图接入文件> --no-cache`（无远端 run 链接）。
+- **失败 job/step**：第 11 项「前端死代码基线（ts-prune + Vue 组件引用）」。
+- **报错原文**：`前端新增死代码 1 条：src/api/generate.ts - VisionPromptPreview (used in module)`。
+- **根因**：`VisionPromptPreview` 只在 `api/generate.ts` 内作为返回值类型使用，却用了 `export`，被 ts-prune 记为未使用导出。
+- **修复**：去掉 `export`，改为模块内 `interface VisionPromptPreview`。
+- **验证**：复跑默认裁剪门禁通过（见提交信息）。
+- **防复发**：只在本模块使用的类型不要导出；新增导出前确认跨模块消费方，提交前跑默认裁剪门禁覆盖 ts-prune。
+
+### 2026-12-18｜本地门禁：Qwen4 视觉服务静默 except 未记录日志
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<Qwen4 图生图接入文件> --no-cache`（无远端 run 链接）。
+- **失败 job/step**：后端 pytest 日常集。
+- **报错原文**：`FAILED tests/test_logging_conventions.py::test_静默except必须分类记录`，定位 `backend/app/services/qwen4_vision.py:161`。
+- **根因**：解析 llama-server 错误体时 `except Exception: return ...` 静默吞掉异常，不符合项目「预期降级至少 logger.debug 分类」约定。
+- **修复**：捕获异常并补 `logger.debug("_error_detail: 忽略异常（预期降级）：%s", exc)` 后返回原文/状态码。
+- **验证**：`tests/test_unit_qwen4_vision.py` 与日志规范用例通过；复跑默认裁剪门禁通过（见提交信息）。
+- **防复发**：新增服务的 `except` 块不能只有 pass/return；预期降级写 `logger.debug`，非预期写 `logger.exception`，提交前跑全量后端 pytest。
+
 ### 2026-12-17｜本地门禁：试跑 custom_prompt 改为 Body 后 API 参考未刷新
 
 - **运行**：本地 `bash scripts/ci/test.sh --files=<AI模型管理页审查修复文件> --no-cache`（无远端 run 链接）。

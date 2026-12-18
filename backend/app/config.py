@@ -128,6 +128,12 @@ class Settings(BaseSettings):
     # 只允许本机回环地址：ComfyUI 无鉴权且能读写任意路径，绝不能暴露到局域网。
     comfyui_base_url: str = "http://127.0.0.1:8188"
     comfyui_timeout: float = 10.0  # 单次 HTTP 超时（秒）；就绪探测另用更短的 2 秒
+    # ── Qwen4 视觉辅助（图生图参考图识别 → 描述）──
+    # 只允许本机 llama.cpp server；默认端口对应 scripts/ops/run_qwen4_iq3xxs.bat。
+    # Qwen4 只负责理解参考图并给出出图描述，实际生图仍由 ComfyUI / Seedream 完成。
+    image_gen_qwen4_base_url: str = "http://127.0.0.1:8090"
+    image_gen_qwen4_timeout: float = 120.0  # 单次识别超时（秒）；模型首次加载可能较慢
+    image_gen_qwen4_max_images: int = 4  # 单次最多识别的参考图张数（受本地 4K 上下文限制）
     image_gen_timeout: int = 600  # 单张生成总超时（秒），超时主动 interrupt
     image_gen_poll_interval: float = 0.5  # 轮询 /history 的间隔（秒）
     # 等待显存上限：Ollama 模型可能在上一次打标任务后仍驻留，等它自然过期而不是强杀

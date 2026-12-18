@@ -1086,3 +1086,61 @@ describe('GenerateParamForm 历史带入姿势的档位保持', () => {
     wrapper.unmount()
   })
 })
+
+describe('Qwen4 识别参考图', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('有参考图时可点击：调用 Qwen4 并把返回描述填入描述框', async () => {
+    const promptFromQwen4 = vi.fn().mockResolvedValue('黑色短夹克配豹纹连裤袜，室内柔光。')
+    const wrapper = mountForm({
+      status: READY_STATUS,
+      ready: true,
+      initialRefIds: 'ref-a',
+      promptFromQwen4,
+    })
+    await flushPromises()
+
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('Qwen4 识别参考图'))
+    expect(button).toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(promptFromQwen4).toHaveBeenCalledWith(['ref-a'])
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe(
+      '黑色短夹克配豹纹连裤袜，室内柔光。',
+    )
+  })
+
+  it('参考图超过 4 张时只传前 4 张（与后端上下文上限一致）', async () => {
+    const promptFromQwen4 = vi.fn().mockResolvedValue('描述')
+    const wrapper = mountForm({
+      status: READY_STATUS,
+      ready: true,
+      initialRefIds: 'a,b,c,d,e',
+      promptFromQwen4,
+    })
+    await flushPromises()
+
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('Qwen4 识别参考图'))
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(promptFromQwen4).toHaveBeenCalledWith(['a', 'b', 'c', 'd'])
+  })
+
+  it('未选择参考图时按钮禁用', async () => {
+    const wrapper = mountForm({ status: READY_STATUS, ready: true })
+    await flushPromises()
+
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('Qwen4 识别参考图'))
+    expect(button!.attributes('disabled')).toBeDefined()
+  })
+})

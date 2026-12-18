@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-17，共 27 个模块 / 373 个端点）。
+> **状态**：自动生成（2026-12-18，共 27 个模块 / 374 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -25,7 +25,7 @@
 | [favorites](#favorites) | `/api/favorites` | 5 |
 | [files](#files) | `/api/files` | 2 |
 | [folder_tags](#folder_tags) | `/api/admin/douyin-folder-tags` | 6 |
-| [generate](#generate) | `/api/generate` | 17 |
+| [generate](#generate) | `/api/generate` | 18 |
 | [health](#health) | `/api/health` | 1 |
 | [inspirations](#inspirations) | `/api/inspirations` | 31 |
 | [models](#models) | `/api/models` | 26 |
@@ -354,6 +354,7 @@
 | `POST` | `/api/generate/runs/{run_id}/cancel` | `cancel_run` | 取消批次：把队列任务标记为 cancelled（已出的图保留在候选区）。 |
 | `DELETE` | `/api/generate/runs/{run_id}` | `discard_run` | 丢弃批次：删除候选目录（不影响已入库素材）。 |
 | `POST` | `/api/generate/prompt/preview` | `preview_prompt` | 从素材的标签/正文/主色反推出图 prompt（分段返回，前端可逐段删改）。 |
+| `POST` | `/api/generate/prompt/vision` | `preview_prompt_vision` | 用本地 Qwen4 视觉模型识别参考图，返回图生图描述（只做提示词辅助）。 |
 
 ## health
 

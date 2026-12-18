@@ -259,6 +259,15 @@ export interface PromptPreview {
   parts: { text: string; source: string }[]
 }
 
+/** 本地 Qwen4 识别参考图后的图生图描述结果。 */
+interface VisionPromptPreview {
+  prompt: string
+  model: string
+  elapsed_ms: number
+  image_count: number
+  inspiration_ids: string[]
+}
+
 /**
  * 导出生成历史（CSV / JSON）并触发浏览器下载。
  *
@@ -339,6 +348,16 @@ export async function discardRun(runId: number): Promise<{ removed_files: number
 
 export async function previewPrompt(inspirationIds: string[]): Promise<PromptPreview> {
   const { data } = await apiClient.post<PromptPreview>('/generate/prompt/preview', {
+    inspiration_ids: inspirationIds,
+  })
+  return data
+}
+
+/** 调用本地 Qwen4 视觉模型识别参考图，返回图生图中文描述。 */
+export async function analyzeReferencePrompt(
+  inspirationIds: string[],
+): Promise<VisionPromptPreview> {
+  const { data } = await apiClient.post<VisionPromptPreview>('/generate/prompt/vision', {
     inspiration_ids: inspirationIds,
   })
   return data

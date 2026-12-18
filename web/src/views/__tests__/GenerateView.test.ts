@@ -89,6 +89,7 @@ vi.mock('@/composables/useImageGen', async () => {
       confirm: vi.fn(),
       cancel: vi.fn(),
       promptFrom: vi.fn(),
+      promptFromQwen4: vi.fn(),
       discard: vi.fn(),
       stopPoll: vi.fn(),
       loadHistory: mocks.loadHistory,

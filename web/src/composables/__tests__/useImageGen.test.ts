@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Message } from '@arco-design/web-vue'
 
 const mocks = vi.hoisted(() => ({
+  analyzeReferencePrompt: vi.fn(),
   fetchStatus: vi.fn(),
   createRun: vi.fn(),
   fetchRun: vi.fn(),

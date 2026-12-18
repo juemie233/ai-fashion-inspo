@@ -91,6 +91,7 @@ const {
   confirm,
   cancel,
   promptFrom,
+  promptFromQwen4,
   discard,
   stopPoll,
   loadHistory,
@@ -497,6 +498,7 @@ onUnmounted(stopPoll)
           :initial-pose-cloud="initialPoseCloud"
           :models-meta-fallback="cachedModelsMeta"
           :prompt-from="promptFrom"
+          :prompt-from-qwen4="promptFromQwen4"
           :reference-items="referenceItems"
           @submit="submit"
           @submit-batch="submitBatch"

@@ -53,6 +53,8 @@ const props = defineProps<{
   initialPoseCloud?: boolean
   /** 从素材反推描述（沿用视图里 useImageGen 的实现） */
   promptFrom: (ids: string[]) => Promise<string | null>
+  /** 用本地 Qwen4 识别参考图生成图生图描述（可选） */
+  promptFromQwen4?: (ids: string[]) => Promise<string | null>
   /** 已选参考图的缩略图数据（视图按 referenceIds 拉好后传下来；顺序=参考顺序）。
    *
    *  为什么由视图拉：这个面板只该管表单状态，素材元数据（缩略图/原图路径）在视图层
@@ -516,31 +518,61 @@ function onApplyPreset(name: string): void {
 // ── 从素材反推 prompt（与参考图是不同的输入框：反推只是"读素材写描述"，不会拿它出图）──
 const rewriteIdsText = ref('')
 const previewing = ref(false)
+const visionPreviewing = ref(false)
+
+/** 把识别/反推结果写入描述框；已有手写内容时先确认，避免一键覆盖。 */
+async function applyPromptResult(text: string): Promise<void> {
+  if (!text) return
+  if (prompt.value.trim() && prompt.value.trim() !== text.trim()) {
+    const replace = await new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: '覆盖当前描述？',
+        content: '识别结果会替换你当前已写的描述，是否继续？',
+        okText: '覆盖',
+        cancelText: '取消',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!replace) return
+  }
+  prompt.value = text
+  lastAutoPrompt.value = ''
+}
+
 async function onPreviewPrompt() {
   const ids = splitIds(rewriteIdsText.value)
   if (!ids.length) return
   previewing.value = true
   try {
     const text = await props.promptFrom(ids)
-    if (!text) return
-    // 描述非空时先确认，避免用户手写内容被一键覆盖
-    if (prompt.value.trim() && prompt.value.trim() !== text.trim()) {
-      const replace = await new Promise<boolean>((resolve) => {
-        Modal.confirm({
-          title: '覆盖当前描述？',
-          content: '反推结果会替换你当前已写的描述，是否继续？',
-          okText: '覆盖',
-          cancelText: '取消',
-          onOk: () => resolve(true),
-          onCancel: () => resolve(false),
-        })
-      })
-      if (!replace) return
-    }
-    prompt.value = text
-    lastAutoPrompt.value = ''
+    await applyPromptResult(text || '')
   } finally {
     previewing.value = false
+  }
+}
+
+/** Qwen4 视觉识别：读取已选参考图（最多前 4 张），生成图生图描述。 */
+const QWEN4_MAX_IMAGES = 4
+async function onQwen4Preview() {
+  const ids = refIdsList.value.slice(0, QWEN4_MAX_IMAGES)
+  if (!ids.length) {
+    Message.warning('请先选择至少 1 张参考图')
+    return
+  }
+  if (!props.promptFromQwen4) {
+    Message.warning('Qwen4 识别功能未接入')
+    return
+  }
+  if (refIdsList.value.length > QWEN4_MAX_IMAGES) {
+    Message.info(`Qwen4 一次最多识别 ${QWEN4_MAX_IMAGES} 张参考图，已使用前 ${QWEN4_MAX_IMAGES} 张`)
+  }
+  visionPreviewing.value = true
+  try {
+    const text = await props.promptFromQwen4(ids)
+    await applyPromptResult(text || '')
+  } finally {
+    visionPreviewing.value = false
   }
 }
 
@@ -939,6 +971,15 @@ onMounted(() => {
       <a-button :loading="previewing" @click="onPreviewPrompt">反推</a-button>
     </div>
     <div class="gen-hint">反推会读取这些素材的标签、正文与主色拼成描述（可再手动改）。</div>
+    <div class="gen-row gen-row--inline">
+      <a-button :loading="visionPreviewing" :disabled="!refIdsList.length" @click="onQwen4Preview">
+        Qwen4 识别参考图
+      </a-button>
+      <span class="gen-hint">
+        需先双击 <code>scripts\ops\run_qwen4_iq3xxs.bat</code> 启动 Qwen4 服务（最多前
+        {{ QWEN4_MAX_IMAGES }} 张参考图）。
+      </span>
+    </div>
 
     <!-- ④ 姿势：云端多选；本地单选 + 可选的批量轮播 -->
     <div v-if="isArk" class="gen-pose">

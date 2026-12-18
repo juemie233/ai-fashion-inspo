@@ -553,6 +553,20 @@ describe('generate API', () => {
     expect(mocks.post).toHaveBeenLastCalledWith('/generate/prompt/preview', {
       inspiration_ids: ['ins-1', 'ins-2'],
     })
+
+    mocks.post.mockResolvedValueOnce({
+      data: {
+        prompt: '描述',
+        model: 'qwen4',
+        elapsed_ms: 10,
+        image_count: 1,
+        inspiration_ids: ['ins-1'],
+      },
+    })
+    await generateApi.analyzeReferencePrompt(['ins-1'])
+    expect(mocks.post).toHaveBeenLastCalledWith('/generate/prompt/vision', {
+      inspiration_ids: ['ins-1'],
+    })
   })
 
   it('生成历史：数字参数按旧 limit 兼容，对象参数原样作为 params', async () => {

@@ -12,6 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  analyzeReferencePrompt: vi.fn(),
   cancelRun: vi.fn(),
   confirmImport: vi.fn(),
   createRun: vi.fn(),
@@ -29,6 +30,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/generate', () => ({
+  analyzeReferencePrompt: mocks.analyzeReferencePrompt,
   cancelRun: mocks.cancelRun,
   confirmImport: mocks.confirmImport,
   createRun: mocks.createRun,
@@ -89,6 +91,13 @@ describe('useImageGen（历史区与周边动作）', () => {
       ...patch,
     }))
     mocks.previewPrompt.mockResolvedValue({ prompt: '米色针织 + 直筒牛仔裤' })
+    mocks.analyzeReferencePrompt.mockResolvedValue({
+      prompt: 'Qwen4 生成的图生图描述',
+      model: 'qwen4',
+      elapsed_ms: 1200,
+      image_count: 1,
+      inspiration_ids: ['i1'],
+    })
     mocks.fetchRunStats.mockResolvedValue({ runs: 3, images: 10 })
   })
 
@@ -348,6 +357,20 @@ describe('useImageGen（历史区与周边动作）', () => {
       mocks.previewPrompt.mockRejectedValue(null)
       expect(await gen.promptFrom(['i1'])).toBeNull()
       expect(mocks.message.error).toHaveBeenCalledWith('从素材反推描述失败')
+    })
+
+    it('promptFromQwen4：空列表不请求、成功返回描述、失败提示', async () => {
+      const gen = useImageGen()
+
+      expect(await gen.promptFromQwen4([])).toBeNull()
+      expect(mocks.analyzeReferencePrompt).not.toHaveBeenCalled()
+
+      expect(await gen.promptFromQwen4(['i1'])).toBe('Qwen4 生成的图生图描述')
+      expect(mocks.analyzeReferencePrompt).toHaveBeenCalledWith(['i1'])
+
+      mocks.analyzeReferencePrompt.mockRejectedValueOnce(null)
+      expect(await gen.promptFromQwen4(['i1'])).toBeNull()
+      expect(mocks.message.error).toHaveBeenCalledWith('Qwen4 识别参考图失败')
     })
   })
 
