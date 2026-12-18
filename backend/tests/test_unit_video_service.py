@@ -11,11 +11,15 @@
 """
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from app.services import video_service as vs
+
+_REAL_PROBE_VIDEO_DURATION = vs._probe_video_duration
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +29,13 @@ def _tmp_storage(tmp_path, monkeypatch):
     monkeypatch.setattr(vs.settings, "keyframe_scene_threshold", 0)
     monkeypatch.setattr(vs.settings, "keyframe_interval_seconds", 30)
     monkeypatch.setattr(vs.settings, "keyframe_max_frames", 60)
+    monkeypatch.setattr(vs.settings, "video_analysis_min_frames", 3)
     monkeypatch.setattr(vs.settings, "video_analysis_max_frames", 3)
+
+    async def _probe(_video_path, _rel_path=""):
+        return 10.0
+
+    monkeypatch.setattr(vs, "_probe_video_duration", _probe)
     vs._prewarm_tasks.clear()
     return tmp_path
 
@@ -65,11 +75,14 @@ class TestPathsAndFilters:
 
     def test_filter_args_scene_and_interval(self, monkeypatch):
         monkeypatch.setattr(vs.settings, "keyframe_scene_threshold", 0.3)
+        monkeypatch.setattr(vs.settings, "keyframe_interval_seconds", 30)
         args = vs._build_filter_args()
         assert args[0] == "-vf" and args[1].startswith("select=gt(scene")
         assert "0.3" in args[1]
+        assert "isnan(prev_selected_t)" in args[1]  # 首帧也要选出
+        assert "gte(t-prev_selected_t\\,30)" in args[1]  # 混合回退到固定间隔
         assert "\\," in args[1]  # 逗号转义，避免被当过滤器分隔符
-        assert args[2:] == ["-vsync", "vfr"]
+        assert args[2:] == ["-fps_mode", "vfr"]
 
         monkeypatch.setattr(vs.settings, "keyframe_scene_threshold", 0)
         monkeypatch.setattr(vs.settings, "keyframe_interval_seconds", 5)
@@ -209,22 +222,24 @@ class TestExtractKeyframes:
         assert await vs.extract_keyframes_for_video("i1", "") == []
         assert await vs.extract_keyframes_for_video("i1", "videos/missing.mp4") == []
 
-    async def test_idempotent_when_frames_exist(self, tmp_path, monkeypatch):
+    async def test_idempotent_when_cache_valid(self, tmp_path, monkeypatch):
         rel = _video(tmp_path)
-        directory = _frames_dir(tmp_path)
-        directory.mkdir(parents=True)
-        (directory / "frame_001.jpg").write_bytes(b"x")
         calls: list = []
+        writer = await _fake_ffmpeg_writer(1)
 
-        async def _run(*_a):
+        async def _run(*args):
             calls.append(1)
+            await writer(*args)
 
         monkeypatch.setattr(vs, "_run_ffmpeg", _run)
-
         frames = await vs.extract_keyframes_for_video("insp-1", rel)
+        assert [p.name for p in frames] == ["frame_001.jpg"]
+        assert calls == [1]
 
-        assert len(frames) == 1
-        assert calls == []  # 已有帧不重复抽
+        calls.clear()
+        again = await vs.extract_keyframes_for_video("insp-1", rel)
+        assert [p.name for p in again] == ["frame_001.jpg"]
+        assert calls == []  # 元数据/参数/视频指纹匹配时已有帧不重复抽
 
     async def test_normal_extraction(self, tmp_path, monkeypatch):
         rel = _video(tmp_path)
@@ -234,7 +249,7 @@ class TestExtractKeyframes:
 
         assert [p.name for p in frames] == ["frame_001.jpg", "frame_002.jpg"]
 
-    async def test_short_video_falls_back_to_first_frames(self, tmp_path, monkeypatch):
+    async def test_short_video_falls_back_to_candidate_frames(self, tmp_path, monkeypatch):
         rel = _video(tmp_path)
         calls: list[list[str]] = []
 
@@ -252,7 +267,7 @@ class TestExtractKeyframes:
         assert len(frames) == 3
         assert len(calls) == 2
         assert "fps=1/30" in calls[0][1]  # 主路径：固定间隔
-        assert calls[1] == ["-frames:v", "3"]  # 兜底：取前 3 帧
+        assert calls[1] == ["-frames:v", "8"]  # 兜底：先抽 8 个候选帧
 
     async def test_no_frames_cleans_empty_dir(self, tmp_path, monkeypatch):
         rel = _video(tmp_path)
@@ -547,3 +562,315 @@ class TestCleanupAndPrewarm:
         await asyncio.sleep(0.05)
         assert called == [("i2", "videos/a.mp4")]
         assert not vs._prewarm_tasks  # 任务结束后从引用集合移除
+
+
+# ── 内容感知过滤 / 元数据缓存 / 自适应分析帧数 ──
+
+
+def _write_pattern_image(path, variant: int = 0, kind: str = "pattern") -> None:
+    from PIL import Image, ImageDraw
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "black":
+        Image.new("RGB", (120, 160), (0, 0, 0)).save(path, "JPEG")
+        return
+    if kind == "gray":
+        Image.new("RGB", (120, 160), (128, 128, 128)).save(path, "JPEG")
+        return
+    if kind == "gradient":
+        Image.linear_gradient("L").resize((120, 160)).convert("RGB").save(path, "JPEG")
+        return
+    image = Image.new("RGB", (120, 160), (30, 30, 30))
+    draw = ImageDraw.Draw(image)
+    if variant % 4 == 0:
+        draw.rectangle([5, 5, 55, 150], fill=(245, 245, 245))
+        draw.rectangle([70, 20, 110, 80], fill=(255, 80, 30))
+    elif variant % 4 == 1:
+        draw.rectangle([65, 5, 115, 150], fill=(245, 245, 245))
+        draw.rectangle([10, 80, 50, 140], fill=(30, 200, 255))
+    elif variant % 4 == 2:
+        draw.ellipse([20, 20, 100, 140], fill=(250, 250, 250))
+        draw.line([(20, 20), (100, 140)], fill=(0, 0, 0), width=8)
+    else:
+        draw.polygon([(10, 150), (60, 10), (110, 150)], fill=(250, 250, 250))
+        draw.line([(10, 10), (110, 10)], fill=(255, 0, 0), width=10)
+    image.save(path, "JPEG")
+
+
+class TestFrameFiltering:
+    def test_filters_black_blank_blur_and_near_duplicates(self, tmp_path):
+        frames = []
+        for index, (kind, variant) in enumerate(
+            [
+                ("black", 0),
+                ("gray", 0),
+                ("gradient", 0),
+                ("pattern", 0),
+                ("pattern", 1),
+                ("pattern", 0),  # 与 frame_004 完全重复
+            ],
+            start=1,
+        ):
+            path = tmp_path / f"frame_{index:03d}.jpg"
+            _write_pattern_image(path, variant=variant, kind=kind)
+            frames.append(path)
+        timestamps = {path.name: float(index) for index, path in enumerate(frames)}
+
+        kept, features, stats = vs._filter_and_select_keyframes(frames, timestamps)
+
+        kept_names = [path.name for path in kept]
+        assert kept_names == ["frame_004.jpg", "frame_005.jpg"]
+        assert [item.name for item in features] == kept_names
+        assert stats["dropped_dark"] == 1
+        assert stats["dropped_blank"] == 1
+        assert stats["dropped_blur"] == 1
+        assert stats["dropped_duplicate"] == 1
+        assert not (tmp_path / "frame_001.jpg").exists()
+        assert not (tmp_path / "frame_006.jpg").exists()
+
+    def test_short_candidate_pool_keeps_sharpest_distinct_frames(self, tmp_path):
+        frames = []
+        for index in range(4):
+            path = tmp_path / f"frame_{index + 1:03d}.jpg"
+            _write_pattern_image(path, variant=index)
+            frames.append(path)
+        timestamps = {path.name: float(index) for index, path in enumerate(frames)}
+
+        kept, _features, stats = vs._filter_and_select_keyframes(
+            frames, timestamps, max_keep=3
+        )
+
+        assert len(kept) == 3
+        assert stats["dropped_limit"] == 1
+        assert stats["kept_frames"] == 3
+
+    def test_invalid_fake_frames_keep_all_for_backward_compatibility(self, tmp_path):
+        frames = [tmp_path / f"frame_{i:03d}.jpg" for i in (1, 2)]
+        for path in frames:
+            path.write_bytes(b"jpeg")
+
+        kept, features, stats = vs._filter_and_select_keyframes(frames, {})
+
+        assert kept == frames
+        assert features == []
+        assert stats["decoded_frames"] == 0
+        assert stats["kept_frames"] == 2
+
+
+class TestMetadataAndCache:
+    async def test_extract_writes_metadata_and_timestamps(self, tmp_path, monkeypatch):
+        rel = _video(tmp_path)
+        timestamps = [0.5, 2.5]
+
+        async def _run(_video_path, out_dir, _extra_args, _rel):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for index in range(1, 3):
+                _write_pattern_image(out_dir / f"frame_{index:03d}.jpg", variant=index)
+            return timestamps
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        frames = await vs.extract_keyframes_for_video("insp-meta", rel)
+
+        assert len(frames) == 2
+        meta = vs._load_keyframes_meta(_frames_dir(tmp_path, "insp-meta"))
+        assert meta is not None
+        assert meta["version"] == vs._KEYFRAME_META_VERSION
+        assert meta["video"]["rel_path"] == rel
+        assert meta["params"]["interval_seconds"] == 30
+        assert meta["duration_seconds"] == 10.0
+        assert meta["timestamps_source"] == "ffmpeg"
+        assert meta["change_score"] > 0
+        by_name = {entry["name"]: entry for entry in meta["frames"]}
+        assert by_name["frame_001.jpg"]["timestamp_seconds"] == 0.5
+        assert by_name["frame_002.jpg"]["timestamp_seconds"] == 2.5
+        assert by_name["frame_001.jpg"]["dhash"]
+        assert by_name["frame_001.jpg"]["sharpness"] > 0
+
+    async def test_cache_invalidates_on_video_or_param_change(self, tmp_path, monkeypatch):
+        rel = _video(tmp_path)
+        calls: list[int] = []
+
+        async def _run(_video_path, out_dir, _extra_args, _rel):
+            calls.append(1)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for index in range(1, 3):
+                _write_pattern_image(out_dir / f"frame_{index:03d}.jpg", variant=index)
+            return []
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        await vs.extract_keyframes_for_video("insp-cache", rel)
+        assert len(calls) == 1
+
+        # 视频文件变化 → 重新抽帧并替换正式目录
+        (tmp_path / rel).write_bytes(b"fake-video-changed")
+        frames = await vs.extract_keyframes_for_video("insp-cache", rel)
+        assert len(calls) == 2
+        assert len(frames) == 2
+
+        # 抽帧参数变化 → 再次失效重抽
+        monkeypatch.setattr(vs.settings, "keyframe_interval_seconds", 5)
+        await vs.extract_keyframes_for_video("insp-cache", rel)
+        assert len(calls) == 3
+        meta = vs._load_keyframes_meta(_frames_dir(tmp_path, "insp-cache"))
+        assert meta["params"]["interval_seconds"] == 5
+
+    async def test_legacy_cache_without_metadata_is_rebuilt(self, tmp_path, monkeypatch):
+        rel = _video(tmp_path)
+        legacy_dir = _frames_dir(tmp_path, "insp-legacy")
+        legacy_dir.mkdir(parents=True)
+        _write_pattern_image(legacy_dir / "frame_001.jpg", variant=0)
+        calls: list[int] = []
+
+        async def _run(_video_path, out_dir, _extra_args, _rel):
+            calls.append(1)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            _write_pattern_image(out_dir / "frame_001.jpg", variant=1)
+            return []
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _run)
+        await vs.extract_keyframes_for_video("insp-legacy", rel)
+
+        assert calls == [1]
+        meta = vs._load_keyframes_meta(legacy_dir)
+        assert meta is not None and meta["frames"][0]["dhash"]
+
+    def test_parse_showinfo_timestamps_and_build_command(self, tmp_path):
+        log = tmp_path / "ffmpeg.log"
+        log.write_text(
+            "[showinfo] n:0 pts_time:0.5\n"
+            "[showinfo] n:1 pts_time:2.25\n",
+            encoding="utf-8",
+        )
+        assert vs._parse_showinfo_timestamps(log) == [0.5, 2.25]
+
+        cmd = vs._build_ffmpeg_cmd(
+            tmp_path / "v.mp4", tmp_path, ["-vf", "fps=1/3", "-frames:v", "60"]
+        )
+        assert "fps=1/3,showinfo" in cmd
+        fallback = vs._build_ffmpeg_cmd(
+            tmp_path / "v.mp4", tmp_path, ["-frames:v", "8"]
+        )
+        assert "-vf" in fallback and "showinfo" in fallback
+        assert fallback[-1].endswith("frame_%03d.jpg")
+
+
+class TestAdaptiveAnalysisFrames:
+    def test_adaptive_count_by_duration_and_change_density(self):
+        count = vs.adaptive_analysis_frame_count
+        assert count(None) == 3
+        assert count(4) == 3
+        assert count(10) == 4
+        assert count(25) == 5
+        assert count(45) == 6
+        assert count(90) == 7
+        assert count(200) == 8
+        assert count(45, change_score=0.3) == 7
+        assert count(45, change_score=0.05) == 5
+        assert count(10, min_frames=3, max_frames=3) == 3
+        assert count(200, min_frames=4, max_frames=6) == 6
+
+    def test_select_analysis_frames_prefers_diverse_dhash(self):
+        frames = [Path(f"/tmp/f{i}.jpg") for i in range(6)]
+        hashes = [
+            "0000000000000000",
+            "0000000000000001",
+            "ffffffffffffffff",
+            "fffffffffffffffe",
+            "00ff00ff00ff00ff",
+            "ff00ff00ff00ff00",
+        ]
+        features = {
+            frame.name: {"dhash": dhash, "sharpness": float(index)}
+            for index, (frame, dhash) in enumerate(zip(frames, hashes, strict=True))
+        }
+
+        picked = vs.select_analysis_frames(frames, 4, features)
+
+        assert picked[0] == frames[0]
+        assert picked[-1] == frames[-1]
+        assert len(picked) == 4
+        assert len(set(picked)) == 4
+        # 无 dhash 元数据时回退均匀采样
+        assert vs.select_analysis_frames(frames, 3, {}) == vs.sample_frames(frames, 3)
+
+    async def test_resolve_analysis_frames_uses_metadata_adaptive_count(
+        self, tmp_path, monkeypatch
+    ):
+        frames = []
+        entries = []
+        for index in range(10):
+            path = _frames_dir(tmp_path, "insp-adaptive") / f"frame_{index + 1:03d}.jpg"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _write_pattern_image(path, variant=index)
+            frames.append(path)
+            entries.append({
+                "name": path.name,
+                "dhash": f"{index * 0x1111111111111111 & ((1 << 64) - 1):016x}",
+                "sharpness": float(index + 1),
+            })
+        (_frames_dir(tmp_path, "insp-adaptive") / vs._KEYFRAME_META_FILE).write_text(
+            json.dumps(
+                {
+                    "version": vs._KEYFRAME_META_VERSION,
+                    "duration_seconds": 30.0,
+                    "change_score": 0.3,
+                    "frames": entries,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        async def _extract(_inspiration):
+            return frames
+
+        monkeypatch.setattr(vs, "extract_keyframes", _extract)
+        monkeypatch.setattr(vs.settings, "video_analysis_min_frames", 3)
+        monkeypatch.setattr(vs.settings, "video_analysis_max_frames", 8)
+        video = SimpleNamespace(id="insp-adaptive", file_path="videos/a.mp4", media_type="video")
+
+        resolved = await vs.resolve_analysis_frames(video)
+
+        # 30s → base=5，变化密集(≥0.25) +1 → 6 帧
+        assert len(resolved) == 6
+        assert all("keyframes/insp-adaptive/" in item for item in resolved)
+
+
+class TestProbeAndTimestampAssign:
+    async def test_probe_video_duration_parses_and_degrades(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(vs, "_probe_video_duration", _REAL_PROBE_VIDEO_DURATION)
+
+        class _Proc:
+            def __init__(self, out: bytes):
+                self._out = out
+                self.killed = False
+
+            async def communicate(self):
+                return self._out, b""
+
+            def kill(self):
+                self.killed = True
+
+            async def wait(self):
+                return 0
+
+        async def _spawn_ok(*_args, **_kwargs):
+            return _Proc(b"12.5\n")
+
+        monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _spawn_ok)
+        assert await vs._probe_video_duration(tmp_path / "v.mp4") == 12.5
+
+        async def _spawn_bad(*_args, **_kwargs):
+            return _Proc(b"not-a-number\n")
+
+        monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _spawn_bad)
+        assert await vs._probe_video_duration(tmp_path / "v.mp4") is None
+
+    def test_assign_frame_timestamps_falls_back_to_estimate(self, tmp_path):
+        frames = [tmp_path / f"frame_{i:03d}.jpg" for i in (1, 2, 3)]
+        mapping, source = vs._assign_frame_timestamps(
+            frames, [0.5, 2.5], 12.0, fallback_used=False
+        )
+        assert source == "estimated"
+        assert mapping["frame_001.jpg"] == 0.0
+        assert mapping["frame_002.jpg"] == 12.0  # 按间隔估算并截断到视频时长
+        assert mapping["frame_003.jpg"] == 12.0  # 不超过视频时长

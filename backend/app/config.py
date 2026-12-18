@@ -108,8 +108,8 @@ class Settings(BaseSettings):
     thumbnail_quality: int = 85
 
     # 视频关键帧提取（ffmpeg）
-    keyframe_interval_seconds: float = 3.0  # 固定间隔抽帧间隔（秒）
-    keyframe_scene_threshold: float = 0.0  # 场景检测阈值（0=禁用；如 0.3 表示画面变化 >30% 时抽帧）
+    keyframe_interval_seconds: float = 3.0  # 固定间隔/混合模式兜底间隔（秒）
+    keyframe_scene_threshold: float = 0.3  # 场景变化阈值（>0 启用混合场景+间隔；0=仅固定间隔）
     keyframe_max_frames: int = 60  # 单视频关键帧数量上限（防长视频刷爆磁盘）
     face_scan_video_max_frames: int = 3  # 人脸扫描每个视频取前 N 帧
 
@@ -262,11 +262,11 @@ class Settings(BaseSettings):
     # 可在 .env 用 VECTOR_EMBED_CONCURRENCY 覆盖
     vector_embed_concurrency: int = 1
 
-    # 视频多帧分析：每个视频参与 AI 分析的最大关键帧数（多帧标签按命中支持率
-    # 加权融合，覆盖整套穿搭的不同镜头）。帧数越多语义越全但 Ollama 调用成本线性
-    # 增长（N 帧 = N 次视觉调用）；设 1 退化为仅分析首帧的旧行为。可在 .env
-    # 用 VIDEO_ANALYSIS_MAX_FRAMES 覆盖
-    video_analysis_max_frames: int = 3
+    # 视频多帧分析：分析帧数按视频时长/画面变化密度自适应（默认 3~8 帧），
+    # 多帧标签按命中支持率加权融合。帧数越多语义越全但 Ollama 调用成本线性增长；
+    # 可在 .env 用 VIDEO_ANALYSIS_MIN_FRAMES / VIDEO_ANALYSIS_MAX_FRAMES 调整上下限
+    video_analysis_min_frames: int = Field(default=3, ge=1, le=10)
+    video_analysis_max_frames: int = Field(default=8, ge=1, le=20)
     # 视频多帧分析专用 Prompt 后缀：逐帧调用时追加在基础 Prompt 末尾；置空可关闭。
     # 可在 .env 用 VIDEO_ANALYSIS_PROMPT_SUFFIX 覆盖（含换行的值注意 .env 写法）
     video_analysis_prompt_suffix: str = _DEFAULT_VIDEO_ANALYSIS_PROMPT_SUFFIX

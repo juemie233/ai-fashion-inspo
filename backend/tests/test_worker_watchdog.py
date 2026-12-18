@@ -51,8 +51,11 @@ async def _add_task(
     return task_id
 
 
-async def test_stalled_task_ids_只返回本worker且超时的running任务():
+async def test_stalled_task_ids_只返回本worker且超时的running任务(monkeypatch):
     """看门狗判定：同 worker + running + 超过阈值没更新，三个条件缺一不可。"""
+    # batch_analyze 的放宽阈值随 video_analysis_max_frames 变化；本用例只验证
+    # worker/状态/超时三条件，固定帧数避免默认自适应上限抬高阈值干扰。
+    monkeypatch.setattr(worker.settings, "video_analysis_max_frames", 3)
     stalled = await _add_task(status="running", claimed_by="w-test", updated_ago_seconds=3600)
     fresh = await _add_task(status="running", claimed_by="w-test", updated_ago_seconds=5)
     other_worker = await _add_task(status="running", claimed_by="w-other", updated_ago_seconds=3600)
@@ -64,12 +67,13 @@ async def test_stalled_task_ids_只返回本worker且超时的running任务():
     assert fresh not in ids and other_worker not in ids and pending not in ids
 
 
-async def test_心跳不刷新updated_at_看门狗仍能识别卡死():
+async def test_心跳不刷新updated_at_看门狗仍能识别卡死(monkeypatch):
     """P0-1：心跳只写 heartbeat_at，不能把「执行器进度时间」一起刷新。
 
     历史 bug：心跳 UPDATE 触发 TaskQueue.updated_at 的 onupdate=utcnow，每 10 秒
     刷新一次，看门狗要求 30 分钟不动，正常路径下永远不会触发。
     """
+    monkeypatch.setattr(worker.settings, "video_analysis_max_frames", 3)
     task_id = await _add_task(status="running", claimed_by="w-beat", updated_ago_seconds=3600)
     async with async_session() as db:
         before = (await db.get(TaskQueue, task_id)).updated_at

@@ -23,12 +23,18 @@ pytestmark = pytest.mark.slow
 
 
 def test_filter_args_use_scene_detection_when_threshold_set(monkeypatch):
-    """阈值 > 0 时按场景突变抽帧：表达式里的逗号必须转义（会被 ffmpeg 当分隔符）。"""
+    """阈值 > 0 时混合场景检测 + 固定间隔：逗号必须转义，首帧由 isnan 兜底选中。"""
     monkeypatch.setattr(video_service.settings, "keyframe_scene_threshold", 0.3, raising=False)
+    monkeypatch.setattr(video_service.settings, "keyframe_interval_seconds", 3.0, raising=False)
 
     args = video_service._build_filter_args()
 
-    assert args == ["-vf", "select=gt(scene\\,0.3)", "-vsync", "vfr"]
+    assert args == [
+        "-vf",
+        "select=gt(scene\\,0.3)+isnan(prev_selected_t)+gte(t-prev_selected_t\\,3.0)",
+        "-fps_mode",
+        "vfr",
+    ]
 
 
 def test_filter_args_fall_back_to_fixed_interval(monkeypatch):
@@ -235,7 +241,7 @@ async def test_websocket_endpoint_disconnects_on_unexpected_error():
             self.accepted = True
 
         async def receive_text(self):
-            raise asyncio.TimeoutError("意外错误")
+            raise TimeoutError("意外错误")
 
         async def send_text(self, text: str):  # pragma: no cover
             pass

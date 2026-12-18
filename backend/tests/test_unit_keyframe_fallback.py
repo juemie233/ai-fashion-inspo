@@ -5,7 +5,7 @@
 ``Output file is empty, nothing was encoded``。抽不到帧 → 素材被记作「分析源不可用」
 跳过且不写日志 → 永远挂在「未分析」里（当时 144 个未分析里有 134 个就是这种）。
 
-现在：间隔抽帧一帧都没产出时，退化「取前 3 帧」（去掉 fps 过滤）。
+现在：主策略抽不到帧时先抽 8 个候选帧，再由内容过滤挑出清晰且互异的至多 3 帧。
 """
 
 import pytest
@@ -27,10 +27,17 @@ def _video(rel_path: str = "test/kf_clip.mp4") -> str:
 def _isolate_keyframes(tmp_path, monkeypatch):
     """关键帧目录指到临时目录，别把帧写进测试存储根的共享位置。"""
     monkeypatch.setattr(vs, "keyframes_dir", lambda _insp_id: tmp_path / "kf")
+    monkeypatch.setattr(vs.settings, "keyframe_scene_threshold", 0)
+    monkeypatch.setattr(vs.settings, "keyframe_interval_seconds", 30)
+
+    async def _probe(_video_path, _rel_path=""):
+        return 10.0
+
+    monkeypatch.setattr(vs, "_probe_video_duration", _probe)
 
 
 async def test_falls_back_to_first_frames_when_interval_yields_nothing(monkeypatch):
-    """间隔抽帧产出 0 帧时，用「取前 3 帧」再试一次并返回结果。"""
+    """间隔抽帧产出 0 帧时，先抽 8 个候选帧再返回结果。"""
     rel_path = _video()
     calls: list[list[str]] = []
 
@@ -45,9 +52,9 @@ async def test_falls_back_to_first_frames_when_interval_yields_nothing(monkeypat
 
     assert len(frames) == 1
     assert len(calls) == 2
-    # 第一次是固定间隔（-vf fps=...），第二次是兜底（只限制帧数，不再按间隔抽）
+    # 第一次是固定间隔（-vf fps=...），第二次是兜底候选池（只限制帧数，不再按间隔抽）
     assert calls[0][0] == "-vf" and "fps=" in calls[0][1]
-    assert calls[1] == ["-frames:v", "3"]
+    assert calls[1] == ["-frames:v", "8"]
 
 
 async def test_returns_empty_and_cleans_dir_when_both_attempts_fail(monkeypatch, tmp_path):
