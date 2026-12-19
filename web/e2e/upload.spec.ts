@@ -54,3 +54,33 @@ test('上传页：选择图片只进入待上传队列，不自动上传', async
   await page.waitForTimeout(300)
   expect(uploadRequests).toEqual([])
 })
+
+test('上传页：清空队列需确认，取消保留、确认后清空', async ({ page }) => {
+  await page.goto('/upload')
+  await page
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles({
+      name: 'e2e-clear.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(PNG_BASE64, 'base64'),
+    })
+  await expect(page.locator('.queue-card')).toHaveCount(1)
+
+  await page.getByRole('button', { name: '清空队列' }).click()
+  const modal = page.locator('.arco-modal:visible').first()
+  await expect(modal).toBeVisible({ timeout: 5000 })
+  await expect(modal.getByText('确认清空待上传队列？')).toBeVisible()
+  await modal.getByRole('button', { name: '取消' }).click()
+  await expect(modal).toBeHidden({ timeout: 5000 })
+  await expect(page.locator('.queue-card')).toHaveCount(1)
+
+  await page.getByRole('button', { name: '清空队列' }).click()
+  await expect(modal).toBeVisible({ timeout: 5000 })
+  await modal
+    .getByRole('button', { name: /确定|确认/ })
+    .first()
+    .click()
+  await expect(page.locator('.queue-section')).toHaveCount(0)
+  await expect(page.getByText('页面渲染出错')).toHaveCount(0)
+})
