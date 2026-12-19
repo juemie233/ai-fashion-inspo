@@ -1,5 +1,31 @@
 /** 采集模块共享类型定义。 */
 
+/** Spider_XHS 外部采集桥接的采集模式 */
+export type SpiderXhsMode = 'note' | 'search' | 'user' | 'likes' | 'collects' | 'comments'
+
+/** Spider_XHS 外部运行环境状态（GET /api/spider-xhs/status） */
+export interface SpiderXhsStatus {
+  available: boolean
+  dir: string
+  dir_ok: boolean
+  python: string | null
+  python_ok: boolean
+  bridge_script: string
+  bridge_script_ok: boolean
+  cookie_ok: boolean
+  node_ok: boolean
+  node?: string | null
+  warnings: string[]
+  reasons: string[]
+}
+
+/** Spider_XHS 采集任务创建响应（POST /api/spider-xhs/fetch） */
+export interface SpiderXhsFetchResponse {
+  task_id: number
+  status: string
+  message: string
+}
+
 /** 采集任务 */
 export interface ScraperTask {
   id: number

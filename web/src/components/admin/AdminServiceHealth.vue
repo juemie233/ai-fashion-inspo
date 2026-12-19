@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /** 服务健康面板：展示后端 / 前端 / worker 状态、资源占用与告警，每 10 秒自动刷新。 */
 
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import apiClient from '@/api/client'
+import { computed, onMounted, ref } from 'vue'
+import { fetchServiceHealth } from '@/api/admin'
 import { formatSize } from '@/utils/format'
 import type { ServiceHealth } from '@/types/admin'
+import { usePolling } from '@/composables/usePolling'
 
 const health = ref<ServiceHealth | null>(null)
 const error = ref('')
-let timer: number | null = null
 
 const SERVICE_KEYS = ['backend', 'frontend', 'worker'] as const
 type ServiceKey = (typeof SERVICE_KEYS)[number]
@@ -42,22 +42,20 @@ function statusTag(status: string) {
 
 async function load() {
   try {
-    const { data } = await apiClient.get<ServiceHealth>('/health/services')
-    health.value = data
+    health.value = await fetchServiceHealth()
     error.value = ''
   } catch {
     error.value = '无法获取服务健康状态（后端可能未运行）'
   }
 }
 
-onMounted(() => {
-  load()
-  timer = window.setInterval(load, 10000)
+const { start: startHealthPolling } = usePolling({
+  intervalMs: 10000,
+  immediate: true,
+  callback: load,
 })
 
-onUnmounted(() => {
-  if (timer) window.clearInterval(timer)
-})
+onMounted(startHealthPolling)
 </script>
 
 <template>

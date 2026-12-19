@@ -26,3 +26,11 @@ export function gridColumns(width: number, maxColumns = 3): number {
 
 /** 列表/详情内容的阅读宽度上限（dp）：平板上一行拉太长会很难读 */
 export const CONTENT_MAX_WIDTH = 720
+
+/** 详情双栏断点（dp）：≥ 768dp（平板 / 折叠屏展开 / 大屏横屏）时素材库左列表 + 右详情并排 */
+export const WIDE_DETAIL_BREAKPOINT = 768
+
+/** 是否用宽屏双栏布局（素材库左列表 + 右详情面板） */
+export function isWideDetail(width: number): boolean {
+  return Number.isFinite(width) && width >= WIDE_DETAIL_BREAKPOINT
+}

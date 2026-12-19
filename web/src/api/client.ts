@@ -2,15 +2,9 @@
 
 import axios from 'axios'
 import { logger, setLastRequestId } from '@/utils/logger'
+import { getApiKey } from './apiKey'
 
-/** 读取 API Key：优先 localStorage（用户手动设置），其次构建时环境变量 */
-export function getApiKey(): string {
-  try {
-    return localStorage.getItem('apiKey') || import.meta.env.VITE_API_KEY || ''
-  } catch {
-    return import.meta.env.VITE_API_KEY || ''
-  }
-}
+export { getApiKey } from './apiKey'
 
 const apiClient = axios.create({
   baseURL: '/api',

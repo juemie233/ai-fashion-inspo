@@ -25,15 +25,15 @@ from app.models.person import (
     Model,
     ModelPhotoSet,
 )
-from app.models.tag import InspirationTag, Tag
 from app.services.audit_service import record_audit_log
+from app.services.person.analytics import (
+    PersonAnalyticsMixin,
+    STYLE_PROFILE_TOP_TAGS as STYLE_PROFILE_TOP_TAGS,
+)
 from app.services.file_service import delete_files_counting
 from app.utils.time import format_utc
 
 logger = logging.getLogger(__name__)
-
-# 风格画像 top_tags 数量上限
-STYLE_PROFILE_TOP_TAGS = 15
 
 # 博主作品均分参与排名/筛选所需的最少已评分作品数（2026-11-12 博主作品评分方案）。
 # 2026-11-24：评分排序不再隐藏样本不足（否则只剩十几行、无法翻页），改为排在最后；
@@ -70,7 +70,7 @@ class PersonHasInspirationsError(Exception):
         self.message = message
 
 
-class PersonServiceBase:
+class PersonServiceBase(PersonAnalyticsMixin):
     """博主/模特通用服务：通过子类指定模型与关联表实现复用。
 
     子类必须定义:
@@ -134,9 +134,7 @@ class PersonServiceBase:
             "last_inspiration_at": last_inspiration_at,
             # 作品评分：均值只算 rating>0 的未删除作品；门槛由列表查询/前端文案控制。
             # 详情/单条路径默认 0（rating_average=None）。
-            "rating_average": (
-                round(rating_sum / rated_count, 2) if rated_count else None
-            ),
+            "rating_average": (round(rating_sum / rated_count, 2) if rated_count else None),
             "rated_count": rated_count,
             # 人物组（方案 B）：博主有值（null=独立账号）；模特恒为 None
             "person_group_id": getattr(person, "person_group_id", None),
@@ -148,14 +146,10 @@ class PersonServiceBase:
             "stats_synced_at": getattr(person, "stats_synced_at", None),
             # 我的抖音账号是否关注该博主（仅 bloggers 有该字段；models 返回 None）
             "douyin_followed": getattr(person, "douyin_followed", None),
-            "douyin_follow_synced_at": getattr(
-                person, "douyin_follow_synced_at", None
-            ),
+            "douyin_follow_synced_at": getattr(person, "douyin_follow_synced_at", None),
             # 我的小红书账号是否关注该博主（仅 bloggers 有该字段；models 返回 None）
             "xhs_followed": getattr(person, "xhs_followed", None),
-            "xhs_follow_synced_at": getattr(
-                person, "xhs_follow_synced_at", None
-            ),
+            "xhs_follow_synced_at": getattr(person, "xhs_follow_synced_at", None),
         }
 
     def _link_id_col(self):
@@ -217,9 +211,7 @@ class PersonServiceBase:
                     0,
                 ).label("rating_sum"),
                 func.coalesce(
-                    func.sum(
-                        case((Inspiration.rating > 0, 1), else_=0)
-                    ),
+                    func.sum(case((Inspiration.rating > 0, 1), else_=0)),
                     0,
                 ).label("rated_count"),
             )
@@ -306,9 +298,7 @@ class PersonServiceBase:
                 avg_expr = rating_sum_col * 1.0 / rated_count_col
                 # 样本不足者保留在列表里但排到该排序级别的最后，避免「1 张 5 分」
                 # 霸榜；同时保证 total 仍是全量，分页能继续翻。
-                sample_flag = case(
-                    (rated_count_col >= MIN_RATING_SAMPLE, 0), else_=1
-                )
+                sample_flag = case((rated_count_col >= MIN_RATING_SAMPLE, 0), else_=1)
                 if level_sort == "rating":
                     return [sample_flag, avg_expr.desc(), rated_count_col.desc()]
                 return [sample_flag, avg_expr.asc(), rated_count_col.desc()]
@@ -332,20 +322,12 @@ class PersonServiceBase:
                 stmt = stmt.order_by(cnt_col.desc(), model.id.desc())
         elif sort == "rating":
             avg_expr = rating_sum_col * 1.0 / rated_count_col
-            sample_flag = case(
-                (rated_count_col >= MIN_RATING_SAMPLE, 0), else_=1
-            )
-            stmt = stmt.order_by(
-                sample_flag, avg_expr.desc(), rated_count_col.desc(), model.id.desc()
-            )
+            sample_flag = case((rated_count_col >= MIN_RATING_SAMPLE, 0), else_=1)
+            stmt = stmt.order_by(sample_flag, avg_expr.desc(), rated_count_col.desc(), model.id.desc())
         elif sort == "rating_asc":
             avg_expr = rating_sum_col * 1.0 / rated_count_col
-            sample_flag = case(
-                (rated_count_col >= MIN_RATING_SAMPLE, 0), else_=1
-            )
-            stmt = stmt.order_by(
-                sample_flag, avg_expr.asc(), rated_count_col.desc(), model.id.asc()
-            )
+            sample_flag = case((rated_count_col >= MIN_RATING_SAMPLE, 0), else_=1)
+            stmt = stmt.order_by(sample_flag, avg_expr.asc(), rated_count_col.desc(), model.id.asc())
         else:
             stmt = stmt.order_by(model.created_at.desc(), model.id.desc())
 
@@ -396,15 +378,9 @@ class PersonServiceBase:
         manual_primary: dict[int, int] = {}
         if group_ids:
             group_rows = await db.execute(
-                select(PersonGroup.id, PersonGroup.primary_blogger_id).where(
-                    PersonGroup.id.in_(group_ids)
-                )
+                select(PersonGroup.id, PersonGroup.primary_blogger_id).where(PersonGroup.id.in_(group_ids))
             )
-            manual_primary = {
-                gid: pid
-                for gid, pid in group_rows.all()
-                if pid is not None
-            }
+            manual_primary = {gid: pid for gid, pid in group_rows.all() if pid is not None}
 
         # 按组折叠：主记录 = 手动指定优先，否则素材数最多（同数取 id 小者）
         groups: dict[int | None, list[tuple]] = {}
@@ -423,16 +399,12 @@ class PersonServiceBase:
             if gid is None:
                 # 独立账号：各自一行（不折叠）
                 for person, cnt, last_at, rating_sum, rated_count in members:
-                    folded.append(
-                        self._to_dict(person, cnt, last_at, rating_sum, rated_count)
-                    )
+                    folded.append(self._to_dict(person, cnt, last_at, rating_sum, rated_count))
                 continue
             # 手动指定的主账号优先；否则素材数最多者
             manual = manual_primary.get(gid)
             if manual is not None:
-                primary = next(
-                    (m for m in members if m[0].id == manual), members[0]
-                )
+                primary = next((m for m in members if m[0].id == manual), members[0])
             else:
                 primary = members[0]
             # 组均分 = 组内所有账号的分子/分母分别相加，再统一算平均
@@ -447,14 +419,10 @@ class PersonServiceBase:
             )
             # 组内其余账号（含各自素材数与评分），供前端展开显示
             item["group_members"] = [
-                self._to_dict(m[0], m[1], m[2], m[3], m[4])
-                for m in members
-                if m[0].id != primary[0].id
+                self._to_dict(m[0], m[1], m[2], m[3], m[4]) for m in members if m[0].id != primary[0].id
             ]
             # 组内平台去重列表（多平台徽标）
-            item["group_platforms"] = sorted(
-                {m[0].platform for m in members}
-            )
+            item["group_platforms"] = sorted({m[0].platform for m in members})
             folded.append(item)
 
         # 评分筛选在折叠后做：样本不足的排除（与列表 rating_min 语义一致）
@@ -508,9 +476,11 @@ class PersonServiceBase:
         elif sort == "count":
             # 与平铺路径同一口径：order 控制方向，同数按 id 兜底
             folded.sort(
-                key=lambda x: (x["inspiration_count"], x["id"])
-                if order == "asc"
-                else (-x["inspiration_count"], x["id"])
+                key=lambda x: (
+                    (x["inspiration_count"], x["id"])
+                    if order == "asc"
+                    else (-x["inspiration_count"], x["id"])
+                )
             )
         elif sort == "rating":
             # 样本足够者在前，按均分降序；同分按已评分数/id 稳定
@@ -602,9 +572,7 @@ class PersonServiceBase:
             # InvalidRequestError，把本该是 409 的冲突变成 500。这里容错清理。
             with contextlib.suppress(Exception):
                 db.expunge(person)
-            raise PersonConflictError(
-                f"{self.label}的小红书号（xhs_id）已被其它记录占用"
-            ) from None
+            raise PersonConflictError(f"{self.label}的小红书号（xhs_id）已被其它记录占用") from None
         await db.refresh(person)
         return self._to_dict(person)
 
@@ -627,9 +595,7 @@ class PersonServiceBase:
             async with db.begin_nested():
                 await db.flush()
         except IntegrityError:
-            raise PersonConflictError(
-                f"{self.label}的小红书号（xhs_id）已被其它记录占用"
-            ) from None
+            raise PersonConflictError(f"{self.label}的小红书号（xhs_id）已被其它记录占用") from None
         await db.refresh(person)
         return self._to_dict(person)
 
@@ -648,11 +614,7 @@ class PersonServiceBase:
         stmt = select(self.model).where(self.model.id == person_id)
         if self.has_photo_sets:
             assert self.photo_set_model is not None
-            stmt = stmt.options(
-                selectinload(self.model.photo_sets).selectinload(
-                    self.photo_set_model.photos
-                )
-            )
+            stmt = stmt.options(selectinload(self.model.photo_sets).selectinload(self.photo_set_model.photos))
         result = await db.execute(stmt)
         person = result.scalar_one_or_none()
         if not person:
@@ -904,9 +866,7 @@ class PersonServiceBase:
                 else Inspiration.created_at.asc()
                 if sort == "oldest"
                 else Inspiration.created_at.desc(),
-                Inspiration.id.desc()
-                if sort != "oldest"
-                else Inspiration.id.asc(),
+                Inspiration.id.desc() if sort != "oldest" else Inspiration.id.asc(),
             )
             .offset((page - 1) * size)
             .limit(size)
@@ -1041,9 +1001,7 @@ class PersonServiceBase:
             "total": total,
         }
 
-    async def list_works(
-        self, db: AsyncSession, person_id: int, page: int, size: int
-    ) -> dict | None:
+    async def list_works(self, db: AsyncSession, person_id: int, page: int, size: int) -> dict | None:
         """按「作品」分组分页（B1）：同一抖音作品的 6~9 张图算一组。
 
         分组键是 ``inspirations.source_platform_id``（形如 ``f2:{aweme_id}#image3``）：
@@ -1130,236 +1088,6 @@ class PersonServiceBase:
             "size": size,
         }
 
-    async def style_profile(self, db: AsyncSession, person_id: int) -> dict:
-        """主体风格画像：聚合其所有有效素材的标签频次/类别分布/时间趋势。"""
-        assert self.link_model is not None
-        link_model = self.link_model
-        link_id = self._link_id_col()
-
-        # 该主体的有效素材 id 子查询
-        insp_ids_subq = (
-            select(link_model.inspiration_id)
-            .join(Inspiration, Inspiration.id == link_model.inspiration_id)
-            .where(link_id == person_id, Inspiration.deleted_at.is_(None))
-        )
-
-        # top_tags：素材标签聚合
-        top_result = await db.execute(
-            select(
-                Tag.id,
-                Tag.name,
-                Tag.category,
-                func.count().label("cnt"),
-            )
-            .join(InspirationTag, InspirationTag.tag_id == Tag.id)
-            .where(InspirationTag.inspiration_id.in_(insp_ids_subq))
-            .group_by(Tag.id)
-            .order_by(func.count().desc(), Tag.name.asc())
-            .limit(STYLE_PROFILE_TOP_TAGS)
-        )
-        top_tags = [
-            {"tag_id": r[0], "name": r[1], "category": r[2], "count": r[3]}
-            for r in top_result.all()
-        ]
-
-        # by_category：按标签类别聚合
-        cat_result = await db.execute(
-            select(Tag.category, func.count().label("cnt"))
-            .join(InspirationTag, InspirationTag.tag_id == Tag.id)
-            .where(InspirationTag.inspiration_id.in_(insp_ids_subq))
-            .group_by(Tag.category)
-            .order_by(func.count().desc())
-        )
-        by_category = {r[0]: r[1] for r in cat_result.all()}
-
-        # trend：按素材创建时间月分桶
-        trend_result = await db.execute(
-            select(
-                func.strftime("%Y-%m", Inspiration.created_at).label("bucket"),
-                func.count().label("cnt"),
-            )
-            .join(link_model, link_model.inspiration_id == Inspiration.id)
-            .where(link_id == person_id, Inspiration.deleted_at.is_(None))
-            .group_by("bucket")
-            .order_by("bucket")
-        )
-        trend = [{"bucket": r[0], "count": r[1]} for r in trend_result.all()]
-
-        return {"top_tags": top_tags, "by_category": by_category, "trend": trend}
-
-    async def top(self, db: AsyncSession, limit: int) -> list[dict]:
-        """按素材数倒序返回排行。"""
-        assert self.model is not None and self.link_model is not None
-        model, link_model = self.model, self.link_model
-        link_id = self._link_id_col()
-        count_subq = (
-            select(
-                link_id.label("pid"),
-                func.count(link_model.inspiration_id).label("cnt"),
-            )
-            .join(Inspiration, Inspiration.id == link_model.inspiration_id)
-            .where(Inspiration.deleted_at.is_(None))
-            .group_by(link_id)
-            .subquery()
-        )
-        result = await db.execute(
-            select(model, func.coalesce(count_subq.c.cnt, 0).label("cnt"))
-            .outerjoin(count_subq, model.id == count_subq.c.pid)
-            .order_by(func.coalesce(count_subq.c.cnt, 0).desc(), model.id.desc())
-            .limit(limit)
-        )
-        return [self._to_dict(p, cnt) for p, cnt in result.all()]
-
-    async def rating_priority(self, db: AsyncSession, limit: int = 200) -> dict:
-        """按「已评占比升序」返回有待评分图片素材的人物队列。
-
-        供「人物优先评分」页使用（类似首页随机评分，但按人物排队逐张评）：
-
-        - 只统计**图片**（``media_type=image``）且未删除的素材；
-        - 纳入所有**还有未评分图片**的人物（不设素材数门槛）；
-        - 已评 = ``rating > 0``；未评 = ``rating`` 为空或 0；
-        - 排序（升序）：已评占比 → 已评数 → 图片素材数 → id，让「最缺评分」的排在前面；
-        - ``total`` 是符合条件的人物总数（不受 ``limit`` 影响），供前端显示队列规模。
-
-        Returns:
-            ``{"items": [{blogger_id, name, platform, avatar_path, image_count,
-            rated_count, unrated_count, rating_average, coverage}], "total"}``。
-        """
-        assert self.model is not None and self.link_model is not None
-        model, link_model = self.model, self.link_model
-        link_id = self._link_id_col()
-
-        rated_expr = func.sum(case((Inspiration.rating > 0, 1), else_=0))
-        unrated_expr = func.sum(
-            case(
-                (or_(Inspiration.rating.is_(None), Inspiration.rating == 0), 1),
-                else_=0,
-            )
-        )
-        rating_sum_expr = func.sum(
-            case((Inspiration.rating > 0, Inspiration.rating), else_=0)
-        )
-        image_count_expr = func.count(Inspiration.id)
-        coverage_expr = rated_expr * 1.0 / func.nullif(image_count_expr, 0)
-
-        grouped = (
-            select(
-                model.id.label("blogger_id"),
-                model.name.label("name"),
-                model.platform.label("platform"),
-                model.avatar_path.label("avatar_path"),
-                image_count_expr.label("image_count"),
-                rated_expr.label("rated_count"),
-                unrated_expr.label("unrated_count"),
-                rating_sum_expr.label("rating_sum"),
-            )
-            .join(link_model, link_id == model.id)
-            .join(Inspiration, Inspiration.id == link_model.inspiration_id)
-            .where(
-                Inspiration.deleted_at.is_(None),
-                Inspiration.media_type == "image",
-            )
-            .group_by(
-                model.id,
-                model.name,
-                model.platform,
-                model.avatar_path,
-            )
-            .having(unrated_expr > 0)
-        )
-
-        total = (
-            await db.execute(select(func.count()).select_from(grouped.subquery()))
-        ).scalar() or 0
-
-        rows = (
-            await db.execute(
-                grouped.order_by(
-                    coverage_expr.asc(),
-                    rated_expr.asc(),
-                    image_count_expr.asc(),
-                    model.id.asc(),
-                ).limit(limit)
-            )
-        ).all()
-
-        items: list[dict] = []
-        for row in rows:
-            image_count = int(row.image_count or 0)
-            rated_count = int(row.rated_count or 0)
-            items.append(
-                {
-                    "blogger_id": row.blogger_id,
-                    "name": row.name,
-                    "platform": row.platform,
-                    "avatar_path": row.avatar_path,
-                    "image_count": image_count,
-                    "rated_count": rated_count,
-                    "unrated_count": int(row.unrated_count or 0),
-                    "rating_average": (
-                        round(float(row.rating_sum) / rated_count, 2)
-                        if rated_count
-                        else None
-                    ),
-                    "coverage": (
-                        round(rated_count / image_count, 4) if image_count else 0.0
-                    ),
-                }
-            )
-        return {"items": items, "total": int(total)}
-
-    async def ip_location_stats(self, db: AsyncSession, limit: int = 30) -> dict:
-        """按 IP 属地分组统计主体数量（空属地归入「未知」）。
-
-        供人物管理页展示属地分布（如穿搭博主的地域画像）。
-
-        返回:
-            {"total": 主体总数, "items": [{"ip_location", "count"}, ...]}
-            items 按数量降序、同名按属地排序，最多 limit 条。
-        """
-        assert self.model is not None
-        model = self.model
-        total = (await db.execute(select(func.count(model.id)))).scalar() or 0
-        result = await db.execute(
-            select(
-                func.coalesce(model.ip_location, "未知").label("ip"),
-                func.count(model.id).label("cnt"),
-            )
-            .group_by("ip")
-            .order_by(func.count(model.id).desc(), "ip")
-            .limit(limit)
-        )
-        items = [{"ip_location": r[0], "count": r[1]} for r in result.all()]
-        return {"total": total, "items": items}
-
-    async def platform_stats(self, db: AsyncSession) -> dict:
-        """按平台分组统计主体数量（人物管理页顶部统计卡片用）。
-
-        返回:
-            {"total": 主体总数, "items": [{"platform", "count"}, ...]}
-        """
-        assert self.model is not None
-        model = self.model
-        total = (await db.execute(select(func.count(model.id)))).scalar() or 0
-        result = await db.execute(
-            select(model.platform, func.count(model.id).label("cnt")).group_by(
-                model.platform
-            )
-        )
-        items = [{"platform": r[0], "count": r[1]} for r in result.all()]
-        return {"total": total, "items": items}
-
-    async def suggest(self, db: AsyncSession, name: str, limit: int = 10) -> list[dict]:
-        """按名称模糊匹配主体（用于前端选择去重）。"""
-        assert self.model is not None
-        result = await db.execute(
-            select(self.model)
-            .where(self.model.name.contains(name.strip()))
-            .order_by(self.model.name.asc())
-            .limit(limit)
-        )
-        return [self._to_dict(p) for p in result.scalars().all()]
-
     async def get_or_create(
         self,
         db: AsyncSession,
@@ -1376,17 +1104,14 @@ class PersonServiceBase:
         if not name:
             return None
         result = await db.execute(
-            select(self.model).where(
-                self.model.name == name, self.model.platform == platform
-            )
+            select(self.model).where(self.model.name == name, self.model.platform == platform)
         )
         rows = result.scalars().all()
         if len(rows) == 1:
             return rows[0]
         if len(rows) > 1:
             logger.warning(
-                f"{self.label}名 '{name}'（平台 {platform}）存在多条记录，跳过自动关联，"
-                "请调用方显式指定 ID"
+                f"{self.label}名 '{name}'（平台 {platform}）存在多条记录，跳过自动关联，请调用方显式指定 ID"
             )
             return None
         person = self.model(name=name, platform=platform, source="ai_generated")
@@ -1407,9 +1132,7 @@ class PersonServiceBase:
 
         内部兼容 wrapper：委托给批量版 link_batch。素材或主体不存在返回 None。
         """
-        result = await self.link_batch(
-            db, inspiration_id, [person_id], confidence=confidence
-        )
+        result = await self.link_batch(db, inspiration_id, [person_id], confidence=confidence)
         return result["links"][0] if result["links"] else None
 
     async def link_batch(
@@ -1441,9 +1164,7 @@ class PersonServiceBase:
             }
 
         # 一次查出所有候选主体，缺失的记入 missing_ids
-        persons_result = await db.execute(
-            select(model).where(model.id.in_(person_ids))
-        )
+        persons_result = await db.execute(select(model).where(model.id.in_(person_ids)))
         persons = {p.id: p for p in persons_result.scalars().all()}
         missing_ids = [pid for pid in person_ids if pid not in persons]
 
@@ -1462,9 +1183,7 @@ class PersonServiceBase:
             if (inspiration_id, pid) in existing_pairs:
                 skipped += 1
                 continue
-            link = link_model(
-                inspiration_id=inspiration_id, confidence=confidence
-            )
+            link = link_model(inspiration_id=inspiration_id, confidence=confidence)
             setattr(link, self.link_id_field, pid)
             # 预绑定已查到的对象，避免路由层访问 link.<entity> 时触发懒加载
             setattr(link, self.link_entity_attr, persons[pid])
@@ -1549,16 +1268,12 @@ class PersonServiceBase:
             }
 
         found_ids = set(
-            (
-                await db.execute(
-                    select(Inspiration.id).where(Inspiration.id.in_(inspiration_ids))
-                )
-            ).scalars().all()
+            (await db.execute(select(Inspiration.id).where(Inspiration.id.in_(inspiration_ids))))
+            .scalars()
+            .all()
         )
         person_id_set = set(
-            (
-                await db.execute(select(model.id).where(model.id.in_(person_ids)))
-            ).scalars().all()
+            (await db.execute(select(model.id).where(model.id.in_(person_ids)))).scalars().all()
         )
 
         existing_pairs = {
@@ -1598,12 +1313,8 @@ class PersonServiceBase:
         if new_rows:
             # 分块写入，避免 500 素材 × 50 博主一次绑定几十万个 SQL 变量
             for start in range(0, len(new_rows), 500):
-                chunk = new_rows[start:start + 500]
-                result = await db.execute(
-                    sqlite_insert(link_model)
-                    .values(chunk)
-                    .on_conflict_do_nothing()
-                )
+                chunk = new_rows[start : start + 500]
+                result = await db.execute(sqlite_insert(link_model).values(chunk).on_conflict_do_nothing())
                 inserted = result.rowcount
                 if inserted is None or inserted < 0:  # 驱动不支持 rowcount 时退回尝试数
                     inserted = len(chunk)

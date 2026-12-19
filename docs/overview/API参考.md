@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-19，共 27 个模块 / 389 个端点）。
+> **状态**：自动生成（2026-12-19，共 28 个模块 / 391 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -33,6 +33,7 @@
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
 | [scraper](#scraper) | `/api/scraper` | 62 |
 | [search](#search) | `/api/search` | 6 |
+| [spider_xhs](#spider_xhs) | `/api/spider-xhs` | 2 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
 | [ws](#ws) | `/ws` | 1 |
@@ -47,12 +48,8 @@
 | `GET` | `/api/admin/backup/status` | `backup_status` | 数据备份状态（只读）：开关/最近成功备份/历史/运行锁/日志尾部。 |
 | `GET` | `/api/admin/largest-files` | `largest_files` | 列出占用空间最大的前 N 个文件；扫描在 ``admin_stats_service``。 |
 | `GET` | `/api/admin/integrity-check` | `integrity_check` | 数据完整性检查（缺文件 / 孤立文件；可选深度校验大小与 SHA-256）；默认短 TTL 缓存。 |
-| `POST` | `/api/admin/cleanup-orphans` | `cleanup_orphan_files` | 删除所有孤立文件（磁盘上有但数据库无记录的文件）。 |
-| `POST` | `/api/admin/batch-delete` | `batch_delete` | 批量删除素材（已改造为任务队列，创建任务后返回 task_id）。 |
-| `POST` | `/api/admin/batch-unmark-ai` | `batch_unmark_ai` | 批量将疑似 AI 素材重新标记为非 AI（人工复核翻案）。 |
 | `GET` | `/api/admin/check-duplicate` | `check_duplicate` | 检查指定 SHA-256 的文件是否已存在（上传前去重）；查询在 ``inspiration_service``。 |
 | `GET` | `/api/admin/find-duplicates` | `find_duplicates` | 检测完全重复的素材（SHA-256 相同）；查询在 ``admin_stats_service``。 |
-| `POST` | `/api/admin/deduplicate` | `deduplicate_files` | 智能去重（已改造为任务队列，创建任务后返回 task_id）。 |
 | `GET` | `/api/admin/export` | `export_inspirations` | 导出全部未删除素材为 CSV（UTF-8 BOM，浏览器直接下载）；内容在 ``admin_stats_service``。 |
 | `GET` | `/api/admin/trend` | `inspiration_trend` | 按天统计新增素材数量（近 N 天）；查询在 ``admin_stats_service`` 里。 |
 | `GET` | `/api/admin/person-frequency` | `person_frequency` | 按关联素材数量降序返回人物（博主+模特合并）；查询在 ``admin_stats_service``。 |
@@ -60,9 +57,13 @@
 | `POST` | `/api/admin/near-duplicates` | `near_duplicates` | 检测视觉近似重复的图片素材（感知哈希分组），仅返回候选、不删除。 |
 | `POST` | `/api/admin/phash-backfill` | `phash_backfill` | 创建「感知哈希缓存补齐」后台任务（近似重复扫描的前置）。 |
 | `GET` | `/api/admin/vector-stats` | `vector_stats` | 向量化状态统计；查询在 ``admin_stats_service``。 |
-| `POST` | `/api/admin/vector-backfill` | `vector_backfill` | 一键为缺失向量的素材创建向量回填任务（异步，由 worker 执行）。 |
-| `POST` | `/api/admin/crop-phone-screenshots/scan` | `crop_phone_screenshots_scan` | 扫描手机图剪裁候选（只读）：手动上传竖屏截图清单 + 逐张裁剪信息，供人工确认。 |
-| `POST` | `/api/admin/crop-phone-screenshots/apply` | `crop_phone_screenshots_apply` | 按勾选确认的素材执行手机图剪裁：备份原图、裁剪替换、重建缩略图/哈希/主色调并入队向量回填。 |
+| `POST` | `/api/admin/cleanup-orphans` | `cleanup_orphan_files` | 删除所有孤立文件（磁盘上有但数据库无记录的文件）。 |
+| `POST` | `/api/admin/batch-delete` | `batch_delete` | 批量删除素材（任务队列）。 |
+| `POST` | `/api/admin/batch-unmark-ai` | `batch_unmark_ai` | 批量将疑似 AI 素材重新标记为非 AI。 |
+| `POST` | `/api/admin/deduplicate` | `deduplicate_files` | 智能去重（任务队列）。 |
+| `POST` | `/api/admin/vector-backfill` | `vector_backfill` | 一键为缺失向量的素材创建向量回填任务。 |
+| `POST` | `/api/admin/crop-phone-screenshots/scan` | `crop_phone_screenshots_scan` | 扫描手机图剪裁候选（只读）。 |
+| `POST` | `/api/admin/crop-phone-screenshots/apply` | `crop_phone_screenshots_apply` | 按勾选确认的素材执行手机图剪裁。 |
 
 ## ai_analysis
 
@@ -144,14 +145,14 @@
 | `PUT` | `/api/ai/manual-upload-auto-approve` | `set_manual_upload_auto_approve` | 设置手动上传素材是否默认免审核。 |
 | `POST` | `/api/ai/quality-check` | `batch_quality_check` | 批量审核素材（默认只审核图片，视频由配置 quality_review_include_video 控制）。 |
 | `POST` | `/api/ai/quality-recheck` | `recheck_quality` | 重新审核所有已通过（approved）的可审核素材（图片 + 按配置包含视频）。 |
-| `GET` | `/api/ai/quality-stats-by-source` | `quality_stats_by_source` | 按素材来源统计审核通过率，用于发现「哪个采集源/平台质量差」。 |
-| `POST` | `/api/ai/quality-corrections` | `create_quality_correction` | 提交一次「AI 判错了」的反馈（审查 P0 误判反馈闭环）。 |
-| `GET` | `/api/ai/quality-corrections` | `list_quality_corrections` | 分页列出误判反馈（按时间倒序）。 |
-| `GET` | `/api/ai/quality-corrections/stats` | `quality_correction_stats` | 误判反馈统计：按错误类型与「原判定→纠正」方向分组。 |
-| `GET` | `/api/ai/quality-export.csv` | `export_quality_csv` | 导出质量审核结果 CSV（上限 10000 条，按审核时间倒序）。 |
-| `GET` | `/api/ai/quality-prompt-ab` | `quality_prompt_ab` | 按 prompt 指纹对比审核结果，回答「换 prompt 后通过率是不是变了」。 |
-| `GET` | `/api/ai/quality-gray` | `quality_gray` | 列出「灰区」素材供**人工优先复审**：初筛器最没把握的那批。 |
-| `GET` | `/api/ai/quality-stats` | `quality_stats` | 质量审核统计：待审核/已通过/已拒绝数量及通过率（图片 + 视频；视频按采样帧审核）。 |
+| `GET` | `/api/ai/quality-stats-by-source` | `quality_stats_by_source` | 按素材来源统计审核通过率。 |
+| `POST` | `/api/ai/quality-corrections` | `create_quality_correction` | 提交误判反馈。 |
+| `GET` | `/api/ai/quality-corrections` | `list_quality_corrections` | 分页列出误判反馈。 |
+| `GET` | `/api/ai/quality-corrections/stats` | `quality_correction_stats` | 误判反馈统计。 |
+| `GET` | `/api/ai/quality-export.csv` | `export_quality_csv` | 导出质量审核结果 CSV。 |
+| `GET` | `/api/ai/quality-prompt-ab` | `quality_prompt_ab` | 按 prompt 指纹对比审核结果。 |
+| `GET` | `/api/ai/quality-gray` | `quality_gray` | 列出灰区素材。 |
+| `GET` | `/api/ai/quality-stats` | `quality_stats` | 质量审核统计。 |
 
 ## ai_reset
 
@@ -304,10 +305,10 @@
 | 方法 | 路径 | 函数 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/favorites/views` | `favorites_views` | 收藏智能视图列表（四个固定视图 + 实时计数）。 |
-| `GET` | `/api/favorites/views/{key}` | `favorites_view_items` | 分页获取某个收藏智能视图的素材（按收藏时间倒序、id 兜底）。 |
-| `GET` | `/api/favorites/cleanup` | `favorites_cleanup` | 收藏整理工作台数据（P1，2026-11-19）。 |
-| `GET` | `/api/favorites/overview` | `favorites_overview` | 收藏中心概览：总数 / 近 7 天新增 / 未评分 / 未整理 / 最近收藏。 |
-| `GET` | `/api/favorites/history` | `favorites_history` | 最近收藏/取消事件流水（按事件时间倒序，最多 ``limit`` 条）。 |
+| `GET` | `/api/favorites/views/{key}` | `favorites_view_items` | 分页获取某个收藏智能视图的素材。 |
+| `GET` | `/api/favorites/cleanup` | `favorites_cleanup` | 收藏整理工作台数据。 |
+| `GET` | `/api/favorites/overview` | `favorites_overview` | 收藏中心概览。 |
+| `GET` | `/api/favorites/history` | `favorites_history` | 最近收藏/取消事件流水。 |
 
 ## files
 
@@ -479,8 +480,8 @@
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/restore` | `f2_task_results_restore` | 还原本批已在垃圾桶的素材（逐条复用单条恢复逻辑，单条失败不影响其余）。 |
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/delete` | `f2_task_results_delete` | 彻底删除本批素材（不可恢复）：创建 batch_delete 任务，由 worker 执行。 |
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/register-bloggers` | `f2_task_results_register_bloggers` | 把本批未绑定博主的来源作者补登记为抖音博主并绑定素材（幂等，可重复点）。 |
-| `PUT` | `/api/scraper/f2-auto` | `set_f2_auto` | 开关 f2 每日自动获取素材（f2 增量下载 → 去重 → 入库）。 |
-| `POST` | `/api/scraper/f2-auto/repair` | `repair_f2_auto` | 检测并修复「每日自动获取」的配置漂移。 |
+| `PUT` | `/api/scraper/f2-auto` | `set_f2_auto` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
+| `POST` | `/api/scraper/f2-auto/repair` | `repair_f2_auto` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
 | `GET` | `/api/scraper/f2-schedules` | `list_f2_schedules` | 列出 f2 按博主独立排期（每个博主最多一条）。 |
 | `POST` | `/api/scraper/f2-schedules` | `create_f2_schedule` | 为一条已登记 f2 博主创建独立排期。 |
 | `PATCH` | `/api/scraper/f2-schedules/{schedule_id}` | `update_f2_schedule` | 更新 f2 博主排期的间隔/日期窗口/启用状态。 |
@@ -494,10 +495,10 @@
 | `DELETE` | `/api/scraper/xhs-author-schedules/{schedule_id}` | `delete_xhs_author_schedule` | 删除小红书博主自动采集排期（不影响博主与已入库素材）。 |
 | `POST` | `/api/scraper/xhs-author-schedules/{schedule_id}/run` | `run_xhs_author_schedule_now` | 立即为某个小红书博主创建一次按博主采集任务。 |
 | `POST` | `/api/scraper/xhs-author-schedules/fetch-all-history` | `fetch_all_xhs_author_history` | 为全部已登记小红书博主创建一个全量历史采集任务。 |
-| `POST` | `/api/scraper/xhs-follow-sync` | `create_xhs_follow_sync` | 提交「同步我的小红书关注列表」后台任务。 |
+| `POST` | `/api/scraper/xhs-follow-sync` | `create_xhs_follow_sync` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
 | `PUT` | `/api/scraper/f2-like-user` | `set_f2_like_user` | 保存「我的喜欢」用的主页链接。 |
 | `PUT` | `/api/scraper/f2-like-max-counts` | `set_f2_like_max_counts` | 保存「我的喜欢」每次最多翻多少条点赞作品。 |
-| `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 采集话题标签存档：详情页提取的 #话题 按平台隔离统计。 |
+| `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
 | `GET` | `/api/scraper/stats` | `scraper_stats` | 采集任务统计看板：近 N 天的总量/成功率/按平台与按日分布。 |
 | `GET` | `/api/scraper/collection-roi` | `collection_roi` | 采集 ROI 漏斗：按关键词 / 博主拆解「采集量 → 入库量 → 质量合格率」。 |
 | `GET` | `/api/scraper/cdp-check/{port}` | `check_cdp_endpoint` | 检查指定端口的 Chrome 调试连接是否就绪。 |
@@ -539,6 +540,15 @@
 | `GET` | `/api/search/similar/{inspiration_id}` | `similar_inspirations` | 根据图像向量 + 标签匹配加权排序寻找相似素材。 |
 | `GET` | `/api/search/suggestions` | `search_suggestions` | 根据输入前缀返回匹配的标签名建议；查询在 ``search_suggest_service``。 |
 | `GET` | `/api/search/tag-cooccurrence` | `tag_cooccurrence` | 与指定标签常一起出现的其他标签；查询在 ``search_suggest_service``。 |
+
+## spider_xhs
+
+前缀：`/api/spider-xhs`
+
+| 方法 | 路径 | 函数 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/spider-xhs/status` | `spider_xhs_status` | 返回 Spider_XHS 外部环境就绪状态与不可用原因。 |
+| `POST` | `/api/spider-xhs/fetch` | `create_spider_xhs_fetch` | 创建 Spider_XHS 采集任务（异步入队，由 worker 执行）。 |
 
 ## tags
 
@@ -597,15 +607,15 @@
 | 方法 | 路径 | 函数 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/tasks` | `list_tasks` | 分页查询任务列表，可按状态 / 类型筛选。 |
-| `GET` | `/api/tasks/unified` | `list_unified_tasks` | 任务中心统一列表：服务端聚合任务队列与采集任务，并完成筛选/排序/分页。 |
+| `GET` | `/api/tasks/unified` | `list_unified_tasks` | 任务中心统一列表：服务端聚合任务队列与采集任务。 |
 | `GET` | `/api/tasks/types` | `get_task_types` | 返回任务类型与可暂停/可取消/GPU 互斥契约。 |
-| `GET` | `/api/tasks/{task_id}/result` | `get_task_result` | 返回任务完整 result（大字段按需加载；列表/详情默认不再返回）。 |
-| `GET` | `/api/tasks/{task_id}` | `get_task` | 查询单个任务状态（供前端轮询进度）。 |
-| `GET` | `/api/tasks/{task_id}/runs` | `list_task_runs` | 查询任务的运行台账：每次执行尝试一行（含重试），按开始时间升序。 |
-| `POST` | `/api/tasks/{task_id}/cancel` | `cancel_task` | 取消任务： |
-| `POST` | `/api/tasks/{task_id}/pause` | `pause_task` | 暂停任务（tag_network_analyze / batch_analyze / multi_analyze / quality_check / |
-| `POST` | `/api/tasks/{task_id}/resume` | `resume_task` | 恢复任务（tag_network_analyze / batch_analyze / multi_analyze / quality_check / |
-| `DELETE` | `/api/tasks/{task_id}` | `delete_task` | 删除任务记录：终态（success/failed/cancelled）、暂停（paused）与「僵尸 running」可物理删除。 |
+| `GET` | `/api/tasks/{task_id}/result` | `get_task_result` | 返回任务完整 result。 |
+| `GET` | `/api/tasks/{task_id}` | `get_task` | 查询单个任务状态。 |
+| `GET` | `/api/tasks/{task_id}/runs` | `list_task_runs` | 查询任务的运行台账。 |
+| `POST` | `/api/tasks/{task_id}/cancel` | `cancel_task` | 取消任务。 |
+| `POST` | `/api/tasks/{task_id}/pause` | `pause_task` | 暂停任务。 |
+| `POST` | `/api/tasks/{task_id}/resume` | `resume_task` | 恢复任务。 |
+| `DELETE` | `/api/tasks/{task_id}` | `delete_task` | 删除任务记录。 |
 
 ## ws
 

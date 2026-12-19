@@ -6,9 +6,13 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import { useInspirationsStore } from '@/stores/inspirations'
-import { addTagsToInspiration, analyzeInspiration } from '@/api/inspirations'
+import {
+  addTagsToInspiration,
+  analyzeInspiration,
+  importInspirationFromUrl,
+} from '@/api/inspirations'
+import { checkDuplicateHash } from '@/api/admin'
 import { bloggersApi, type PersonBrief } from '@/api/persons'
-import apiClient from '@/api/client'
 import type { UploadQueueItem } from '@/types/upload'
 import { useUploadPrefs } from '@/composables/useUploadPrefs'
 import { useRecentUploads } from '@/composables/useRecentUploads'
@@ -183,8 +187,7 @@ async function checkDuplicate(file: File): Promise<boolean> {
   if (_dedupHashes.has(hash)) return true
   _dedupHashes.add(hash) // 记录已检测哈希，同批队列内直接拦截重复文件
   try {
-    const { data } = await apiClient.get('/admin/check-duplicate', { params: { hash } })
-    if (data.exists) return true
+    if (await checkDuplicateHash(hash)) return true
   } catch {
     /* 忽略 */
   }
@@ -336,7 +339,12 @@ async function importFromUrl() {
       .split(',')
       .map((t) => t.trim())
       .filter(Boolean)
-    const { data } = await apiClient.post('/inspirations/from-url', {
+    const data = await importInspirationFromUrl<{
+      id: string
+      thumbnail_path: string | null
+      file_path: string
+      media_type: string
+    }>({
       url,
       source_author: sourceAuthor.value.trim() || undefined,
       tags,

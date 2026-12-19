@@ -143,6 +143,7 @@ const STUBS = {
   F2ImportCard: true,
   F2LikeCard: true,
   F2TaskHistory: true,
+  SpiderXhsCard: true,
   ScraperTaskForm: true,
   ScraperTaskTable: true,
   ScraperLogViewer: true,
@@ -231,6 +232,8 @@ describe('ScraperView 编排', () => {
   })
 
   it('任务创建成功后刷新列表并启动轮询', async () => {
+    // CDP 表单在首次切到「CDP 浏览器通道」时挂载（这里直接从持久化通道进入）
+    localStorage.setItem('scraper-active-channel', 'cdp')
     const wrapper = mountView()
     await flushPromises()
     mocks.refreshTasks.mockClear()
@@ -243,6 +246,69 @@ describe('ScraperView 编排', () => {
     await flushPromises()
     expect(mocks.refreshTasks).toHaveBeenCalled()
     expect(mocks.startPollIfNeeded).toHaveBeenCalled()
+  })
+
+  it('通道切换：默认抖音 f2，可切到 Spider_XHS / CDP 并持久化', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(false)
+
+    const tabs = wrapper.findAll('.channel-tab')
+    expect(tabs.length).toBe(3)
+    expect(tabs[0].classes()).toContain('is-active')
+    await tabs[1].trigger('click')
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(true)
+    expect(tabs[1].classes()).toContain('is-active')
+    expect(tabs[0].classes()).not.toContain('is-active')
+    expect(localStorage.getItem('scraper-active-channel')).toBe('spider')
+
+    await tabs[2].trigger('click')
+    expect(wrapper.findComponent({ name: 'ScraperTaskForm' }).exists()).toBe(true)
+    expect(tabs[2].classes()).toContain('is-active')
+    expect(localStorage.getItem('scraper-active-channel')).toBe('cdp')
+  })
+
+  it('通道切走后保留已挂载组件与表单状态', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const tabs = wrapper.findAll('.channel-tab')
+    await tabs[1].trigger('click')
+    await tabs[2].trigger('click')
+    await tabs[0].trigger('click')
+
+    // 已访问的三个通道组件都不会被销毁，只通过 v-show 隐藏
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'ScraperTaskForm' }).exists()).toBe(true)
+    expect(wrapper.find('[data-channel="spider"]').attributes('style')).toContain('display: none')
+    expect(wrapper.find('[data-channel="cdp"]').attributes('style')).toContain('display: none')
+    expect(wrapper.find('[data-channel="f2"]').attributes('style') || '').not.toContain(
+      'display: none',
+    )
+  })
+
+  it('非法的持久化通道值回退到抖音 f2', async () => {
+    localStorage.setItem('scraper-active-channel', 'unknown-channel')
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(false)
+  })
+
+  it('从 localStorage 恢复 Spider_XHS 通道并只挂载当前通道', async () => {
+    localStorage.setItem('scraper-active-channel', 'spider')
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(false)
+    const tabs = wrapper.findAll('.channel-tab')
+    expect(tabs[1].attributes('aria-selected')).toBe('true')
+    expect(tabs[0].attributes('aria-selected')).toBe('false')
   })
 
   it('离开页面时停止轮询（避免定时器泄漏）', async () => {

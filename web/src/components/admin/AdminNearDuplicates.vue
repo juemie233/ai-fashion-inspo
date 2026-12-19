@@ -22,6 +22,13 @@ import {
   collectIdsToDelete,
   collectIdsToDeleteByKeeper,
   dropSubmittedFiles,
+  favoriteLabel,
+  formatNearDupTime,
+  isEditableTarget,
+  nearDupDecisionLabel,
+  nearDupDisplayFileMeta,
+  nearDupFileUrl,
+  nearDupGroupKey,
   nearDupScopeLabel,
   type DupDecision,
 } from '@/utils/nearDup'
@@ -60,18 +67,6 @@ const limitOptions = [
 
 const groups = computed(() => result.value?.groups ?? [])
 
-/**
- * 组的稳定键：`keeper_id` + 组内文件 id 排序串。
- *
- * 决策 Map 不能拿 NearDuplicateGroup 对象引用当键：重新扫描/列表重排会生成新对象，
- * 引用一换决定就全丢（用户已选过的组又变回未决定）。用组内容算键，只要这一组的
- * 素材集合没变，重扫/重排后仍指向同一组。
- */
-function groupKey(group: NearDuplicateGroup): string {
-  const ids = group.files.map((f) => f.id).sort()
-  return `${group.keeper_id}:${ids.join(',')}`
-}
-
 // ── 弹窗逐组对比状态 ──
 const showDupModal = ref(false)
 /** 待处理的重复组队列（按扫描结果顺序） */
@@ -102,7 +97,7 @@ const currentGroup = computed<NearDuplicateGroup | null>(
 /** 当前组的稳定键（未选中组为 null） */
 const currentGroupKey = computed<string | null>(() => {
   const group = currentGroup.value
-  return group ? groupKey(group) : null
+  return group ? nearDupGroupKey(group) : null
 })
 /** 当前组左边素材（组内第一张，评分最高者） */
 const leftFile = computed<NearDuplicateFile | null>(() => currentGroup.value?.files[0] ?? null)
@@ -132,7 +127,7 @@ const currentKeeperLabel = computed<string>(() => {
 const deletingIds = computed<Set<string>>(() => {
   const ids = new Set<string>()
   for (const g of dupGroups.value) {
-    const key = groupKey(g)
+    const key = nearDupGroupKey(g)
     const keeperId = dupKeepers.value.get(key)
     if (keeperId) {
       for (const id of collectIdsToDeleteByKeeper(g, keeperId)) ids.add(id)
@@ -150,7 +145,7 @@ const deleteCount = computed(() => deletingIds.value.size)
 const decidedCount = computed(
   () =>
     dupGroups.value.filter(
-      (g) => dupDecisions.value.has(groupKey(g)) || dupKeepers.value.has(groupKey(g)),
+      (g) => dupDecisions.value.has(nearDupGroupKey(g)) || dupKeepers.value.has(nearDupGroupKey(g)),
     ).length,
 )
 /**
@@ -289,7 +284,7 @@ function openDupModal() {
   dupGroups.value = [...groups.value]
   // 重扫/重排可能替换组对象：只保留仍存在于本次候选里的稳定键决策，
   // 同一组（素材集合不变）继续沿用用户已做的选择，新组则从未决定开始。
-  const keys = new Set(dupGroups.value.map(groupKey))
+  const keys = new Set(dupGroups.value.map(nearDupGroupKey))
   const pruneMap = <T,>(map: Map<string, T>): Map<string, T> =>
     new Map([...map].filter(([key]) => keys.has(key)))
   dupDecisions.value = pruneMap(dupDecisions.value)
@@ -376,13 +371,6 @@ function goNext() {
   decisionLocked.value = false
 }
 
-/** 决策的中文名（用于「本组已选：…」提示） */
-function decisionLabel(decision: DupDecision): string {
-  if (decision === 'keep-left') return '保留左边'
-  if (decision === 'keep-right') return '保留右边'
-  return '都保留（跳过本组）'
-}
-
 /** 指定保留组内某一张：其余全部删除（适用于组内 >2 张时选择任意一张） */
 function decideKeeper(keeperId: string) {
   const g = currentGroup.value
@@ -452,8 +440,8 @@ async function deleteBoth() {
     dupGroups.value = replaceGroup(dupGroups.value)
     if (result.value) result.value.groups = replaceGroup(result.value.groups)
     // 组内容已变化：旧稳定键（以及新组的键）上的决策/保留者一律作废，避免套用到新素材对上
-    const oldKey = groupKey(g)
-    const nextKey = nextGroup ? groupKey(nextGroup) : null
+    const oldKey = nearDupGroupKey(g)
+    const nextKey = nextGroup ? nearDupGroupKey(nextGroup) : null
     const nextDecisions = new Map(dupDecisions.value)
     nextDecisions.delete(oldKey)
     if (nextKey) nextDecisions.delete(nextKey)
@@ -599,35 +587,6 @@ const pairDeleteContent = computed<string>(() => {
   return `当前两张中有 ${favorites.length} 个已收藏素材（★ 已收藏）。继续会物理删除收藏素材（文件与记录不可恢复），确定继续？`
 })
 
-function fileUrl(f: NearDuplicateFile): string {
-  return getFileUrl(f.thumbnail_path || f.file_path)
-}
-
-/** 接口可能补带的展示字段（宽高/标签/评分）；旧后端没有时按 -- 展示 */
-type FileDisplayExtra = {
-  width?: unknown
-  height?: unknown
-  tags?: unknown
-  tag_count?: unknown
-  rating?: unknown
-}
-
-/** 缩略图条带每张的辅助信息：宽×高 · 标签数 · 评分（缺失显示 --） */
-function displayFileMeta(file: NearDuplicateFile): string {
-  const extra = file as NearDuplicateFile & FileDisplayExtra
-  const width = typeof extra.width === 'number' ? extra.width : null
-  const height = typeof extra.height === 'number' ? extra.height : null
-  const dimensions = width !== null && height !== null ? `${width}×${height}` : '--'
-  const tagCount = Array.isArray(extra.tags)
-    ? extra.tags.length
-    : typeof extra.tag_count === 'number'
-      ? extra.tag_count
-      : null
-  const tags = tagCount !== null ? `${tagCount} 个标签` : '--'
-  const rating = typeof extra.rating === 'number' ? `${extra.rating} 星` : '--'
-  return `${dimensions} · ${tags} · ${rating}`
-}
-
 // ── 下一组缩略图预加载（当前组变化时只预取前两张，卸载清理引用）──
 
 let preloadedImages: HTMLImageElement[] = []
@@ -657,12 +616,6 @@ watch([showDupModal, dupIndex, () => dupGroups.value.length], () => {
 })
 
 // ── 键盘快捷键：弹窗打开且焦点不在输入控件时生效 ──
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
-}
 
 function handleGlobalKeydown(event: KeyboardEvent): void {
   if (!showDupModal.value) return
@@ -704,20 +657,6 @@ onBeforeUnmount(() => {
   clearDecisionTimer()
   clearPreloadedThumbnails()
 })
-
-/** 上传时间展示：MM-DD HH:mm（无时间返回 '-'） */
-function fmtTime(iso: string | null): string {
-  if (!iso) return '-'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '-'
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-/** 收藏标记展示 */
-function favoriteLabel(f: NearDuplicateFile): string {
-  return f.is_favorite ? '★ 已收藏' : ''
-}
 </script>
 
 <template>
@@ -838,7 +777,7 @@ function favoriteLabel(f: NearDuplicateFile): string {
         {{ currentGroup?.files.length ?? 0 }} 张近似重复
         <a-tag color="arcoblue" size="small" class="dup-tag-gap">建议保留：{{ keeperHint }}</a-tag>
         <a-tag v-if="currentDecision" color="green" size="small" class="dup-tag-gap">
-          本组已选：{{ decisionLabel(currentDecision) }}（可改）
+          本组已选：{{ nearDupDecisionLabel(currentDecision) }}（可改）
         </a-tag>
         <a-tag v-else-if="currentKeeperId" color="green" size="small" class="dup-tag-gap">
           本组已选：{{ currentKeeperLabel }}（删除其余）
@@ -857,7 +796,7 @@ function favoriteLabel(f: NearDuplicateFile): string {
             <img :src="getFileUrl(leftFile.file_path)" :alt="`候选素材 ${leftFile.id}`" />
           </div>
           <div class="dup-side-meta" v-if="leftFile">
-            ID {{ leftFile.id.slice(0, 8) }} · 上传 {{ fmtTime(leftFile.created_at)
+            ID {{ leftFile.id.slice(0, 8) }} · 上传 {{ formatNearDupTime(leftFile.created_at)
             }}<template v-if="favoriteLabel(leftFile)">{{ favoriteLabel(leftFile) }}</template>
             <br />
             {{ formatSize(leftFile.size_bytes) }}
@@ -873,7 +812,7 @@ function favoriteLabel(f: NearDuplicateFile): string {
             <img :src="getFileUrl(rightFile.file_path)" :alt="`候选素材 ${rightFile.id}`" />
           </div>
           <div class="dup-side-meta" v-if="rightFile">
-            ID {{ rightFile.id.slice(0, 8) }} · 上传 {{ fmtTime(rightFile.created_at)
+            ID {{ rightFile.id.slice(0, 8) }} · 上传 {{ formatNearDupTime(rightFile.created_at)
             }}<template v-if="favoriteLabel(rightFile)">{{ favoriteLabel(rightFile) }}</template>
             <br />
             {{ formatSize(rightFile.size_bytes) }}
@@ -899,11 +838,11 @@ function favoriteLabel(f: NearDuplicateFile): string {
             :title="`保留这张，删除其余 ${currentGroup.files.length - 1} 张`"
             @click="decideKeeper(file.id)"
           >
-            <img :src="fileUrl(file)" :alt="`候选素材 ${file.id}`" loading="lazy" />
+            <img :src="nearDupFileUrl(file)" :alt="`候选素材 ${file.id}`" loading="lazy" />
             <span v-if="currentGroup.keeper_id === file.id" class="dup-all-suggest">建议</span>
             <span v-if="currentKeeperId === file.id" class="dup-all-keeper">保留</span>
             <span v-if="favoriteLabel(file)" class="dup-all-fav">★</span>
-            <span class="dup-all-meta">{{ displayFileMeta(file) }}</span>
+            <span class="dup-all-meta">{{ nearDupDisplayFileMeta(file) }}</span>
           </button>
         </div>
       </div>
@@ -1048,224 +987,4 @@ function favoriteLabel(f: NearDuplicateFile): string {
   </a-modal>
 </template>
 
-<style scoped>
-/* 页内重复使用的布局属性收进类，避免模板散落 inline style */
-.near-dup-card {
-  margin-bottom: 24px;
-}
-.dup-tag-gap {
-  margin-left: 8px;
-}
-.dup-result {
-  margin: 8px 0;
-}
-.dup-center-actions {
-  display: flex;
-  justify-content: center;
-  width: 100%;
-}
-
-/* 逐组步骤提示 */
-.dup-step {
-  margin-bottom: 12px;
-  font-weight: 600;
-  color: var(--color-text-1);
-}
-
-/* 左右对比布局：等宽两列 + 中间 VS */
-.dup-compare {
-  display: flex;
-  align-items: stretch;
-  gap: 12px;
-}
-
-.dup-side {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.dup-side-label {
-  text-align: center;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-text-2);
-  margin-bottom: 8px;
-}
-
-/* 图片容器：高度 ≥70vh，图片等比完整显示（不裁切） */
-.dup-img-wrap {
-  height: 70vh;
-  height: 70dvh;
-  min-height: 420px;
-  background: #111;
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.dup-img-wrap img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  display: block;
-}
-
-.dup-side-meta {
-  margin-top: 8px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--color-text-3);
-  line-height: 1.6;
-}
-
-.dup-vs {
-  align-self: center;
-  font-weight: 800;
-  color: var(--color-text-4);
-  font-size: 18px;
-  padding: 0 2px;
-  flex-shrink: 0;
-}
-
-.dup-hint {
-  margin: 12px 0 0;
-  font-size: 12px;
-  color: var(--color-text-3);
-  line-height: 1.8;
-}
-
-.dup-actions {
-  display: flex;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 14px;
-}
-
-.dup-progress {
-  text-align: center;
-  font-size: 12px;
-  color: var(--color-text-3);
-  margin-top: 12px;
-}
-
-/* 组内全部素材条带：避免用户只看到前两张就决定其余未展示素材的命运 */
-.dup-all {
-  margin-top: 12px;
-}
-.dup-all-title {
-  font-size: 12px;
-  color: var(--color-text-2);
-  margin-bottom: 6px;
-}
-.dup-all-strip {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-.dup-all-item {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  flex: 0 0 112px;
-  width: 112px;
-  height: 112px;
-  padding: 0;
-  border: 2px solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--sheet-2);
-  cursor: pointer;
-  overflow: hidden;
-}
-.dup-all-item img {
-  width: 100%;
-  height: 86px;
-  flex: 0 0 86px;
-  object-fit: cover;
-  display: block;
-}
-/* 宽×高 / 标签数 / 评分：帮用户判断保留哪张 */
-.dup-all-meta {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 2px;
-  font-size: 10px;
-  color: var(--ink-2);
-  background: var(--sheet);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dup-all-item.is-keeper {
-  border-color: var(--danger-6);
-}
-.dup-all-item.is-suggested {
-  box-shadow: inset 0 0 0 2px rgb(var(--warning-6));
-}
-.dup-all-suggest {
-  position: absolute;
-  right: 2px;
-  top: 2px;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: rgb(var(--warning-6));
-  color: #fff;
-  font-size: 10px;
-  line-height: 16px;
-}
-.dup-all-keeper {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 22px;
-  background: var(--danger-6);
-  color: #fff;
-  font-size: 11px;
-  line-height: 18px;
-  text-align: center;
-}
-.dup-all-fav {
-  position: absolute;
-  left: 4px;
-  top: 2px;
-  color: var(--seal);
-  font-size: 14px;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-}
-.dup-exit-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-/* 收藏素材确认：列出涉及素材的 ID 前缀，提醒这些会被物理删除 */
-.dup-favorite-list {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: rgb(var(--danger-6));
-  word-break: break-all;
-}
-
-@media (max-width: 767px) {
-  .dup-compare {
-    flex-direction: column;
-  }
-  .dup-vs {
-    align-self: center;
-  }
-  .dup-img-wrap {
-    height: 45dvh;
-    min-height: 240px;
-  }
-  .dup-actions {
-    flex-wrap: wrap;
-  }
-}
-</style>
+<style scoped src="./AdminNearDuplicates.css"></style>

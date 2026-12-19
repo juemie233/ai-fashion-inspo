@@ -226,14 +226,24 @@ export default function CaptureScreen() {
       <ScreenHeader
         title="采集"
         right={
-          <IconButton
-            name="logo-tiktok"
-            size={theme.icon.md}
-            color={theme.color.brandText}
-            onPress={() => router.push('/scrape/f2')}
-            accessibilityLabel="抖音采集"
-            testID="scrape-f2-entry"
-          />
+          <View style={styles.headerActions}>
+            <IconButton
+              name="logo-tiktok"
+              size={theme.icon.md}
+              color={theme.color.brandText}
+              onPress={() => router.push('/scrape/f2')}
+              accessibilityLabel="抖音采集"
+              testID="scrape-f2-entry"
+            />
+            <IconButton
+              name="book-outline"
+              size={theme.icon.md}
+              color={theme.color.brandText}
+              onPress={() => router.push('/scrape/xhs')}
+              accessibilityLabel="小红书采集"
+              testID="scrape-xhs-entry"
+            />
+          </View>
         }
       />
 
@@ -277,6 +287,13 @@ export default function CaptureScreen() {
             variant="ghost"
             onPress={() => router.push('/scrape/f2')}
             testID="scrape-f2-entry-empty"
+          />
+          <Button
+            title="小红书采集"
+            icon="book-outline"
+            variant="ghost"
+            onPress={() => router.push('/scrape/xhs')}
+            testID="scrape-xhs-entry-empty"
           />
         </View>
       ) : (
@@ -453,6 +470,7 @@ export default function CaptureScreen() {
 const makeStyles = (t: Theme) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: t.color.bgPage },
+    headerActions: { flexDirection: 'row', alignItems: 'center', gap: t.space.xs },
     emptyArea: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: t.space.md },
     grid: { padding: t.space.md, gap: t.space.xs },
     gridRow: { gap: t.space.xs },

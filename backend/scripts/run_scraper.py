@@ -29,6 +29,15 @@
 
 # ── 模块导入 ──
 # 抖音函数由 scraper_douyin 提供（常量已在 scraper_common 中统一）
+from .run_scraper_helpers import (
+    SearchPlan as SearchPlan,
+    TaskConfig as TaskConfig,
+    build_search_plan,
+    diagnose_empty_result,
+    format_funnel_summary,
+    parse_task_config,
+    run_blogger_batch,
+)
 from .scraper_common import (
     utcnow,
     _rdsleep,
@@ -54,12 +63,10 @@ from .scraper_douyin import (
 )
 
 import argparse
-from dataclasses import dataclass, field
 import json
 import random
 import sqlite3 as _sqlite3
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -75,6 +82,7 @@ from app.models.scraper import ScraperTask
 # 仅在作为主脚本执行时包装：本文件会被测试通过 importlib 导入以验证纯函数，
 # 此时不能触碰宿主进程的标准流（否则破坏 pytest 捕获）。
 import io
+
 if __name__ == "__main__":
     try:
         sys.stdout = io.TextIOWrapper(
@@ -120,9 +128,7 @@ def _update_task_sync(task_id: int, fields: dict) -> None:
 
 def _load_existing_xhs_source_urls() -> set[str]:
     """读取已入库的 token-free 小红书详情源地址，用于跳过重复详情请求。"""
-    conn = _sqlite3.connect(
-        f"file:{Path(settings.db_file_path).as_posix()}?mode=ro", uri=True
-    )
+    conn = _sqlite3.connect(f"file:{Path(settings.db_file_path).as_posix()}?mode=ro", uri=True)
     try:
         rows = conn.execute(
             "SELECT DISTINCT source_url FROM inspirations "
@@ -135,302 +141,6 @@ def _load_existing_xhs_source_urls() -> set[str]:
         return set()
     finally:
         conn.close()
-
-
-@dataclass(frozen=True)
-class TaskConfig:
-    """采集任务的配置快照（从 ``scraper_tasks.config`` JSON 解析出来的最小集合）。
-
-    单独建模的原因：这段解析原本内联在 700+ 行的 ``run_scraper_sync`` 里，校验失败
-    只靠 print + return，既测不到也看不清「缺什么会退出」。抽出来后可单测，
-    且错误文案（前端/日志都在看）保持一字不改。
-    """
-
-    keywords: list[str]
-    max_count: int
-    platform: str
-    is_blogger: bool
-    blogger_id: int | None
-    bloggers: list[dict] = field(default_factory=list)
-    fetch_all_history: bool = False
-
-
-def parse_task_config(config: dict, platform: str) -> TaskConfig:
-    """解析采集配置并做最小校验（不合法直接抛 ``ValueError``，文案面向用户）。
-
-    Args:
-        config: ``scraper_tasks.config`` 解析出的 dict（可能为空）。
-        platform: 任务平台（``xiaohongshu`` / ``douyin``）。
-
-    Returns:
-        :class:`TaskConfig`。
-
-    Raises:
-        ValueError: 按博主采集缺 ``blogger_id``，或搜索采集没有关键词。
-    """
-    keywords = [k.strip() for k in config.get("keywords", []) if k.strip()]
-    max_count = int(config.get("max_count", 50))
-    # 采集模式：search 关键词搜索（默认）| user 单个博主 | user_batch 批量博主
-    mode = config.get("collect_mode") or config.get("mode") or "search"
-    is_blogger = mode in ("user", "user_batch")
-    blogger_id: int | None = None
-    bloggers: list[dict] = []
-    if is_blogger:
-        if mode == "user_batch":
-            if platform != "xiaohongshu":
-                raise ValueError("批量按博主采集当前仅支持小红书")
-            raw_bloggers = config.get("bloggers")
-            if not isinstance(raw_bloggers, list) or not raw_bloggers:
-                raise ValueError("批量按博主采集缺少 bloggers")
-            for item in raw_bloggers:
-                if not isinstance(item, dict):
-                    raise ValueError("批量按博主采集配置格式不正确")
-                raw_bid = item.get("blogger_id")
-                profile_url = str(item.get("profile_url") or "").strip()
-                uid = str(item.get("platform_user_id") or "").strip()
-                if not raw_bid:
-                    raise ValueError("批量按博主采集缺少 blogger_id")
-                if not profile_url and not uid:
-                    raise ValueError("批量按博主采集缺少主页信息（profile_url / 平台用户 ID）")
-                bloggers.append(
-                    {
-                        "blogger_id": int(raw_bid),
-                        "profile_url": profile_url,
-                        "platform_user_id": uid,
-                    }
-                )
-        else:
-            raw_bid = config.get("blogger_id")
-            if not raw_bid:
-                raise ValueError("按博主采集缺少 blogger_id")
-            blogger_id = int(raw_bid)
-    if not keywords and not is_blogger:
-        raise ValueError("无关键词")
-    return TaskConfig(
-        keywords=keywords,
-        max_count=max_count,
-        platform=platform,
-        is_blogger=is_blogger,
-        blogger_id=blogger_id,
-        bloggers=bloggers,
-        fetch_all_history=bool(config.get("fetch_all_history")),
-    )
-
-
-def format_funnel_summary(
-    *,
-    items_found: int,
-    skipped_existing: int,
-    skipped_content_dup: int,
-    skipped_non200: int,
-    skipped_network: int,
-    skipped_video: int,
-    items_added: int,
-) -> str:
-    """把采集漏斗渲染成定宽文本框（纯函数：可单测，也避免报告里数字与统计脱节）。"""
-    return "\n".join(
-        (
-            "",
-            "  ╔══════════════════════════════════════════",
-            "  ║ 采集漏斗汇总",
-            "  ╠══════════════════════════════════════════",
-            f"  ║ 搜索提取总数:   {items_found}",
-            f"  ║ 跨次已存在:     {skipped_existing}",
-            f"  ║ 内容MD5重复:    {skipped_content_dup}",
-            f"  ║ HTTP 非 200:    {skipped_non200}",
-            f"  ║ 网络失败:       {skipped_network}",
-            f"  ║ 视频跳过:       {skipped_video}",
-            f"  ║ ★ 最终入库:     {items_added}",
-            "  ╚══════════════════════════════════════════",
-        )
-    )
-
-
-@dataclass(frozen=True)
-class SearchPlan:
-    """一次采集的执行计划（关键词 × 排序）与断点计数。
-
-    ``resumed`` 只用于日志：告诉用户「这是接着上次跑的」，不参与任何逻辑判断，
-    避免把「是否恢复」混进计划本身。
-    """
-
-    plan: list[dict]
-    done: int
-    items_found: int
-    items_added: int
-    resumed: bool = False
-
-
-def build_search_plan(
-    *,
-    keywords: list[str],
-    platform: str,
-    config: dict,
-    is_blogger: bool,
-    resume: dict | None,
-) -> SearchPlan:
-    """构建（或从 resume_token 恢复）搜索执行计划。
-
-    三支语义（与改造前逐行一致）：
-
-    1. **按博主采集**：不走关键词计划，一轮完成 → 空计划；
-    2. **有断点**（且计划非空）：原样恢复 plan/done/累计计数，保证跨重启顺序确定；
-    3. **首次运行**：关键词**打乱一次**后按平台展开——
-       抖音网页版不支持排序切换，固定综合排序单组合；
-       小红书按 ``sort_mode`` 展开：latest/popular/general 各对应一种排序，
-       **默认（未配置）只跑综合**；未知取值也只回退综合（历史配置也兼容
-       time_descending / popularity_descending 原值），不再静默乘三。
-
-    Args:
-        keywords: 已清洗的关键词列表。
-        platform: ``xiaohongshu`` / ``douyin``。
-        config: 任务配置 dict（读 ``sort_mode``）。
-        is_blogger: 是否按博主采集。
-        resume: 解析后的 resume_token（可为 None）。
-
-    Returns:
-        :class:`SearchPlan`；``resumed`` 为 True 表示沿用了断点。
-    """
-    if is_blogger:
-        return SearchPlan(plan=[], done=0, items_found=0, items_added=0)
-
-    if resume and isinstance(resume.get("plan"), list) and resume["plan"]:
-        return SearchPlan(
-            plan=resume["plan"],
-            done=int(resume.get("done", 0)),
-            items_found=int(resume.get("items_found", 0)),
-            items_added=int(resume.get("items_added", 0)),
-            resumed=True,
-        )
-
-    shuffled = list(keywords)
-    random.shuffle(shuffled)
-    if platform == "douyin":
-        # 抖音网页版不支持排序切换：固定综合排序单组合
-        plan = [{"k": kw, "s": "general"} for kw in shuffled]
-    else:
-        sort_mode = config.get("sort_mode") or "general"
-        sorts = {
-            "latest": ["time_descending"],
-            "popular": ["popularity_descending"],
-            "general": ["general"],
-            "time_descending": ["time_descending"],
-            "popularity_descending": ["popularity_descending"],
-        }.get(sort_mode, ["general"])
-        plan = [{"k": kw, "s": s} for kw in shuffled for s in sorts]
-    return SearchPlan(plan=plan, done=0, items_found=0, items_added=0)
-
-
-def diagnose_empty_result(
-    *,
-    platform: str,
-    items_found: int,
-    per_search: list[dict],
-    login_ok: bool,
-) -> str | None:
-    """颗粒无收时给出可读的失败原因（纯函数；有收获或没有搜索明细就返回 None）。
-
-    三条口径（与改造前的内联实现逐字一致）：
-
-    - 搜索明细里带 error → 拼成「A | B」并截断到 500 字；
-    - 其中抖音 + 未登录 + 「导航失败」→ 补一句**可操作**指引（真实案例：任务 #43，
-      只写「导航失败」让人无从下手）；
-    - 抖音无显式 error 但提取为 0 → 只陈述事实与排查方向，不臆测原因。
-
-    为什么抽出来：这段文案会直接进 `scraper_tasks.error` 并在前端任务详情展示，
-    「登录墙」那句尤其关键——它决定用户下一步是去登录还是去查选择器。
-    """
-    if items_found != 0 or not per_search:
-        return None
-
-    errors = [s.get("error", "") for s in per_search if s.get("error")]
-    if errors:
-        error_msg = " | ".join(errors)[:500]
-        # 抖音未登录时导航失败几乎必然是登录墙：给出可操作指引
-        if platform == "douyin" and not login_ok and "导航失败" in error_msg:
-            error_msg = f"{error_msg}（检测到抖音未登录：请在调试 Chrome 中登录抖音后重试）"[:500]
-        return error_msg
-
-    if platform == "douyin":
-        # 搜索路径的所有失败模式均已带明确漏斗 error，此处仅为兜底
-        return "抖音采集提取 0 个作品链接（具体原因见任务日志与漏斗明细）"[:500]
-    return None
-
-
-def run_blogger_batch(
-    targets: list[dict],
-    run_one: Callable[[dict, int], tuple[int, int, list[dict]]],
-    *,
-    on_progress: Callable[[int, int], None] | None = None,
-) -> tuple[int, int, int, list[dict], int]:
-    """串行执行多博主采集：非致命错误按博主记录并继续，致命风控才停止。
-
-    Returns:
-        ``(items_found, items_added, notes_processed, summaries, failed_bloggers)``；
-        summaries 仅保留每个博主的聚合与最近 5 条笔记日志，避免全量历史把
-        诊断 JSON 撑爆。``run_one`` 出错时由本函数按博主隔离。
-    """
-    total_found = 0
-    total_added = 0
-    notes_processed = 0
-    failed_bloggers = 0
-    summaries: list[dict] = []
-    for idx, target in enumerate(targets, 1):
-        target_id = int(target.get("blogger_id") or 0)
-        profile_url = str(target.get("profile_url") or "")
-        print(f"\n[{idx}/{len(targets)}] 按博主采集：blogger_id={target_id}")
-        try:
-            found, added, notes = run_one(target, target_id)
-        except ScraperBlockedError as exc:
-            if exc.is_fatal:
-                raise
-            failed_bloggers += 1
-            summaries.append(
-                {
-                    "keyword": f"博主 #{target_id}",
-                    "blogger_id": target_id,
-                    "profile_url": profile_url,
-                    "items_found": 0,
-                    "items_added": 0,
-                    "notes_processed": 0,
-                    "error": str(exc)[:300],
-                }
-            )
-            print(f"  [跳过博主] {target_id}：{exc}")
-            continue
-        except Exception as exc:  # noqa: BLE001 单博主失败不拖垮整批
-            failed_bloggers += 1
-            summaries.append(
-                {
-                    "keyword": f"博主 #{target_id}",
-                    "blogger_id": target_id,
-                    "profile_url": profile_url,
-                    "items_found": 0,
-                    "items_added": 0,
-                    "notes_processed": 0,
-                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
-                }
-            )
-            print(f"  [跳过博主] {target_id}：{type(exc).__name__}: {exc}")
-            continue
-        total_found += found
-        total_added += added
-        notes_processed += len(notes)
-        summaries.append(
-            {
-                "keyword": f"博主 #{target_id}",
-                "blogger_id": target_id,
-                "profile_url": profile_url,
-                "items_found": found,
-                "items_added": added,
-                "notes_processed": len(notes),
-                # 只保留最近 5 条笔记日志作为样本，不把全历史写进 diagnostics
-                "notes_sample": notes[-5:],
-            }
-        )
-        if on_progress is not None:
-            on_progress(total_found, total_added)
-    return total_found, total_added, notes_processed, summaries, failed_bloggers
 
 
 def run_scraper_sync(task_id: int):
@@ -493,19 +203,13 @@ def run_scraper_sync(task_id: int):
             {
                 "status": "failed",
                 "error": reason[:500],
-                "finished_at": utcnow().strftime(
-                    "%Y-%m-%d %H:%M:%S"
-                ),
+                "finished_at": utcnow().strftime("%Y-%m-%d %H:%M:%S"),
             },
         )
 
     # ── 解析配置（异常时标记失败，避免任务卡在 running）──
     try:
-        config = (
-            json.loads(task.config)
-            if isinstance(task.config, str)
-            else task.config or {}
-        )
+        config = json.loads(task.config) if isinstance(task.config, str) else task.config or {}
         try:
             parsed = parse_task_config(config, task.platform)
         except ValueError as e:
@@ -556,10 +260,7 @@ def run_scraper_sync(task_id: int):
     items_found = plan_state.items_found
     items_added = plan_state.items_added
     if plan_state.resumed:
-        print(
-            f"断点续采：从第 {done}/{len(plan)} 个组合继续"
-            f"（已入库 {items_added}）"
-        )
+        print(f"断点续采：从第 {done}/{len(plan)} 个组合继续（已入库 {items_added}）")
 
     existing_url_set: set[str] = set()  # 跨批次 URL 去重
     content_hash_set: set[str] = set()  # 跨批次内容 MD5 去重
@@ -573,9 +274,7 @@ def run_scraper_sync(task_id: int):
     # 避免重复请求接口详情（每日定时 / 多关键词任务尤其明显）。
     seen_xhs_note_ids: set[str] = set()
     existing_xhs_source_urls: set[str] = (
-        _load_existing_xhs_source_urls()
-        if platform == "xiaohongshu"
-        else set()
+        _load_existing_xhs_source_urls() if platform == "xiaohongshu" else set()
     )
 
     def _save_resume(done_idx: int):
@@ -600,17 +299,13 @@ def run_scraper_sync(task_id: int):
     dy = None
     page = None
 
-    def _search_douyin(
-        keyword: str, need_count: int
-    ) -> tuple[list[tuple[str, str]], dict]:
+    def _search_douyin(keyword: str, need_count: int) -> tuple[list[tuple[str, str]], dict]:
         """使用 DouyinScraper 在独立浏览器中搜索抖音网页版并提取图片 URL。
 
         Returns:
             (pairs, funnel_dict): (笔记页面 URL, 图片 CDN URL) 列表与该次搜索的漏斗统计
         """
-        raw = loop.run_until_complete(
-            dy.search(max(10, need_count * 2))
-        )
+        raw = loop.run_until_complete(dy.search(max(10, need_count * 2)))
         pairs: list[tuple[str, str]] = []
         seen: set[str] = set()
         for item in raw:
@@ -624,9 +319,7 @@ def run_scraper_sync(task_id: int):
             "target": need_count,
         }
         if not raw:
-            funnel[
-                "error"
-            ] = "抖音搜索无结果（网页版可能未登录或页面结构变化）"
+            funnel["error"] = "抖音搜索无结果（网页版可能未登录或页面结构变化）"
         return pairs[: need_count * 2], funnel
 
     try:
@@ -634,13 +327,7 @@ def run_scraper_sync(task_id: int):
         # 小红书固定走 CDP 真实 Chrome；抖音显式提供 cdp_port 时同样走 CDP
         # （完整采集：图集/视频/正文），未提供则回退独立 Playwright 浏览器旧路径。
         login_ok = True  # 未走登录检测的路径默认视为已登录（仅 CDP 流程可检测）
-        use_cdp = (
-            platform == "xiaohongshu"
-            or (
-                platform == "douyin"
-                and bool(config.get("cdp_port"))
-            )
-        )
+        use_cdp = platform == "xiaohongshu" or (platform == "douyin" and bool(config.get("cdp_port")))
         if use_cdp:
             pw = sync_playwright().start()
 
@@ -669,23 +356,16 @@ def run_scraper_sync(task_id: int):
             page = context.new_page()
 
             # ── 登录检查（小红书/抖音共用逻辑，差异在首页 URL 与会话 Cookie 名）──
-            login_ok = ensure_platform_login(
-                context, page, platform, timeout=180
-            )
+            login_ok = ensure_platform_login(context, page, platform, timeout=180)
             if not login_ok:
                 print("警告：平台未登录，未登录状态下采集大概率被登录墙拦截")
 
             # 提取浏览器 Cookie 用于 httpx 下载鉴权
-            browser_cookies = {
-                c["name"]: c
-                for c in context.cookies()
-            }
+            browser_cookies = {c["name"]: c for c in context.cookies()}
         else:
             from app.scrapers.douyin import DouyinScraper
 
-            dy = DouyinScraper(
-                headless=config.get("headless", True)
-            )
+            dy = DouyinScraper(headless=config.get("headless", True))
             browser_cookies: dict = {}
             print(
                 "抖音平台：未配置 CDP 端口，使用独立 Playwright"
@@ -698,48 +378,33 @@ def run_scraper_sync(task_id: int):
             if platform == "douyin":
                 if page is None:
                     # 未走 CDP 时无法进博主主页逐篇采集，提前失败并给明确指引
-                    _fail(
-                        "抖音按博主采集需要 CDP Chrome："
-                        "请在创建任务时开启 CDP 并登录抖音"
-                    )
+                    _fail("抖音按博主采集需要 CDP Chrome：请在创建任务时开启 CDP 并登录抖音")
                     return
                 profile_url = resolve_douyin_profile_url(config)
-                max_notes_cfg = int(
-                    config.get("max_notes", 50) or 50
-                )
+                max_notes_cfg = int(config.get("max_notes", 50) or 50)
                 note_urls, scroll_funnel = collect_douyin_detail_urls(
                     page,
                     profile_url,
                     max_notes_cfg,
-                    max_scrolls=int(
-                        config.get("max_scrolls", 15) or 15
-                    ),
+                    max_scrolls=int(config.get("max_scrolls", 15) or 15),
                 )
-                print(
-                    f"抖音按博主采集：收集到 {len(note_urls)} 个作品"
-                )
-                per_search.append(
-                    {"keyword": profile_url, **scroll_funnel}
-                )
-                items_found, items_added, blogger_notes, skip_stats = (
-                    run_douyin_notes_pipeline(
-                        page,
-                        task_id,
-                        note_urls,
-                        budget=None,  # 博主模式以作品数为上限
-                        img_dir=img_dir,
-                        videos_dir=videos_dir,
-                        today=today,
-                        httpx_module=httpx,
-                        browser_cookies=browser_cookies,
-                        existing_url_set=existing_url_set,
-                        content_hash_set=content_hash_set,
-                        blogger_id=blogger_id,
-                        download_video=bool(
-                            config.get("download_video", True)
-                        ),
-                        source_kind="blogger",
-                    )
+                print(f"抖音按博主采集：收集到 {len(note_urls)} 个作品")
+                per_search.append({"keyword": profile_url, **scroll_funnel})
+                items_found, items_added, blogger_notes, skip_stats = run_douyin_notes_pipeline(
+                    page,
+                    task_id,
+                    note_urls,
+                    budget=None,  # 博主模式以作品数为上限
+                    img_dir=img_dir,
+                    videos_dir=videos_dir,
+                    today=today,
+                    httpx_module=httpx,
+                    browser_cookies=browser_cookies,
+                    existing_url_set=existing_url_set,
+                    content_hash_set=content_hash_set,
+                    blogger_id=blogger_id,
+                    download_video=bool(config.get("download_video", True)),
+                    source_kind="blogger",
                 )
                 total_skipped_existing += skip_stats["sk_ex"]
                 total_skipped_content_dup += skip_stats["sk_dup"]
@@ -758,8 +423,7 @@ def run_scraper_sync(task_id: int):
                         target_config = {
                             **config,
                             "blogger_id": target_id,
-                            "profile_url": target.get("profile_url")
-                            or config.get("profile_url"),
+                            "profile_url": target.get("profile_url") or config.get("profile_url"),
                             "platform_user_id": target.get("platform_user_id")
                             or config.get("platform_user_id"),
                         }
@@ -777,15 +441,14 @@ def run_scraper_sync(task_id: int):
                             content_hash_set,
                             existing_source_urls=existing_xhs_source_urls,
                         )
-                    found, added, processed_notes, summaries, failed = (
-                        run_blogger_batch(
-                            bloggers,
-                            _run_one,
-                            on_progress=lambda f, a: _update_task_sync(
-                                task_id,
-                                {"items_found": f, "items_added": a},
-                            ),
-                        )
+
+                    found, added, processed_notes, summaries, failed = run_blogger_batch(
+                        bloggers,
+                        _run_one,
+                        on_progress=lambda f, a: _update_task_sync(
+                            task_id,
+                            {"items_found": f, "items_added": a},
+                        ),
                     )
                     items_found += found
                     items_added += added
@@ -818,8 +481,7 @@ def run_scraper_sync(task_id: int):
             for n in blogger_notes:
                 per_search.append(n)
             print(
-                f"按博主采集完成：作品 {blogger_processed_count} 条，"
-                f"提取 {items_found}，入库 {items_added}"
+                f"按博主采集完成：作品 {blogger_processed_count} 条，提取 {items_found}，入库 {items_added}"
             )
         else:
             # ── 搜索 + 即时下载：按执行计划（关键词 × 排序）逐项推进，支持断点续采 ──
@@ -833,20 +495,14 @@ def run_scraper_sync(task_id: int):
             search_count = plan_idx + 1
 
             if items_added >= max_count:
-                print(
-                    f"\n  已入库 {items_added} 张 → 达到目标"
-                    f" {max_count}，停止搜索"
-                )
+                print(f"\n  已入库 {items_added} 张 → 达到目标 {max_count}，停止搜索")
                 done = len(plan)
                 _save_resume(done)
                 break
 
-            print(f"\n{'='*50}")
-            print(
-                f"[搜索 {search_count}/{total_searches}] {kw}"
-                f" [{sort_type}]"
-            )
-            print(f"{'='*50}")
+            print(f"\n{'=' * 50}")
+            print(f"[搜索 {search_count}/{total_searches}] {kw} [{sort_type}]")
+            print(f"{'=' * 50}")
 
             try:
                 # 按剩余需求采集：够用即停，避免滚动浏览远超所需的内容
@@ -863,21 +519,19 @@ def run_scraper_sync(task_id: int):
                         sort_type,
                         seen_note_ids=seen_xhs_note_ids,
                     )
-                    n_found, n_added, note_logs, skip_stats = (
-                        run_xhs_search_details(
-                            refs,
-                            task_id,
-                            remaining,
-                            config,
-                            img_dir,
-                            videos_dir,
-                            today,
-                            httpx,
-                            browser_cookies,
-                            existing_url_set,
-                            content_hash_set,
-                            existing_source_urls=existing_xhs_source_urls,
-                        )
+                    n_found, n_added, note_logs, skip_stats = run_xhs_search_details(
+                        refs,
+                        task_id,
+                        remaining,
+                        config,
+                        img_dir,
+                        videos_dir,
+                        today,
+                        httpx,
+                        browser_cookies,
+                        existing_url_set,
+                        content_hash_set,
+                        existing_source_urls=existing_xhs_source_urls,
                     )
                     items_found += n_found
                     items_added += n_added
@@ -897,9 +551,7 @@ def run_scraper_sync(task_id: int):
                             "detail_ok": skip_stats["detail_ok"],
                             "detail_failed": skip_stats["detail_failed"],
                             "cover_fallback": skip_stats["cover_fallback"],
-                            "notes_existing_skipped": skip_stats[
-                                "notes_existing_skipped"
-                            ],
+                            "notes_existing_skipped": skip_stats["notes_existing_skipped"],
                             "details": note_logs[-20:],
                         }
                     )
@@ -913,10 +565,7 @@ def run_scraper_sync(task_id: int):
                     _save_resume(done)
 
                     # 搜索间冷却（CDP 保活）
-                    if (
-                        items_added < max_count
-                        and plan_idx < len(plan) - 1
-                    ):
+                    if items_added < max_count and plan_idx < len(plan) - 1:
                         cool = random.randint(6, 12)
                         print(f"  ⏸ 冷却 {cool}s...")
                         for _ in range(cool):
@@ -929,7 +578,6 @@ def run_scraper_sync(task_id: int):
                             _rdsleep(0.8, 1.5)
                     continue
                 elif platform == "xiaohongshu":
-
                     # 默认参数在「定义时」取值：显式绑定当前 cookies，
                     # 避免以后有人在循环内改 browser_cookies 时踩晚绑定（B023）
                     def _flush_xhs_batch(pairs, _cookies=browser_cookies) -> int:
@@ -960,10 +608,7 @@ def run_scraper_sync(task_id: int):
                         total_skipped_content_dup += b_dup
                         total_skipped_non200 += b_h
                         total_skipped_network += b_n
-                        print(
-                            f"    分批入库 +{b_added}"
-                            f"（累计 {items_added}/{max_count}）"
-                        )
+                        print(f"    分批入库 +{b_added}（累计 {items_added}/{max_count}）")
                         return b_added
 
                     urls, inner_funnel = search_xiaohongshu(
@@ -976,31 +621,23 @@ def run_scraper_sync(task_id: int):
                     note_urls, card_funnel = collect_douyin_search_urls(
                         page,
                         kw,
-                        max_items=max(
-                            10, int(remaining * 2)
-                        ),
+                        max_items=max(10, int(remaining * 2)),
                     )
-                    n_found, n_added, note_logs, skip_stats = (
-                        run_douyin_notes_pipeline(
-                            page,
-                            task_id,
-                            note_urls,
-                            budget=remaining,
-                            img_dir=img_dir,
-                            videos_dir=videos_dir,
-                            today=today,
-                            httpx_module=httpx,
-                            browser_cookies=browser_cookies,
-                            existing_url_set=existing_url_set,
-                            content_hash_set=content_hash_set,
-                            blogger_id=None,
-                            download_video=bool(
-                                config.get(
-                                    "download_video", True
-                                )
-                            ),
-                            source_kind="search",
-                        )
+                    n_found, n_added, note_logs, skip_stats = run_douyin_notes_pipeline(
+                        page,
+                        task_id,
+                        note_urls,
+                        budget=remaining,
+                        img_dir=img_dir,
+                        videos_dir=videos_dir,
+                        today=today,
+                        httpx_module=httpx,
+                        browser_cookies=browser_cookies,
+                        existing_url_set=existing_url_set,
+                        content_hash_set=content_hash_set,
+                        blogger_id=None,
+                        download_video=bool(config.get("download_video", True)),
+                        source_kind="search",
                     )
                     items_found += n_found
                     items_added += n_added
@@ -1020,21 +657,14 @@ def run_scraper_sync(task_id: int):
                             "details": note_logs[-20:],
                         }
                     )
-                    print(
-                        f"  打开 {len(note_urls)} 个详情 → 入库 {n_added}"
-                    )
-                    print(
-                        f"  累计入库: {items_added}/{max_count}"
-                    )
+                    print(f"  打开 {len(note_urls)} 个详情 → 入库 {n_added}")
+                    print(f"  累计入库: {items_added}/{max_count}")
 
                     done = plan_idx + 1
                     _save_resume(done)
 
                     # 搜索间冷却（CDP 保活）
-                    if (
-                        items_added < max_count
-                        and plan_idx < len(plan) - 1
-                    ):
+                    if items_added < max_count and plan_idx < len(plan) - 1:
                         cool = random.randint(6, 12)
                         print(f"  ⏸ 冷却 {cool}s...")
                         for _ in range(cool):
@@ -1047,9 +677,7 @@ def run_scraper_sync(task_id: int):
                             _rdsleep(0.8, 1.5)
                     continue
                 elif platform == "douyin":
-                    urls, inner_funnel = _search_douyin(
-                        kw, remaining
-                    )
+                    urls, inner_funnel = _search_douyin(kw, remaining)
                 else:
                     per_search.append(
                         {
@@ -1100,9 +728,7 @@ def run_scraper_sync(task_id: int):
                         "keyword": kw,
                         "sort_type": sort_type,
                         **inner_funnel,
-                        "batch_added": added + int(
-                            inner_funnel.get("batch_added", 0)
-                        ),
+                        "batch_added": added + int(inner_funnel.get("batch_added", 0)),
                         "batch_skipped_existing": sk_ex,
                         "batch_skipped_content_dup": sk_dup,
                         "batch_skipped_http": sk_h,
@@ -1110,19 +736,11 @@ def run_scraper_sync(task_id: int):
                     }
                 )
 
-                print(
-                    f"  本批入库: {added} (跳过: 已存在{sk_ex},"
-                    f" MD5重复{sk_dup}, HTTP{sk_h}, 网络{sk_n})"
-                )
-                print(
-                    f"  累计入库: {items_added}/{max_count}"
-                )
+                print(f"  本批入库: {added} (跳过: 已存在{sk_ex}, MD5重复{sk_dup}, HTTP{sk_h}, 网络{sk_n})")
+                print(f"  累计入库: {items_added}/{max_count}")
 
                 # 搜索间冷却 + CDP 保活（仅小红书有 CDP 页面）
-                if (
-                    items_added < max_count
-                    and plan_idx < len(plan) - 1
-                ):
+                if items_added < max_count and plan_idx < len(plan) - 1:
                     cool = random.randint(6, 12)
                     print(f"  ⏸ 冷却 {cool}s...")
                     # 轻量页面交互保持 CDP 连接活跃（随机间隔 + 偶发鼠标移动）
@@ -1131,9 +749,7 @@ def run_scraper_sync(task_id: int):
                             try:
                                 if random.random() < 0.5:
                                     _human_mouse_move(page)
-                                page.evaluate(
-                                    "1"
-                                )  # no-op，单纯保持连接
+                                page.evaluate("1")  # no-op，单纯保持连接
                             except Exception:
                                 pass
                         _rdsleep(0.8, 1.5)
@@ -1256,9 +872,7 @@ def run_scraper_sync(task_id: int):
             "items_added": items_added,
             "diagnostics": funnel_diagnostics,
             "resume_token": None,  # 任务完结，清除断点进度
-            "finished_at": utcnow().strftime(
-                "%Y-%m-%d %H:%M:%S"
-            ),
+            "finished_at": utcnow().strftime("%Y-%m-%d %H:%M:%S"),
         }
         if error_msg:
             fields["error"] = error_msg
@@ -1266,9 +880,7 @@ def run_scraper_sync(task_id: int):
 
     _done()
 
-    print(
-        f"\n任务 {task_id} 完成: found={items_found}, added={items_added}"
-    )
+    print(f"\n任务 {task_id} 完成: found={items_found}, added={items_added}")
     if error_msg:
         print(f"诊断: {error_msg}")
 

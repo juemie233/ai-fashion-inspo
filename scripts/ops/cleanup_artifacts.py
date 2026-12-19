@@ -37,22 +37,22 @@
 """
 
 import argparse
-import io
 import re
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-# UTF-8 输出：Windows 控制台（配合 chcp 65001）中文不乱码
-try:
-    sys.stdout = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True
-    )
-    sys.stderr = io.TextIOWrapper(
-        sys.stderr.buffer, encoding="utf-8", errors="replace", line_buffering=True
-    )
-except (AttributeError, ValueError):  # 非交互环境（重定向/CI）没有 buffer，允许失败
-    pass
+# UTF-8 输出：Windows 控制台（配合 chcp 65001）中文不乱码。
+# 用 reconfigure 而不是替换 sys.stdout：替换 TextIOWrapper 在 pytest 捕获流/重定向下
+# 会关闭原始流，导致后续输出 I/O operation on closed file。
+for _stream_name in ("stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if callable(_reconfigure):
+        try:
+            _reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except (AttributeError, ValueError, OSError):
+            pass
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOGS_DIR = PROJECT_ROOT / "logs"
@@ -159,6 +159,9 @@ def collect_old_snapshots(
     cutoff = datetime.now(UTC) - timedelta(days=keep_days)
     victims: list[Path] = []
     for index, path in enumerate(snaps):
+        if index == 0:
+            # 最新一份是最后回滚保险：无论份数/天数/体积规则如何都永不删除
+            continue
         too_many = index >= keep_count
         too_old = _mtime(path) < cutoff
         if too_many or too_old:
@@ -243,15 +246,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if (
-        args.keep_days < 0
-        or args.keep_count < 0
-        or args.max_total_mb < 0
-        or args.analyze_keep_days < 0
-    ):
-        parser.error(
-            "--keep-days / --keep-count / --max-total-mb / --analyze-keep-days 不能为负数"
-        )
+    if args.keep_days < 1 or args.keep_count < 1:
+        parser.error("--keep-days 与 --keep-count 必须 >= 1（最新一份快照永不删除）")
+    if args.max_total_mb < 0 or args.analyze_keep_days < 0:
+        parser.error("--max-total-mb / --analyze-keep-days 不能为负数")
 
     logs: list[Path] = []
     legacy: list[Path] = []

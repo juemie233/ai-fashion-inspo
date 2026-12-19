@@ -5,7 +5,7 @@ import { h, ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { Button, Tag, type TableColumnData } from '@arco-design/web-vue'
 import type { EChartsOption } from 'echarts'
-import apiClient from '@/api/client'
+import { fetchQualityDashboard } from '@/api/aiQuality'
 import { getFileUrl } from '@/api/inspirations'
 import { formatDate, renderTimeCell } from '@/utils/format'
 import { openInspiration } from '@/utils/openInspiration'
@@ -50,8 +50,7 @@ const avgTime = computed(() => {
 async function loadQuality() {
   qualityLoading.value = true
   try {
-    const { data } = await apiClient.get<QualityDashboard>('/ai/quality-dashboard')
-    qualityData.value = data
+    qualityData.value = await fetchQualityDashboard<QualityDashboard>()
   } catch {
     /* 静默 */
   } finally {

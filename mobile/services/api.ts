@@ -1043,3 +1043,85 @@ export async function importInspirationFromUrl(url: string): Promise<Inspiration
   const { data } = await apiClient.post<Inspiration>('/inspirations/from-url', { url })
   return data
 }
+
+/** 视频关键帧（详情页用）：与 web/src/api/keyframes.ts 同一契约 */
+export interface KeyframeTag {
+  name: string
+  category: string
+  confidence: number
+}
+
+export interface KeyframeItem {
+  name: string
+  /** 相对路径（/api/files/keyframes/...），展示时拼 apiBaseUrl */
+  url: string
+  timestamp_seconds: number | null
+  in_analysis: boolean
+  analysis_frame_index: number | null
+  analysis_status: 'success' | 'failed' | null
+  tags: KeyframeTag[]
+  error?: string | null
+}
+
+export interface KeyframeAnalysisInfo {
+  log_id: number
+  model_name: string
+  created_at: string | null
+  duration_seconds: number | null
+  frame_count: number
+  success_count: number
+  failed_count: number
+}
+
+export interface KeyframesOut {
+  inspiration_id: string
+  media_type: string
+  count: number
+  frames: string[]
+  duration_seconds?: number | null
+  items?: KeyframeItem[]
+  analysis?: KeyframeAnalysisInfo | null
+}
+
+/** 视频关键帧（首次访问后端懒提取，可能稍慢；非视频返回空 frames） */
+export async function fetchKeyframes(inspirationId: string): Promise<KeyframesOut> {
+  const { data } = await apiClient.get<KeyframesOut>(`/files/keyframes/${inspirationId}`)
+  return data
+}
+
+/** 小红书采集（Spider_XHS）：环境状态（GET /api/spider-xhs/status） */
+export interface SpiderXhsStatus {
+  available: boolean
+  reasons: string[]
+  warnings: string[]
+  dir?: string
+  python?: string | null
+  cookie_ok?: boolean
+  node_ok?: boolean
+}
+
+export async function fetchSpiderXhsStatus(): Promise<SpiderXhsStatus> {
+  const { data } = await apiClient.get<SpiderXhsStatus>('/spider-xhs/status')
+  return data
+}
+
+/** 小红书采集提交载荷（与 backend/app/schemas/spider_xhs.py 对齐） */
+export interface SpiderXhsFetchRequest {
+  mode: 'note' | 'search' | 'user' | 'likes' | 'collects'
+  query?: string
+  url?: string
+  limit?: number
+}
+
+export interface SpiderXhsFetchResult {
+  task_id: number
+  status: string
+  message: string
+}
+
+export async function submitSpiderXhsFetch(
+  payload: SpiderXhsFetchRequest,
+): Promise<SpiderXhsFetchResult> {
+  const { data } = await apiClient.post<SpiderXhsFetchResult>('/spider-xhs/fetch', payload)
+  return data
+}

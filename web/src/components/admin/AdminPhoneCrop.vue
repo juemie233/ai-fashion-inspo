@@ -5,8 +5,8 @@ import { reactive, ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import axios from 'axios'
-import apiClient from '@/api/client'
 import { getFileUrl, deleteInspiration } from '@/api/inspirations'
+import { applyPhoneScreenshots, scanPhoneScreenshots } from '@/api/admin'
 import { normalizeApplyResult, type CropApplyResult, type CropDuplicate } from '@/utils/cropResult'
 import { openInNewTab } from '@/utils/openInNewTab'
 import { defaultCheckedIds } from '@/utils/cropSelection'
@@ -102,7 +102,7 @@ async function handleDupKeepCrop() {
     // 物理删除重复素材（用户已在确认弹层中同意，文件/记录/向量一并清除）
     await deleteInspiration(dup.dup_id)
     // 重新执行裁剪：此时应能成功；若仍命中新的重复则继续入队决策
-    const { data } = await apiClient.post<CropApplyResult>('/admin/crop-phone-screenshots/apply', {
+    const data = await applyPhoneScreenshots<CropApplyResult>({
       ids: [dup.id],
       mode: mode.value,
       crop_top: cropTop.value / 100,
@@ -255,8 +255,7 @@ async function handleScan() {
   result.value = null
   const isContinuation = nextCursor.value !== null
   try {
-    const { data } = await apiClient.post<ScanResponse>(
-      '/admin/crop-phone-screenshots/scan',
+    const data = await scanPhoneScreenshots<ScanResponse>(
       {
         mode: mode.value,
         crop_top: cropTop.value / 100,
@@ -266,7 +265,7 @@ async function handleScan() {
         time_budget: 60,
         vlm_review: vlmReview.value,
       },
-      { timeout: 120000 },
+      120000,
     )
     nextCursor.value = data.truncated ? data.next_cursor : null
     scannedCount.value += data.scanned
@@ -333,7 +332,7 @@ async function handleApply() {
   cropping.value = true
   result.value = null
   try {
-    const { data } = await apiClient.post<CropApplyResult>('/admin/crop-phone-screenshots/apply', {
+    const data = await applyPhoneScreenshots<CropApplyResult>({
       ids: [...checkedIds.value],
       mode: mode.value,
       crop_top: cropTop.value / 100,

@@ -8,6 +8,7 @@
     - 已配置 API_KEY 时仅打印当前密钥状态，不会覆盖
 """
 
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -44,15 +45,36 @@ def main() -> None:
 
     # 生成随机密钥（32 字节 URL 安全编码，约 43 字符）
     key = secrets.token_urlsafe(32)
+    try:
+        ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if ENV_FILE.exists():
+            lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+        else:
+            lines = []
+        replaced = False
+        out_lines: list[str] = []
+        for line in lines:
+            if line.strip().startswith("API_KEY="):
+                out_lines.append(f"API_KEY={key}")
+                replaced = True
+            else:
+                out_lines.append(line)
+        if not replaced:
+            out_lines.append(f"API_KEY={key}")
+        tmp = ENV_FILE.with_name(ENV_FILE.name + ".tmp")
+        tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        os.replace(tmp, ENV_FILE)
+    except OSError as exc:
+        print(f"写入 {ENV_FILE} 失败：{exc}", file=sys.stderr)
+        print("未输出明文密钥；请检查 .env 权限/磁盘后重试。", file=sys.stderr)
+        sys.exit(1)
+    masked = f"{key[:4]}…{key[-4:]}"
     print("=" * 60)
-    print("已生成新的 API Key:")
-    print()
-    print(f"  {key}")
+    print(f"已生成新的 API Key 并写入 {ENV_FILE}")
+    print(f"  当前密钥: {masked}（已脱敏，完整值见 backend/.env）")
     print()
     print("启用步骤：")
-    print(f"  1. 将下面一行追加到 {ENV_FILE}：")
-    print(f"     API_KEY={key}")
-    print("  2. 重启后端服务（scripts/ops/restart.sh 或手动重启 uvicorn）")
+    print("  1. 重启后端服务（手动执行，或运行 scripts/ops/restart.sh）")
     print()
     print("生效后行为：")
     print("  - 破坏性接口（重置、批量删除、清空垃圾桶、去重删除、删除人物等）")

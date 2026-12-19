@@ -3,9 +3,9 @@
 
 import { ref, computed, watch, onMounted } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { createScraperTask, fetchCdpCheck, fetchScraperTasks } from '@/api/scraper'
 import { copyToClipboard } from '@/utils/clipboard'
-import { extractHistoryKeywords } from '@/utils/scraperKeywords'
+import { extractHistoryKeywords, type KeywordTaskLike } from '@/utils/scraperKeywords'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { bloggersApi } from '@/api/persons'
 import type { Person } from '@shared/types/person'
@@ -38,8 +38,9 @@ onMounted(() => {
 /** 加载历史关键词：拉取最近 200 条已完成任务，提取去重后的关键词列表 */
 async function loadHistoryKeywords() {
   try {
-    const { data } = await apiClient.get('/scraper/tasks', {
-      params: { sort: 'newest', size: 200 },
+    const data = await fetchScraperTasks<{ items: KeywordTaskLike[] }>({
+      sort: 'newest',
+      size: 200,
     })
     historyKeywords.value = extractHistoryKeywords(data.items || [])
   } catch {
@@ -208,16 +209,20 @@ async function testCdp() {
   cdpChecking.value = true
   cdpStatus.value = 'idle'
   try {
-    const r = await apiClient.get(`/scraper/cdp-check/${formCdpPort.value}`)
-    if (r.data.available && r.data.is_google_chrome) {
+    const r = await fetchCdpCheck<{
+      available?: boolean
+      is_google_chrome?: boolean
+      detail?: string
+    }>(formCdpPort.value)
+    if (r.available && r.is_google_chrome) {
       cdpStatus.value = 'ok'
-      Message.success(r.data.detail)
-    } else if (r.data.available) {
+      Message.success(r.detail || '')
+    } else if (r.available) {
       cdpStatus.value = 'fail'
       Message.error('非 Google Chrome')
     } else {
       cdpStatus.value = 'fail'
-      Message.warning(r.data.detail + '。请启动调试 Chrome。')
+      Message.warning((r.detail || '') + '。请启动调试 Chrome。')
     }
   } catch (e) {
     cdpStatus.value = 'fail'
@@ -269,7 +274,7 @@ async function createTask() {
     if (showVideoSwitch.value && !formDownloadVideo.value) {
       config.download_video = false
     }
-    await apiClient.post('/scraper/tasks', config)
+    await createScraperTask(config)
     emit('created')
     Message.success(formMode.value === 'blogger' ? '按博主采集任务已创建' : '采集任务已创建')
   } catch (e) {

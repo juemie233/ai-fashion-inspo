@@ -56,6 +56,10 @@ from app.services.task_runners.xhs_follow_sync import (
     create_xhs_follow_sync_task,
     execute_xhs_follow_sync,
 )
+from app.services.task_runners.spider_xhs_fetch import (
+    create_spider_xhs_fetch_task,
+    execute_spider_xhs_fetch,
+)
 from app.services.task_runners.douyin_follow_sync import (
     create_douyin_follow_sync_task,
     execute_douyin_follow_sync,
@@ -140,6 +144,7 @@ TASK_REGISTRY: dict[str, TaskSpec] = {
     "face_cluster": TaskSpec(execute_face_cluster),
     "enrich_blogger_profile": TaskSpec(execute_enrich_blogger_profile),
     "xhs_follow_sync": TaskSpec(execute_xhs_follow_sync),
+    "spider_xhs_fetch": TaskSpec(execute_spider_xhs_fetch),
     "douyin_follow_sync": TaskSpec(execute_douyin_follow_sync),
     "blogger_avatar_fill": TaskSpec(execute_avatar_fill),
     "f2_import": TaskSpec(execute_f2_import),
@@ -199,6 +204,8 @@ __all__ = [
     "execute_enrich_blogger_profile",
     "create_xhs_follow_sync_task",
     "execute_xhs_follow_sync",
+    "create_spider_xhs_fetch_task",
+    "execute_spider_xhs_fetch",
     "create_douyin_follow_sync_task",
     "execute_douyin_follow_sync",
     "create_f2_import_task",

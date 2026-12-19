@@ -3,7 +3,7 @@
 
 import { h, onMounted, ref, watch } from 'vue'
 import { Button, Popconfirm, Switch, Tag } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { fetchScraperHashtags } from '@/api/scraper'
 import { renderTimeCell } from '@/utils/format'
 import {
   useScraperSchedules,
@@ -59,9 +59,7 @@ const hashtagLoading = ref(false)
 
 async function fetchHashtags(platform: string): Promise<HashtagItem[]> {
   try {
-    const { data } = await apiClient.get<{ items: HashtagItem[] }>('/scraper/hashtags', {
-      params: { sort: 'count', min_count: 1, limit: 50, platform },
-    })
+    const data = await fetchScraperHashtags<{ items: HashtagItem[] }>(platform)
     return data.items
   } catch {
     // 话题库加载失败静默（不影响计划创建）

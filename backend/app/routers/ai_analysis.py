@@ -17,7 +17,7 @@ from app.models.inspiration import Inspiration
 from app.models.tag import InspirationTag, Tag
 from app.services import ai_analysis_service as ai_svc
 from app.services import ai_analysis_review as review_svc
-from app.services.ai_service.analyze import _prompt_version
+from app.services.model_prompt import prompt_version as _prompt_version
 from app.services.model_prompt import get_model_prompt, get_prompt_versions
 from app.services.ollama_utils import is_ollama_running, start_ollama
 from app.services.task_runner import (
@@ -75,9 +75,7 @@ async def _check_ollama_before_analysis() -> tuple[bool, str | None]:
     return False, start_msg or "Ollama 未运行，请确认后重试"
 
 
-async def _exclude_inflight_ids(
-    db: AsyncSession, inspiration_ids: list[str]
-) -> tuple[list[str], set[str]]:
+async def _exclude_inflight_ids(db: AsyncSession, inspiration_ids: list[str]) -> tuple[list[str], set[str]]:
     """过滤出「尚未在进行中」的素材 ID。
 
     进行中 = 已进入任一未完成 batch_analyze / multi_analyze 任务的素材（数据库
@@ -163,9 +161,7 @@ async def analyze_inspiration(
     return resp
 
 
-def _resolve_prompt_combinations(
-    models: list[str] | None, prompt_ids: list[int] | None
-) -> list[dict]:
+def _resolve_prompt_combinations(models: list[str] | None, prompt_ids: list[int] | None) -> list[dict]:
     """解析「模型 × 提示词」组合列表（创建任务时把 Prompt 文本固化到载荷）。
 
     参数:
@@ -203,32 +199,33 @@ def _resolve_prompt_combinations(
         for pid in requested_pids:
             if pid == 0:
                 # prompt 存 None：执行时按模型解析该模型自己的当前 Prompt
-                combinations.append({
-                    "model": model,
-                    "prompt": None,
-                    "prompt_label": "当前默认提示词",
-                    "prompt_id": 0,
-                })
+                combinations.append(
+                    {
+                        "model": model,
+                        "prompt": None,
+                        "prompt_label": "当前默认提示词",
+                        "prompt_id": 0,
+                    }
+                )
                 continue
             if not 1 <= pid <= len(versions):
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"无效的提示词版本 ID: {pid}（模型 {model} "
-                        f"当前可选 0~{len(versions)}）"
-                    ),
+                    detail=(f"无效的提示词版本 ID: {pid}（模型 {model} 当前可选 0~{len(versions)}）"),
                 )
             version = versions[pid - 1]
             label = f"版本 #{pid}"
             saved_at = version.get("saved_at") or ""
             if saved_at:
                 label += f"（{saved_at[:19].replace('T', ' ')}）"
-            combinations.append({
-                "model": model,
-                "prompt": version.get("prompt", ""),
-                "prompt_label": label,
-                "prompt_id": pid,
-            })
+            combinations.append(
+                {
+                    "model": model,
+                    "prompt": version.get("prompt", ""),
+                    "prompt_label": label,
+                    "prompt_id": pid,
+                }
+            )
     return combinations
 
 
@@ -243,9 +240,7 @@ def _is_combination_target(target: ai_svc.AnalysisRetryTarget) -> bool:
     return bool(target.prompt_version and target.prompt_version != default_version)
 
 
-def _restore_prompt_for_target(
-    model_name: str, prompt_version: str | None
-) -> tuple[str, str, str | None]:
+def _restore_prompt_for_target(model_name: str, prompt_version: str | None) -> tuple[str, str, str | None]:
     """按原日志的模型 + Prompt 版本哈希恢复 Prompt 文本。
 
     返回 ``(Prompt 文本, 展示标签, 回退说明)``；回退说明为 None 表示完整恢复。
@@ -269,9 +264,7 @@ def _restore_prompt_for_target(
     return current, "当前默认提示词（回退）", note
 
 
-async def _create_retry_tasks(
-    db: AsyncSession, targets: list[ai_svc.AnalysisRetryTarget]
-) -> dict:
+async def _create_retry_tasks(db: AsyncSession, targets: list[ai_svc.AnalysisRetryTarget]) -> dict:
     """按原失败日志的模型 / Prompt / apply_tags 分组创建重试任务。
 
     - 默认单模型标签分析 → batch_analyze（force_retry=True, auto_delete=False）；
@@ -302,9 +295,7 @@ async def _create_retry_tasks(
 
         model = target.model_name or settings.ollama_vision_model
         apply_tags = bool(target.apply_tags)
-        effective_prompt, prompt_label, note = _restore_prompt_for_target(
-            model, target.prompt_version
-        )
+        effective_prompt, prompt_label, note = _restore_prompt_for_target(model, target.prompt_version)
         key = (model, effective_prompt, apply_tags)
         group = combo_groups.get(key)
         if group is None:
@@ -320,10 +311,7 @@ async def _create_retry_tasks(
             combo_groups[key] = group
         if iid not in group["ids"]:
             group["ids"].append(iid)
-        if (
-            target.prompt_version
-            and target.prompt_version not in group["requested_versions"]
-        ):
+        if target.prompt_version and target.prompt_version not in group["requested_versions"]:
             group["requested_versions"].append(target.prompt_version)
         if note:
             fallback = {
@@ -338,16 +326,16 @@ async def _create_retry_tasks(
 
     tasks_meta: list[dict] = []
     if batch_ids:
-        task = await create_batch_analyze_task(
-            db, batch_ids, force_retry=True, auto_delete_no_content=False
+        task = await create_batch_analyze_task(db, batch_ids, force_retry=True, auto_delete_no_content=False)
+        tasks_meta.append(
+            {
+                "task_id": task.id,
+                "task_type": "batch_analyze",
+                "count": len(batch_ids),
+                "model_name": settings.ollama_vision_model,
+                "apply_tags": True,
+            }
         )
-        tasks_meta.append({
-            "task_id": task.id,
-            "task_type": "batch_analyze",
-            "count": len(batch_ids),
-            "model_name": settings.ollama_vision_model,
-            "apply_tags": True,
-        })
 
     for group in combo_groups.values():
         combo: dict = {
@@ -370,17 +358,19 @@ async def _create_retry_tasks(
         except ValueError as exc:
             # 组合总分析数超过上限等参数问题 → 400，而不是 500
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        tasks_meta.append({
-            "task_id": task.id,
-            "task_type": "multi_analyze",
-            "count": len(group["ids"]),
-            "combinations": 1,
-            "model_name": group["model"],
-            "prompt_label": group["prompt_label"],
-            "apply_tags": group["apply_tags"],
-            "prompt_restored": not group["fallbacks"],
-            "prompt_fallbacks": group["fallbacks"],
-        })
+        tasks_meta.append(
+            {
+                "task_id": task.id,
+                "task_type": "multi_analyze",
+                "count": len(group["ids"]),
+                "combinations": 1,
+                "model_name": group["model"],
+                "prompt_label": group["prompt_label"],
+                "apply_tags": group["apply_tags"],
+                "prompt_restored": not group["fallbacks"],
+                "prompt_fallbacks": group["fallbacks"],
+            }
+        )
 
     return {
         "tasks": tasks_meta,
@@ -442,8 +432,7 @@ async def batch_analyze(
         raise HTTPException(
             status_code=400,
             detail=(
-                f"素材数量过多（去重后 {len(inspiration_ids)} 个），"
-                f"单次最多支持 {MAX_BATCH_ANALYZE_IDS} 个"
+                f"素材数量过多（去重后 {len(inspiration_ids)} 个），单次最多支持 {MAX_BATCH_ANALYZE_IDS} 个"
             ),
         )
 
@@ -453,8 +442,7 @@ async def batch_analyze(
         raise HTTPException(
             status_code=400,
             detail=(
-                "组合分析不支持自动合并标签（apply_tags 必须为 false）；"
-                "仅单模型批量分析支持 apply_tags=true"
+                "组合分析不支持自动合并标签（apply_tags 必须为 false）；仅单模型批量分析支持 apply_tags=true"
             ),
         )
 
@@ -491,10 +479,7 @@ async def batch_analyze(
                 status_code=400,
                 detail="所选素材均已在分析队列中，无需重复分析",
             )
-        raise HTTPException(
-            status_code=404,
-            detail="未找到任何可分析的图片素材"
-        )
+        raise HTTPException(status_code=404, detail="未找到任何可分析的图片素材")
 
     if is_multi:
         combinations = _resolve_prompt_combinations(models, prompt_ids)
@@ -540,8 +525,7 @@ async def batch_analyze(
             "task_id": task.id,
             "message": (
                 f"{prefix}已创建组合分析任务 #{task.id}：{len(valid_ids)} 个素材 × "
-                f"{len(combinations)} 个组合，共 {len(valid_ids) * len(combinations)} 次分析"
-                + skip_suffix
+                f"{len(combinations)} 个组合，共 {len(valid_ids) * len(combinations)} 次分析" + skip_suffix
             ),
             "count": len(valid_ids),
             "skipped": skipped,
@@ -554,8 +538,7 @@ async def batch_analyze(
     else:
         resp = {
             "task_id": task.id,
-            "message": f"{prefix}已创建批量分析任务 #{task.id}，共 {len(valid_ids)} 个素材"
-                       + skip_suffix,
+            "message": f"{prefix}已创建批量分析任务 #{task.id}，共 {len(valid_ids)} 个素材" + skip_suffix,
             "count": len(valid_ids),
             "skipped": skipped,
             "skipped_by_inflight": skipped_by_inflight,
@@ -583,8 +566,7 @@ async def unanalyzed_ids(
         ge=1,
         le=5000,
         description=(
-            "最多返回多少个未分析素材 ID（缺省=全部）；下推到 SQL LIMIT，"
-            "批量分析「取前 N 个」时不用先拉全量"
+            "最多返回多少个未分析素材 ID（缺省=全部）；下推到 SQL LIMIT，批量分析「取前 N 个」时不用先拉全量"
         ),
     ),
     db: AsyncSession = Depends(get_db),
@@ -595,9 +577,7 @@ async def unanalyzed_ids(
     ``limit`` 在 SQL 层下推（1~5000，缺省=全部），不传时兼容旧行为；响应
     ``{ids, count}`` 不变，``count`` 为本次实际返回的条数。
     """
-    ids = await ai_svc.get_unanalyzed_ids(
-        db, limit=limit if isinstance(limit, int) else None
-    )
+    ids = await ai_svc.get_unanalyzed_ids(db, limit=limit if isinstance(limit, int) else None)
     return {"ids": ids, "count": len(ids)}
 
 
@@ -617,8 +597,16 @@ async def analysis_history(
     """获取分析历史记录列表（仅标签分析，排除质量审核日志）。"""
     try:
         return await ai_svc.get_analysis_history(
-            db, page, size, status, model_name, inspiration_id,
-            start_date, end_date, sort_by, prompt_version,
+            db,
+            page,
+            size,
+            status,
+            model_name,
+            inspiration_id,
+            start_date,
+            end_date,
+            sort_by,
+            prompt_version,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"时间参数格式错误: {e}") from None
@@ -638,7 +626,13 @@ async def export_analysis_history_csv(
     """导出分析历史为 CSV（当前筛选条件，上限 10000 条）。"""
     try:
         items = await ai_svc.export_analysis_history(
-            db, status, model_name, inspiration_id, start_date, end_date, sort_by,
+            db,
+            status,
+            model_name,
+            inspiration_id,
+            start_date,
+            end_date,
+            sort_by,
             prompt_version,
         )
     except ValueError as e:
@@ -777,9 +771,7 @@ async def retry_all_failed(
         return {"message": "没有失败的记录", "count": 0}
 
     # 排除已在「进行中/排队中」的素材，避免与其它任务重复分析
-    kept_ids, _inflight = await _exclude_inflight_ids(
-        db, [t.inspiration_id for t in failed]
-    )
+    kept_ids, _inflight = await _exclude_inflight_ids(db, [t.inspiration_id for t in failed])
     kept_set = set(kept_ids)
     targets = [t for t in failed if t.inspiration_id in kept_set]
     if not targets:
@@ -791,9 +783,7 @@ async def retry_all_failed(
     if len(plan["tasks"]) > 1:
         multi_task_note = f"，共创建 {len(plan['tasks'])} 个任务"
     if plan["combo_count"]:
-        multi_task_note += (
-            f"，其中 {plan['combo_count']} 个组合任务按原失败记录的模型/Prompt 重跑"
-        )
+        multi_task_note += f"，其中 {plan['combo_count']} 个组合任务按原失败记录的模型/Prompt 重跑"
 
     ollama_running, ollama_msg = await _check_ollama_before_analysis()
     resp: dict[str, str | int | bool | list] = {
@@ -859,9 +849,7 @@ async def batch_retry_logs(
         return {"message": "没有可重试的素材", "count": 0}
 
     # 先做 inflight 过滤：进行中的素材不重复调度
-    kept_ids, _inflight = await _exclude_inflight_ids(
-        db, [t.inspiration_id for t in rows]
-    )
+    kept_ids, _inflight = await _exclude_inflight_ids(db, [t.inspiration_id for t in rows])
     kept_set = set(kept_ids)
     targets = [t for t in rows if t.inspiration_id in kept_set]
     if not targets:
@@ -873,9 +861,7 @@ async def batch_retry_logs(
     if len(plan["tasks"]) > 1:
         multi_task_note = f"，共创建 {len(plan['tasks'])} 个任务"
     if plan["combo_count"]:
-        multi_task_note += (
-            f"，其中 {plan['combo_count']} 个组合任务按原失败记录的模型/Prompt 重跑"
-        )
+        multi_task_note += f"，其中 {plan['combo_count']} 个组合任务按原失败记录的模型/Prompt 重跑"
 
     ollama_running, ollama_msg = await _check_ollama_before_analysis()
     resp: dict[str, str | int | bool | list] = {
@@ -903,9 +889,7 @@ async def batch_retry_logs(
 @_serialize_submission
 async def retag_analysis_by_tag(
     tag_id: int,
-    exclude_tag_id: int | None = Query(
-        default=None, description="排除标签：同时带有该标签的素材不纳入重打"
-    ),
+    exclude_tag_id: int | None = Query(default=None, description="排除标签：同时带有该标签的素材不纳入重打"),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str | int | bool | None]:
     """按标签重新 AI 分析：对该标签下「由 AI 打标」的全部素材按当前提示词强制重跑。
@@ -1038,13 +1022,15 @@ async def get_prompt_options() -> dict:
     options = [{"id": 0, "label": "当前默认提示词", "source": "current"}]
     for idx, v in enumerate(versions):
         saved_at = str(v.get("saved_at") or "")[:19].replace("T", " ")
-        options.append({
-            "id": idx + 1,
-            "label": f"版本 #{idx + 1}" + (f"（{saved_at}）" if saved_at else ""),
-            "source": "version",
-            "saved_at": v.get("saved_at"),
-            "length": v.get("length"),
-        })
+        options.append(
+            {
+                "id": idx + 1,
+                "label": f"版本 #{idx + 1}" + (f"（{saved_at}）" if saved_at else ""),
+                "source": "version",
+                "saved_at": v.get("saved_at"),
+                "length": v.get("length"),
+            }
+        )
     return {"model": model, "options": options}
 
 

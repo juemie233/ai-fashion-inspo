@@ -21,6 +21,13 @@ import urllib.parse
 
 from app.config import settings
 
+from .douyin_parsing import (
+    _canonical_douyin_url,
+    _extract_douyin_render_data,
+    _find_douyin_aweme_data as _find_douyin_aweme_data,
+    _normalize_douyin_media_url,
+    _parse_douyin_aweme_id as _parse_douyin_aweme_id,
+)
 from .scraper_common import (
     DOUYIN_DETAIL_ANCHOR,
     DOUYIN_DETAIL_READY,
@@ -54,173 +61,9 @@ from .scraper_download import (
 # ═══════════════════════════════════════════════════════════════
 
 
-def _parse_douyin_aweme_id(url: str) -> str | None:
-    """从抖音内容页 URL 提取作品 ID（纯函数，供单测）。
-
-    支持 https://www.douyin.com/video/{id}、/note/{id} 以及带查询串的变体；
-    分享短链（v.douyin.com/xxx）无法在客户端解析出 ID，返回 None 由调用方跳过。
-
-    Args:
-        url: 抖音内容页 URL。
-
-    Returns:
-        作品 ID 字符串，无法解析时返回 None。
-    """
-    if not url:
-        return None
-    low = url.split("?")[0].rstrip("/")
-    for kind in ("video", "note"):
-        marker = f"/{kind}/"
-        idx = low.find(marker)
-        if idx >= 0:
-            tail = low[idx + len(marker):]
-            seg = tail.split("/")[0] if "/" in tail else tail
-            return seg or None
-    return None
-
-
-def _canonical_douyin_url(href: str) -> str | None:
-    """把页面上的作品 href 归一化为规范详情页 URL（纯函数，供单测）。
-
-    卡片 href 通常带 previous_item_id 等长查询串，规范化后才能跨次运行
-    稳定去重。无法解析出作品 ID 时返回 None。
-
-    Args:
-        href: 页面上的作品 href。
-
-    Returns:
-        规范化后的详情页 URL，无法解析时返回 None。
-    """
-    clean = clean_media_url(href)
-    if not clean or clean.startswith("blob:") or clean.startswith("javascript"):
-        return None
-    if "douyin.com" not in clean:
-        return None
-    kind_marker = ""
-    for marker in ("/video/", "/note/"):
-        if marker in clean:
-            kind_marker = marker.rstrip("/")
-            break
-    if not kind_marker:
-        return None
-    aid = _parse_douyin_aweme_id(clean)
-    if not aid:
-        return None
-    return f"{DOUYIN_MEDIA_HOST}{kind_marker}/{aid}"
-
-
-def _normalize_douyin_media_url(src: str) -> str | None:
-    """归一化抖音媒体 URL：补协议头 / 补主机前缀；blob 等不可下载地址返回 None。
-
-    Args:
-        src: 原始媒体 URL 字符串。
-
-    Returns:
-        归一化后的 URL，不可下载时返回 None。
-    """
-    s = clean_media_url(src)
-    if not s or s.startswith("blob:") or s.startswith("javascript"):
-        return None
-    if s.startswith("/"):
-        return DOUYIN_MEDIA_HOST + s
-    if not s.startswith("http"):
-        return None
-    return s
-
-
 # ═══════════════════════════════════════════════════════════════
 #  RENDER_DATA 内嵌 JSON 提取
 # ═══════════════════════════════════════════════════════════════
-
-
-def _find_douyin_aweme_data(node, depth: int = 0) -> dict | None:
-    """在任意嵌套 JSON 中递归寻找抖音作品数据对象（depth 防御病态深嵌套）。
-
-    Args:
-        node: JSON 节点（dict / list）。
-        depth: 当前递归深度（防御上限 12）。
-
-    Returns:
-        找到的作品数据对象（包含 "desc" 字段的 dict），未找到返回 None。
-    """
-    if depth > 12:
-        return None
-    if isinstance(node, dict):
-        candidate = (
-            node.get("videoData")
-            or node.get("aweme_detail")
-            or node.get("awemeDetail")
-        )
-        if isinstance(candidate, dict) and "desc" in candidate:
-            return candidate
-        for v in node.values():
-            hit = _find_douyin_aweme_data(v, depth + 1)
-            if hit:
-                return hit
-    elif isinstance(node, list):
-        for v in node:
-            hit = _find_douyin_aweme_data(v, depth + 1)
-            if hit:
-                return hit
-    return None
-
-
-def _extract_douyin_render_data(page) -> dict:
-    """解析详情页内嵌的 RENDER_DATA SSR JSON，返回提取到的字段集合。
-
-    RENDER_DATA 是 URL 编码的 JSON 文本节点，包含当前作品的完整数据：
-    desc（正文）、video.play_addr（视频播放地址）、images（图集）、封面。
-    解析失败静默返回空 dict，由后续 DOM 层兜底。
-
-    Args:
-        page: Playwright 页面对象。
-
-    Returns:
-        {"img_urls": [...], "video_urls": [...], "caption": str}
-    """
-    out: dict = {"img_urls": [], "video_urls": [], "caption": ""}
-    try:
-        raw = page.evaluate(
-            "() => { const el = document.getElementById('RENDER_DATA');"
-            " return el ? el.textContent : ''; }"
-        )
-        if not raw:
-            return out
-        data = json.loads(urllib.parse.unquote(raw))
-    except Exception:
-        return out
-
-    aweme = _find_douyin_aweme_data(data)
-    if not aweme:
-        return out
-
-    out["caption"] = (aweme.get("desc") or "").strip()[:2000]
-
-    vid = aweme.get("video") or {}
-    # 封面图作为图片兜底（部分纯视频笔记只有这一张可用图）
-    for cover_key in ("origin_cover", "cover"):
-        url_list = ((vid.get(cover_key) or {}).get("url_list")) or []
-        for u in url_list[:1]:
-            normalized = _normalize_douyin_media_url(u)
-            if normalized and is_content_image(normalized):
-                out["img_urls"].append(normalized)
-                break
-
-    # 视频真实播放地址（play_addr 的 url_list 可能需要登录 Cookie 才可访问，
-    # 与「抓到详情立即下载 + 浏览器 Cookie 鉴权」策略配套）
-    for u in ((vid.get("play_addr") or {}).get("url_list")) or []:
-        normalized = _normalize_douyin_media_url(u)
-        if normalized:
-            out["video_urls"].append(normalized)
-
-    # 图集多图（仅图文笔记有 images 数组）
-    for im in (aweme.get("images") or [])[:20]:
-        for u in ((im or {}).get("url_list")) or []:
-            normalized = _normalize_douyin_media_url(u)
-            if normalized and is_content_image(normalized):
-                out["img_urls"].append(normalized)
-                break  # 每张图取第一个可用 CDN 地址即可
-    return out
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -317,9 +160,7 @@ def _extract_douyin_detail(page, note_url: str) -> dict:
     if slide_imgs or not is_video_note:
         img_elements = slide_imgs or page.query_selector_all("img")
         for img in img_elements:
-            src = clean_media_url(
-                img.get_attribute("src") or img.get_attribute("data-src") or ""
-            )
+            src = clean_media_url(img.get_attribute("src") or img.get_attribute("data-src") or "")
             if src and is_content_image(src) and src not in dom_imgs:
                 dom_imgs.append(src)
 
@@ -336,10 +177,7 @@ def _extract_douyin_detail(page, note_url: str) -> dict:
     # ── 视频：网络捕获 → RENDER_DATA → DOM <video>（跳过 blob）──
     seen_vids: set[str] = set()
     merged_vids: list[str] = []
-    for src in (
-        ([captured_media[0]] if captured_media else [])
-        + (rendered.get("video_urls") or [])
-    ):
+    for src in ([captured_media[0]] if captured_media else []) + (rendered.get("video_urls") or []):
         normalized = _normalize_douyin_media_url(src)
         if normalized and normalized not in seen_vids:
             seen_vids.add(normalized)
@@ -370,18 +208,12 @@ def _extract_douyin_detail(page, note_url: str) -> dict:
     # ── 话题标签：正文正则 + 话题锚点文本双路 ──
     tags: list[str] = []
     if result["caption"]:
-        tags.extend(
-            re.findall(
-                r"#([^\s#，,。！？.!?]{1,30})", result["caption"]
-            )
-        )
+        tags.extend(re.findall(r"#([^\s#，,。！？.!?]{1,30})", result["caption"]))
     for anchor in page.query_selector_all(DOUYIN_HASHTAG_ANCHOR)[:20]:
         t = (anchor.inner_text() or "").strip().lstrip("#").strip()
         if t:
             tags.append(t)
-    result["tags"] = list(
-        dict.fromkeys(t.strip() for t in tags if t.strip())
-    )
+    result["tags"] = list(dict.fromkeys(t.strip() for t in tags if t.strip()))
     return result
 
 
@@ -435,9 +267,7 @@ def _wait_verify_resolved(page, timeout: int = 180) -> bool:
     return True
 
 
-def _scroll_collect_cards(
-    page, detail_urls: list[str], max_items: int, max_scrolls: int
-) -> int:
+def _scroll_collect_cards(page, detail_urls: list[str], max_items: int, max_scrolls: int) -> int:
     """拟人化滚动收集当前页面作品卡片链接（搜索页与博主页共用）。
 
     滚动加载 + 提取 /video/、/note/ 锚点规范化后追加进 detail_urls；
@@ -452,9 +282,7 @@ def _scroll_collect_cards(
     for _ in range(max_scrolls):
         cards_seen += len(page.query_selector_all(DOUYIN_DETAIL_ANCHOR))
         for link in page.query_selector_all(DOUYIN_DETAIL_ANCHOR):
-            canonical = _canonical_douyin_url(
-                link.get_attribute("href") or ""
-            )
+            canonical = _canonical_douyin_url(link.get_attribute("href") or "")
             if canonical and canonical not in detail_urls:
                 detail_urls.append(canonical)
                 if len(detail_urls) >= max_items:
@@ -472,9 +300,7 @@ def _scroll_collect_cards(
         if random.random() < 0.5:
             _human_mouse_move(page)
         try:
-            page.evaluate(
-                "window.scrollTo(0, document.body.scrollHeight)"
-            )
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         except Exception:
             pass
         _rdsleep(1.0, 2.0)
@@ -528,16 +354,13 @@ def collect_douyin_detail_urls(
         return detail_urls, {
             "cards_seen": 0,
             "urls_extracted": 0,
-            "error": "触发机器人验证，等待人工解决超时"
-                     "（请在调试 Chrome 完成验证后重跑任务）",
+            "error": "触发机器人验证，等待人工解决超时（请在调试 Chrome 完成验证后重跑任务）",
         }
     _rdsleep(1.5, 3.0)
     if random.random() < 0.7:
         _human_mouse_move(page)
 
-    cards_seen = _scroll_collect_cards(
-        page, detail_urls, max_items, max_scrolls
-    )
+    cards_seen = _scroll_collect_cards(page, detail_urls, max_items, max_scrolls)
 
     # 滚动一轮颗粒无收且页面转为验证态（风控中途触发）：等人工解决后补滚一轮
     if not detail_urls and _is_verify_page(page):
@@ -547,9 +370,7 @@ def collect_douyin_detail_urls(
                 "urls_extracted": len(detail_urls),
                 "error": "采集过程中触发机器人验证，等待人工解决超时",
             }
-        cards_seen += _scroll_collect_cards(
-            page, detail_urls, max_items, max_scrolls
-        )
+        cards_seen += _scroll_collect_cards(page, detail_urls, max_items, max_scrolls)
     return detail_urls, {
         "cards_seen": cards_seen,
         "urls_extracted": len(detail_urls),
@@ -676,9 +497,7 @@ def collect_douyin_search_urls(
     def _on_response(resp):
         try:
             u = resp.url or ""
-            if len(captured) < 12 and any(
-                h in u for h in DOUYIN_SEARCH_XHR_HINTS
-            ):
+            if len(captured) < 12 and any(h in u for h in DOUYIN_SEARCH_XHR_HINTS):
                 captured.append(resp)
         except Exception:
             pass
@@ -699,31 +518,22 @@ def collect_douyin_search_urls(
     page.on("response", _on_response)
     try:
         # ── 主路线：直连经典搜索页 ──
-        direct_url = DOUYIN_SEARCH_DIRECT_URL_FMT.format(
-            kw=urllib.parse.quote(keyword)
-        )
+        direct_url = DOUYIN_SEARCH_DIRECT_URL_FMT.format(kw=urllib.parse.quote(keyword))
         nav_error = goto_with_retry(page, direct_url, retries=1)
         if nav_error:
             print(f"  搜索页导航失败，转搜索框路线: {nav_error}")
         else:
             print("  已直连搜索页，等待结果渲染…")
             cards = _wait_search_cards(page, DOUYIN_SEARCH_RENDER_WAIT)
-            if not cards and _is_verify_page(page) and _wait_verify_resolved(
-                page
-            ):
-                funnel["error"] = (
-                    "触发机器人验证，等待人工解决超时"
-                    "（请在调试 Chrome 完成验证后重跑任务）"
-                )
+            if not cards and _is_verify_page(page) and _wait_verify_resolved(page):
+                funnel["error"] = "触发机器人验证，等待人工解决超时（请在调试 Chrome 完成验证后重跑任务）"
                 return detail_urls, funnel
             if cards:
                 cards = _stabilize_search_cards(page, cards)
             _rdsleep(1.5, 3.0)
             if random.random() < 0.7:
                 _human_mouse_move(page)
-            funnel["cards_seen"] = _scroll_collect_cards(
-                page, detail_urls, max_items, max_scrolls
-            )
+            funnel["cards_seen"] = _scroll_collect_cards(page, detail_urls, max_items, max_scrolls)
             if not detail_urls:
                 funnel["xhr_extracted"] = _digest_xhr()
             if detail_urls:
@@ -751,27 +561,20 @@ def collect_douyin_search_urls(
             _rdsleep(0.5, 1.0)
             inp.press("Enter")
         except Exception as e:
-            funnel["error"] = (
-                f"搜索框操作失败: {type(e).__name__}: {str(e)[:120]}"
-            )
+            funnel["error"] = f"搜索框操作失败: {type(e).__name__}: {str(e)[:120]}"
             return detail_urls, funnel
         print(f"  已在首页搜索框输入「{keyword}」并回车，等待结果渲染…")
 
         cards = _wait_search_cards(page, DOUYIN_SEARCH_RENDER_WAIT)
         if not cards and _is_verify_page(page) and _wait_verify_resolved(page):
-            funnel["error"] = (
-                "触发机器人验证，等待人工解决超时"
-                "（请在调试 Chrome 完成验证后重跑任务）"
-            )
+            funnel["error"] = "触发机器人验证，等待人工解决超时（请在调试 Chrome 完成验证后重跑任务）"
             return detail_urls, funnel
         if cards:
             cards = _stabilize_search_cards(page, cards)
         _rdsleep(1.5, 3.0)
         if random.random() < 0.7:
             _human_mouse_move(page)
-        funnel["cards_seen"] += _scroll_collect_cards(
-            page, detail_urls, max_items, max_scrolls
-        )
+        funnel["cards_seen"] += _scroll_collect_cards(page, detail_urls, max_items, max_scrolls)
         if not detail_urls:
             funnel["xhr_extracted"] = _digest_xhr()
 
@@ -850,31 +653,21 @@ def run_douyin_notes_pipeline(
         conn = None
     for i, note_url in enumerate(note_urls, 1):
         if budget is not None and items_added >= budget:
-            print(
-                f"  已入库 {items_added} 个 → 达到本轮预算，停止打开详情页"
-            )
+            print(f"  已入库 {items_added} 个 → 达到本轮预算，停止打开详情页")
             break
         detail_delay = random.uniform(2.0, 4.0)
         try:
             detail = _extract_douyin_detail(page, note_url)
         except Exception as e:
             err = str(e) or type(e).__name__
-            print(
-                f"  [{i}/{len(note_urls)}] 详情提取异常:"
-                f" {err[:80]}"
-            )
+            print(f"  [{i}/{len(note_urls)}] 详情提取异常: {err[:80]}")
             notes_log.append({"note": note_url, "error": err[:200]})
             time.sleep(detail_delay)
             continue
 
         if not detail["img_urls"] and not detail["video_urls"]:
-            print(
-                f"  [{i}/{len(note_urls)}] 详情页无内容"
-                f"（可能触发验证码或已删除）"
-            )
-            notes_log.append(
-                {"note": note_url, "error": "详情页无内容"}
-            )
+            print(f"  [{i}/{len(note_urls)}] 详情页无内容（可能触发验证码或已删除）")
+            notes_log.append({"note": note_url, "error": "详情页无内容"})
             time.sleep(detail_delay)
             continue
 
@@ -900,10 +693,7 @@ def run_douyin_notes_pipeline(
             # 循环开头已保证 items_added < budget，remaining 恒 ≥ 1，
             # 无需 max(remaining, 1)（预算恰好耗尽时 download_batch
             # 以 added >= remaining 立即停止，不会越界多采）。
-            remaining = (
-                (budget - items_added) if budget is not None
-                else 200
-            )
+            remaining = (budget - items_added) if budget is not None else 200
             added, sk_ex, sk_h, sk_n, sk_dup = download_batch(
                 img_pairs,
                 task_id,
@@ -925,10 +715,7 @@ def run_douyin_notes_pipeline(
 
         v_added = 0
         if video_pairs and download_video:
-            v_budget = (
-                (budget - items_added) if budget is not None
-                else 50
-            )
+            v_budget = (budget - items_added) if budget is not None else 50
             # 图片可能已把预算耗尽（v_budget=0）：download_videos 以
             # added >= remaining 立即停止，不会越界多采
             v_added, v_skipped = download_videos(
@@ -958,9 +745,7 @@ def run_douyin_notes_pipeline(
         tag_saved = None
         if conn is not None:
             try:
-                tag_saved = save_hashtags(
-                    conn, meta_map[note_url], note_url
-                )
+                tag_saved = save_hashtags(conn, meta_map[note_url], note_url)
                 conn.commit()
             except Exception:
                 pass
@@ -974,11 +759,7 @@ def run_douyin_notes_pipeline(
                 "hashtags_saved": tag_saved,
             }
         )
-        print(
-            f"  [{i}/{len(note_urls)}] 图 {len(img_pairs)} /"
-            f" 视频 {len(video_pairs)}"
-            f" → 入库 {added}"
-        )
+        print(f"  [{i}/{len(note_urls)}] 图 {len(img_pairs)} / 视频 {len(video_pairs)} → 入库 {added}")
         time.sleep(random.uniform(2.0, 4.0))  # 详情页间隔风控节奏
 
     if conn is not None:
@@ -1012,6 +793,4 @@ def resolve_douyin_profile_url(config: dict) -> str:
     puid = config.get("platform_user_id")
     if puid:
         return f"{DOUYIN_MEDIA_HOST}/user/{puid}"
-    raise RuntimeError(
-        "按博主采集缺少 profile_url / platform_user_id"
-    )
+    raise RuntimeError("按博主采集缺少 profile_url / platform_user_id")

@@ -5,7 +5,15 @@ import { ref, onMounted, onUnmounted, watch } from 'vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { useRouter, useRoute } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import {
+  cleanupOrphanFiles,
+  fetchAdminStats,
+  fetchDuplicateGroups,
+  fetchIntegrityCheck,
+  fetchLargestFiles,
+  startDeduplicate,
+  submitBatchDelete as submitBatchDeleteApi,
+} from '@/api/admin'
 import { API_DEEP_VERIFY_TIMEOUT_MS, API_SCAN_TIMEOUT_MS } from '@/constants/api'
 import { formatSize } from '@/utils/format'
 import { useAdminTask } from '@/composables/useAdminTask'
@@ -140,8 +148,7 @@ async function loadStats(): Promise<void> {
   statsLoading.value = true
   statsError.value = false
   try {
-    const res = await apiClient.get('/admin/stats')
-    stats.value = res.data
+    stats.value = await fetchAdminStats()
   } catch {
     statsError.value = true
     Message.error('加载统计数据失败')
@@ -155,8 +162,7 @@ async function loadLargestFiles(): Promise<void> {
   largestLoading.value = true
   largestError.value = false
   try {
-    const res = await apiClient.get('/admin/largest-files?limit=20')
-    largestFiles.value = res.data
+    largestFiles.value = await fetchLargestFiles()
   } catch {
     largestError.value = true
     Message.error('加载最大文件失败')
@@ -179,22 +185,30 @@ async function loadIntegrity(force = false, verifyHash = false) {
   try {
     // 首次/懒加载走普通请求（后端可走缓存）；手动「重新检查」才 force 全扫；
     // 深度校验（verify_hash=true）不走缓存且需读全库文件，单独放宽超时。
-    let res
+    let data: {
+      missing_files: MissingFile[]
+      orphan_files: OrphanFile[]
+      orphan_total_size_bytes: number
+      size_mismatches?: SizeMismatchFile[]
+      hash_mismatches?: HashMismatchFile[]
+      verify_hash: boolean
+      scanner?: string
+    }
     if (verifyHash) {
-      res = await apiClient.get('/admin/integrity-check?verify_hash=true', {
+      data = await fetchIntegrityCheck({
+        verifyHash: true,
         timeout: API_DEEP_VERIFY_TIMEOUT_MS,
       })
     } else {
-      const url = force ? '/admin/integrity-check?force=true' : '/admin/integrity-check'
-      res = await apiClient.get(url)
+      data = await fetchIntegrityCheck({ force })
     }
-    missingFiles.value = res.data.missing_files
-    orphanFiles.value = res.data.orphan_files
-    orphanSize.value = res.data.orphan_total_size_bytes
-    sizeMismatches.value = res.data.size_mismatches ?? []
-    hashMismatches.value = res.data.hash_mismatches ?? []
-    integrityVerifyHash.value = Boolean(res.data.verify_hash)
-    integrityScanner.value = res.data.scanner || 'python'
+    missingFiles.value = data.missing_files
+    orphanFiles.value = data.orphan_files
+    orphanSize.value = data.orphan_total_size_bytes
+    sizeMismatches.value = data.size_mismatches ?? []
+    hashMismatches.value = data.hash_mismatches ?? []
+    integrityVerifyHash.value = Boolean(data.verify_hash)
+    integrityScanner.value = data.scanner || 'python'
     integrityLoaded = true
   } catch {
     Message.error(verifyHash ? '深度校验失败' : '完整性检查失败')
@@ -224,12 +238,14 @@ async function loadDuplicates() {
   try {
     // 后端路由是 /admin/find-duplicates（/admin/duplicates 会 404）。
     // 同时放宽超时：全库重复扫描属于长请求，不能沿用 30 秒全局上限。
-    const res = await apiClient.get('/admin/find-duplicates', {
-      timeout: API_SCAN_TIMEOUT_MS,
-    })
-    duplicates.value = res.data.duplicate_groups
-    dupCount.value = res.data.duplicate_count
-    dupSize.value = res.data.wasted_bytes
+    const data = await fetchDuplicateGroups<{
+      duplicate_groups: DuplicateGroup[]
+      duplicate_count: number
+      wasted_bytes: number
+    }>(API_SCAN_TIMEOUT_MS)
+    duplicates.value = data.duplicate_groups
+    dupCount.value = data.duplicate_count
+    dupSize.value = data.wasted_bytes
   } catch (e) {
     Message.error(getApiErrorMessage(e, '重复检测失败'))
   } finally {
@@ -249,9 +265,7 @@ async function deduplicate() {
   deduplicating.value = true
   dedupResult.value = null
   try {
-    const { data } = await apiClient.post<{ message: string; task_id: number }>(
-      '/admin/deduplicate',
-    )
+    const data = await startDeduplicate<{ message: string; task_id: number }>()
     adminTask.value = {
       id: data.task_id,
       type: 'deduplicate',
@@ -275,9 +289,9 @@ async function deduplicate() {
 
 async function cleanOrphans() {
   try {
-    const res = await apiClient.post('/admin/cleanup-orphans')
+    const data = await cleanupOrphanFiles<{ deleted_count: number; freed_bytes: number }>()
     Message.success(
-      `已删除 ${res.data.deleted_count} 个孤立文件，释放 ${formatSize(res.data.freed_bytes)} 空间`,
+      `已删除 ${data.deleted_count} 个孤立文件，释放 ${formatSize(data.freed_bytes)} 空间`,
     )
     await loadIntegrity()
     await loadAll() // 顶部统计（存储总大小/来源分布）同步刷新
@@ -290,10 +304,7 @@ async function cleanOrphans() {
 
 /** 提交批量删除任务（按条件或按 ID 列表）并开启进度轮询 */
 async function submitBatchDelete(payload: { ids?: string[]; condition?: string }) {
-  const { data } = await apiClient.post<{ message: string; task_id: number }>(
-    '/admin/batch-delete',
-    payload,
-  )
+  const data = await submitBatchDeleteApi<{ message: string; task_id: number }>(payload)
   adminTask.value = {
     id: data.task_id,
     type: 'batch_delete',

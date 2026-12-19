@@ -30,7 +30,10 @@ vi.mock('@/api/client', () => ({
   default: { get: mocks.apiGet, post: vi.fn() },
 }))
 vi.mock('@/api/inspirations', () => ({ batchTrash: mocks.batchTrash }))
-vi.mock('@/api/admin', () => ({ resetAllData: mocks.resetAllData }))
+vi.mock('@/api/admin', async () => {
+  const actual = await vi.importActual<typeof import('@/api/admin')>('@/api/admin')
+  return { ...actual, resetAllData: mocks.resetAllData }
+})
 vi.mock('@arco-design/web-vue', async () => {
   const actual =
     await vi.importActual<typeof import('@arco-design/web-vue')>('@arco-design/web-vue')

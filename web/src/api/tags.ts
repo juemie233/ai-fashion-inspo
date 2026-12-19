@@ -264,3 +264,9 @@ export async function fetchTagTrend(tagId: number, granularity: string = 'month'
   }>(`/tags/${tagId}/trend`, { params: { granularity } })
   return data
 }
+
+/** 重新分析某标签下由 AI 打标产生的素材。 */
+export async function retagAiTagged<T = unknown>(tagId: number): Promise<T> {
+  const { data } = await apiClient.post<T>(`/ai/retag/${tagId}`)
+  return data
+}

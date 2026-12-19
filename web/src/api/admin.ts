@@ -3,6 +3,7 @@
 import apiClient from './client'
 import { API_SCAN_TIMEOUT_MS } from '@/constants/api'
 import { warnItems } from '@/utils/apiGuard'
+import type { Stats, LargeFile, ServiceHealth, VectorStats } from '@/types/admin'
 
 /** 每日新增趋势点 */
 export interface TrendPoint {
@@ -238,4 +239,112 @@ export async function resetAllData(): Promise<ResetAllDataResult> {
     params: { confirm: 'yes', confirm_text: 'DELETE' },
   })
   return data
+}
+
+/** 管理页概览统计。 */
+export async function fetchAdminStats(): Promise<Stats> {
+  const { data } = await apiClient.get<Stats>('/admin/stats')
+  return data
+}
+
+/** 最大文件列表。 */
+export async function fetchLargestFiles(limit = 20): Promise<LargeFile[]> {
+  const { data } = await apiClient.get<LargeFile[]>(`/admin/largest-files?limit=${limit}`)
+  return data
+}
+
+/** 数据完整性巡检（可选强制重扫/深度校验）。 */
+export async function fetchIntegrityCheck<T = unknown>(
+  options: {
+    force?: boolean
+    verifyHash?: boolean
+    timeout?: number
+  } = {},
+): Promise<T> {
+  if (options.verifyHash) {
+    const { data } = await apiClient.get<T>('/admin/integrity-check?verify_hash=true', {
+      timeout: options.timeout,
+    })
+    return data
+  }
+  if (options.force) {
+    const { data } = await apiClient.get<T>('/admin/integrity-check?force=true')
+    return data
+  }
+  const { data } = await apiClient.get<T>('/admin/integrity-check')
+  return data
+}
+
+/** 全库重复文件扫描。 */
+export async function fetchDuplicateGroups<T = unknown>(timeout?: number): Promise<T> {
+  const { data } = await apiClient.get<T>('/admin/find-duplicates', { timeout })
+  return data
+}
+
+/** 清理孤立文件。 */
+export async function cleanupOrphanFiles<T = unknown>(): Promise<T> {
+  const { data } = await apiClient.post<T>('/admin/cleanup-orphans')
+  return data
+}
+
+/** 创建批量删除任务（按条件或 ID 列表）。 */
+export async function submitBatchDelete<T = unknown>(payload: {
+  ids?: string[]
+  condition?: string
+}): Promise<T> {
+  const { data } = await apiClient.post<T>('/admin/batch-delete', payload)
+  return data
+}
+
+/** 启动全库去重删除任务。 */
+export async function startDeduplicate<T = unknown>(): Promise<T> {
+  const { data } = await apiClient.post<T>('/admin/deduplicate')
+  return data
+}
+
+/** 服务健康面板。 */
+export async function fetchServiceHealth(): Promise<ServiceHealth> {
+  const { data } = await apiClient.get<ServiceHealth>('/health/services')
+  return data
+}
+
+/** 向量化状态统计。 */
+export async function fetchVectorStats(): Promise<VectorStats> {
+  const { data } = await apiClient.get<VectorStats>('/admin/vector-stats')
+  return data
+}
+
+/** 创建向量回填/重建任务。 */
+export async function startVectorBackfill<T = unknown>(
+  payload?: Record<string, unknown>,
+): Promise<T> {
+  const { data } = await apiClient.post<T>('/admin/vector-backfill', payload)
+  return data
+}
+
+/** 手机图剪裁候选扫描。 */
+export async function scanPhoneScreenshots<T = unknown>(
+  payload: Record<string, unknown>,
+  timeout = 120000,
+): Promise<T> {
+  const { data } = await apiClient.post<T>('/admin/crop-phone-screenshots/scan', payload, {
+    timeout,
+  })
+  return data
+}
+
+/** 执行手机图剪裁。 */
+export async function applyPhoneScreenshots<T = unknown>(
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const { data } = await apiClient.post<T>('/admin/crop-phone-screenshots/apply', payload)
+  return data
+}
+
+/** 检查文件 SHA-256 是否已存在。 */
+export async function checkDuplicateHash(hash: string): Promise<boolean> {
+  const { data } = await apiClient.get<{ exists: boolean }>('/admin/check-duplicate', {
+    params: { hash },
+  })
+  return Boolean(data.exists)
 }

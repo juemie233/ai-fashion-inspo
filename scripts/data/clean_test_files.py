@@ -83,35 +83,52 @@ def main() -> None:
         since_ts = (datetime.now() - timedelta(days=1)).timestamp()
     recent_cutoff_ts = datetime.now().timestamp() - args.recent_minutes * 60
 
-    # 收集数据库中的真实路径
+    # 收集数据库中的真实路径（白名单必须完整：任一查询失败时 --delete 一律拒绝，fail-closed）
     known_paths = set()
+    whitelist_failed = False
     if not DB_PATH.exists():
         print(f"[错误] 数据库不存在，无法建立白名单：{DB_PATH}", file=sys.stderr)
         if args.delete:
             print("拒绝在数据库不可用时执行 --delete（可能误删真实素材）。", file=sys.stderr)
             sys.exit(1)
+        whitelist_failed = True
         print("仅做扫描（未删除），但白名单为空，结果不可信。", file=sys.stderr)
     else:
         # 只读打开：本脚本按「库内无记录 + 测试时段 + 纯色小图」判定，只查不写库
-        conn = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
-        # 各表媒体路径字段 → 白名单（新增路径字段时在此登记即可纳入保护）
-        # 注意：没有 persons 表，人物头像在 bloggers / models
-        path_columns = {
-            "inspirations": ("file_path", "thumbnail_path"),
-            "bloggers": ("avatar_path",),
-            "models": ("avatar_path",),
-        }
-        for table, columns in path_columns.items():
-            for column in columns:
-                try:
-                    for (p,) in conn.execute(
-                        f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL"
-                    ):
-                        if p:
-                            known_paths.add(p.replace("\\", "/"))
-                except sqlite3.Error as exc:
-                    print(f"[警告] 白名单查询失败 {table}.{column}: {exc}", file=sys.stderr)
-        conn.close()
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
+            # 各表媒体路径字段 → 白名单（新增路径字段时在此登记即可纳入保护）
+            # 注意：没有 persons 表，人物头像在 bloggers / models
+            path_columns = {
+                "inspirations": ("file_path", "thumbnail_path"),
+                "bloggers": ("avatar_path",),
+                "models": ("avatar_path",),
+            }
+            for table, columns in path_columns.items():
+                for column in columns:
+                    try:
+                        for (p,) in conn.execute(
+                            f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL"
+                        ):
+                            if p:
+                                known_paths.add(p.replace("\\", "/"))
+                    except sqlite3.Error as exc:
+                        whitelist_failed = True
+                        print(f"[警告] 白名单查询失败 {table}.{column}: {exc}", file=sys.stderr)
+        except sqlite3.Error as exc:
+            whitelist_failed = True
+            print(f"[错误] 无法只读打开数据库建立白名单：{exc}", file=sys.stderr)
+        finally:
+            if conn is not None:
+                conn.close()
+    if whitelist_failed and args.delete:
+        print(
+            "拒绝执行 --delete：数据库白名单不完整（数据库不存在或部分查询失败），"
+            "继续删除可能误删真实素材。",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     print(f"数据库已知路径: {len(known_paths)} 条（storage={STORAGE_DIR}）")
 
     candidates = []

@@ -358,7 +358,20 @@ async def apply_crops(args: argparse.Namespace) -> None:
                 tmp = None
 
                 # 5. 重新生成缩略图（失败仅告警，沿用旧缩略图）
+                # 缩略图文件名由原图 stem 派生，原地裁剪后新旧缩略图通常是同一路径；
+                # 先备份旧缩略图，写库失败回滚时才能原样恢复，而不是把旧缩略图删掉。
                 old_thumb = insp.thumbnail_path
+                old_thumb_full = (
+                    settings.storage_root / old_thumb if old_thumb else None
+                )
+                thumb_backup: Path | None = None
+                if old_thumb_full and old_thumb_full.is_file():
+                    try:
+                        thumb_backup = backup_dir / f"{insp_id}_thumb{old_thumb_full.suffix or '.jpg'}"
+                        shutil.copy2(old_thumb_full, thumb_backup)
+                    except OSError as exc:
+                        thumb_backup = None
+                        print(f"  警告 {insp_id}: 备份旧缩略图失败（{exc}）")
                 thumb_path = old_thumb
                 new_thumb = None
                 try:
@@ -391,7 +404,13 @@ async def apply_crops(args: argparse.Namespace) -> None:
                     await db.rollback()
                     shutil.copy2(backup_file, full)
                     if new_thumb:
-                        (settings.storage_root / new_thumb).unlink(missing_ok=True)
+                        new_thumb_full = settings.storage_root / new_thumb
+                        if old_thumb and new_thumb == old_thumb:
+                            # 同一路径：generate_thumbnail 已覆盖旧缩略图，必须还原备份
+                            if thumb_backup and thumb_backup.is_file():
+                                shutil.copy2(thumb_backup, new_thumb_full)
+                        else:
+                            new_thumb_full.unlink(missing_ok=True)
                     raise RuntimeError(f"写库失败，已从备份恢复原图: {exc}") from exc
 
                 successes.append((insp_id, new_hash, thumb_path, colors))

@@ -8,7 +8,7 @@
 
 import { computed, onMounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { repairF2Auto } from '@/api/scraper'
 import { useF2Import } from '@/composables/useF2Import'
 import { formatDate } from '@/utils/format'
 import { getApiErrorMessage } from '@/utils/apiError'
@@ -167,12 +167,12 @@ async function onSaveAutoCollects() {
 async function onRepairAuto() {
   repairing.value = true
   try {
-    const { data } = await apiClient.post<{
+    const data = await repairF2Auto<{
       ok: boolean
       issues: string[]
       warnings: string[]
       repairs: string[]
-    }>('/scraper/f2-auto/repair')
+    }>()
     if (data.issues.length) {
       Message.warning(
         `检测到 ${data.issues.length} 个问题：${data.issues.join('；')}；处理：${data.repairs.join('；')}`,

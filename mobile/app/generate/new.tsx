@@ -20,9 +20,11 @@ import {
   View,
 } from 'react-native'
 import { useRouter } from 'expo-router'
+import { Image } from 'expo-image'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import AppText from '../../components/ui/AppText'
 import Button from '../../components/ui/Button'
+import ReferencePicker from '../../components/ReferencePicker'
 import Icon from '../../components/Icon'
 import { SkeletonList } from '../../components/ui/Skeleton'
 import {
@@ -35,6 +37,7 @@ import {
   buildGeneratePayload,
   defaultFormState,
   SIZE_PRESETS,
+  switchKind,
   type GenerateFormState,
   type SizePresetKey,
 } from '../../utils/generateForm'
@@ -69,6 +72,10 @@ export default function NewGenerateScreen() {
     referenceIds: [],
   })
   const [submitting, setSubmitting] = useState(false)
+  /** 选参考图弹层（i2i 用） */
+  const [pickerOpen, setPickerOpen] = useState(false)
+  /** 已选参考图的缩略图地址（id → url，供表单展示） */
+  const [refThumbs, setRefThumbs] = useState<Record<string, string>>({})
 
   useEffect(() => {
     let alive = true
@@ -81,7 +88,7 @@ export default function NewGenerateScreen() {
         setForm((prev) => {
           // 重试只更新档位：用户已填的描述/负向词/尺寸/张数/种子一律保留
           const usableKeys = result.items
-            .filter((spec) => (spec.kind || 't2i') === 't2i')
+            .filter((spec) => (spec.kind || 't2i') === prev.kind)
             .map((spec) => spec.key)
           if (usableKeys.includes(prev.modelKey)) return prev
           // 首次加载（modelKey 为空）或原档位已失效：只回填默认档位，其余字段不动
@@ -98,9 +105,12 @@ export default function NewGenerateScreen() {
     }
   }, [reloadKey])
 
-  /** 只看文生图档位（一期不做参考图改款） */
-  const t2iModels = models.filter((spec) => (spec.kind || 't2i') === 't2i')
-  const currentSpec = t2iModels.find((spec) => spec.key === form.modelKey) ?? t2iModels[0] ?? null
+  /** 当前生成方式下可用的档位（t2i 文生图 / i2i 参考图改款） */
+  const kindModels = models.filter((spec) => (spec.kind || 't2i') === form.kind)
+  const currentSpec =
+    kindModels.find((spec) => spec.key === form.modelKey) ?? kindModels[0] ?? null
+  /** i2i 参考图上限（取当前档位 max_refs；缺省 10） */
+  const maxRefs = Math.max(1, Number(currentSpec?.max_refs ?? 10))
   const maxCount = Number(limits?.max_count ?? 4)
   const countOptions = COUNT_OPTIONS.filter((n) => n <= maxCount)
   const estimatedCost =
@@ -112,7 +122,7 @@ export default function NewGenerateScreen() {
     if (submitting) return
     setSubmitting(true)
     try {
-      const payload = buildGeneratePayload(form, t2iModels, limits ?? undefined)
+      const payload = buildGeneratePayload(form, kindModels, limits ?? undefined)
       const result = await submitGenerateRun(payload)
       successFeedback()
       router.replace(`/generate/${result.run_id}`)
@@ -157,12 +167,41 @@ export default function NewGenerateScreen() {
           </View>
         ) : null}
 
+        {/* 生成方式：文生图（t2i）/ 参考图改款（i2i） */}
+        <AppText variant="subtitle" style={styles.sectionTitle}>
+          生成方式
+        </AppText>
+        <View style={styles.chipRow}>
+          {(
+            [
+              { kind: 't2i' as const, label: '文生图' },
+              { kind: 'i2i' as const, label: '参考图改款' },
+            ]
+          ).map((option) => {
+            const active = form.kind === option.kind
+            return (
+              <Pressable
+                key={option.kind}
+                testID={`gen-kind-${option.kind}`}
+                onPress={() => setForm((prev) => switchKind(prev, option.kind, models))}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: active }}
+                style={[styles.chip, active && styles.chipActive]}
+              >
+                <AppText variant="caption" color={active ? 'brandText' : 'textSecondary'}>
+                  {option.label}
+                </AppText>
+              </Pressable>
+            )
+          })}
+        </View>
+
         {/* 档位 */}
         <AppText variant="subtitle" style={styles.sectionTitle}>
           模型档位
         </AppText>
         <View style={styles.card}>
-          {t2iModels.map((spec) => {
+          {kindModels.map((spec) => {
             const active = spec.key === form.modelKey
             const cost =
               typeof spec.cost_per_image_cny === 'number'
@@ -194,6 +233,68 @@ export default function NewGenerateScreen() {
             )
           })}
         </View>
+
+        {/* 参考图（仅参考图改款）：1 ~ maxRefs 张，从素材库选 */}
+        {form.kind === 'i2i' ? (
+          <>
+            <AppText variant="subtitle" style={styles.sectionTitle}>
+              参考图
+            </AppText>
+            <View style={styles.card}>
+              <View style={styles.refBox}>
+                {form.referenceIds.length > 0 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.refList}
+                  >
+                    {form.referenceIds.map((refId) => (
+                      <View key={refId} style={styles.refItem}>
+                        {refThumbs[refId] ? (
+                          <Image
+                            source={{ uri: refThumbs[refId] }}
+                            style={styles.refThumb}
+                            contentFit="cover"
+                          />
+                        ) : null}
+                        <Pressable
+                          onPress={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              referenceIds: prev.referenceIds.filter((x) => x !== refId),
+                            }))
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel="移除参考图"
+                          hitSlop={6}
+                          style={styles.refRemove}
+                        >
+                          <Icon
+                            name="close"
+                            size={theme.icon.sm}
+                            color={theme.color.textOnMedia}
+                          />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </ScrollView>
+                ) : (
+                  <AppText variant="caption" color="textTertiary">
+                    参考图改款需要 1~{maxRefs} 张参考素材（主体 / 服装），点下面按钮从素材库选。
+                  </AppText>
+                )}
+              </View>
+              <View style={styles.refPickRow}>
+                <Button
+                  testID="gen-pick-refs"
+                  title={`选参考图（${form.referenceIds.length}/${maxRefs}）`}
+                  variant="secondary"
+                  onPress={() => setPickerOpen(true)}
+                />
+              </View>
+            </View>
+          </>
+        ) : null}
 
         {/* 描述 */}
         <AppText variant="subtitle" style={styles.sectionTitle}>
@@ -294,6 +395,18 @@ export default function NewGenerateScreen() {
         </View>
       </ScrollView>
 
+      <ReferencePicker
+        visible={pickerOpen}
+        selected={form.referenceIds}
+        maxRefs={maxRefs}
+        onClose={() => setPickerOpen(false)}
+        onConfirm={(ids, thumbs) => {
+          setPickerOpen(false)
+          setForm((prev) => ({ ...prev, referenceIds: ids }))
+          setRefThumbs(thumbs)
+        }}
+      />
+
       <View style={[styles.footer, { paddingBottom: insets.bottom + 8 }]}>
         <Button
           testID="gen-submit"
@@ -355,6 +468,32 @@ const makeStyles = (t: Theme) =>
       justifyContent: 'center',
     },
     chipActive: { borderColor: t.color.brandFill, backgroundColor: t.color.bgSubtle },
+    refBox: { padding: t.space.md, minHeight: 56, justifyContent: 'center' },
+    refList: { gap: t.space.sm },
+    refItem: {
+      width: 64,
+      height: 64,
+      borderRadius: t.radius.card,
+      overflow: 'hidden',
+      backgroundColor: t.color.bgSubtle,
+    },
+    refThumb: { width: '100%', height: '100%' },
+    refRemove: {
+      position: 'absolute',
+      top: 2,
+      right: 2,
+      width: 22,
+      height: 22,
+      borderRadius: t.radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: t.color.scrim,
+    },
+    refPickRow: {
+      paddingHorizontal: t.space.md,
+      paddingBottom: t.space.md,
+      alignItems: 'flex-start',
+    },
     noticeRow: { flexDirection: 'row', gap: t.space.xs, alignItems: 'flex-start' },
     noticeText: { flex: 1 },
     loadError: { gap: t.space.sm, alignItems: 'flex-start' },

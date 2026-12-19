@@ -59,6 +59,24 @@ async def _ensure_platform_idle(db: AsyncSession, platform: str) -> None:
                     "请等待完成后再创建采集任务"
                 ),
             )
+        spider_id = (
+            await db.execute(
+                select(TaskQueue.id)
+                .where(
+                    TaskQueue.type == "spider_xhs_fetch",
+                    TaskQueue.status.in_(["pending", "running"]),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if spider_id is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"已有进行中的 Spider_XHS 采集任务（#{spider_id}），"
+                    "请等待完成后再创建采集任务"
+                ),
+            )
 
 
 async def get_scraper_sources() -> dict:

@@ -31,6 +31,7 @@ import SelectionBar from '../../components/SelectionBar'
 import CollectionPicker from '../../components/CollectionPicker'
 import SortSheet from '../../components/SortSheet'
 import SourceFilterSheet from '../../components/SourceFilterSheet'
+import InspirationDetailPanel from '../../components/InspirationDetailPanel'
 import RatingSheet from '../../components/RatingSheet'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
@@ -52,7 +53,7 @@ import {
 import { sourceLabel } from '../../utils/sourceLabel'
 import { sourceFilterLabel } from '../../utils/sourceFilter'
 import { dominantColor } from '../../utils/dominantColor'
-import { gridColumns } from '../../utils/layout'
+import { gridColumns, isWideDetail } from '../../utils/layout'
 import { Image } from 'expo-image'
 import {
   formatCacheTime,
@@ -102,8 +103,10 @@ export default function GalleryScreen() {
   } = useInspirationStore()
 
   const { width } = useWindowDimensions()
-  /** 平板/大屏切 3 列（600dp 断点），手机保持 2 列 */
-  const columns = gridColumns(width)
+  /** 宽屏双栏（≥768dp）：左列表 + 右详情并排（B 项平板双栏） */
+  const wideDetail = isWideDetail(width)
+  /** 平板/大屏切 3 列（600dp 断点），手机保持 2 列；双栏时按左栏宽度算列数 */
+  const columns = gridColumns(wideDetail ? width * 0.56 : width)
   const [refreshing, setRefreshing] = useState(false)
   /** 是否处于多选模式（与「已选数量」分开：可以从页头「选择」进入但不选任何素材） */
   const [selectionMode, setSelectionMode] = useState(false)
@@ -112,6 +115,8 @@ export default function GalleryScreen() {
   const [sortOpen, setSortOpen] = useState(false)
   /** 来源筛选弹层（含「AI 生成」） */
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false)
+  /** 宽屏双栏：右栏展示的素材 id（窄屏不使用） */
+  const [detailId, setDetailId] = useState<string | null>(null)
   /** 批量打星弹层 */
   const [ratingSheetOpen, setRatingSheetOpen] = useState(false)
   const [snackbar, setSnackbar] = useState('')
@@ -133,6 +138,7 @@ export default function GalleryScreen() {
   useEffect(() => {
     setSelected([])
     setSelectionMode(false)
+    setDetailId(null)
   }, [filter, sort, ratingFilter, sourceFilter])
 
   // 弱网/离线（P1）：成功就写首页缓存；失败且列表为空就回退到缓存，并挂一条离线横幅
@@ -369,6 +375,13 @@ export default function GalleryScreen() {
             toggleSelect(item.id)
             return
           }
+          // 宽屏双栏：点卡片 = 选中右侧详情面板（不跳页）；窄屏仍进详情页
+          if (wideDetail) {
+            // 与窄屏一致：先预取原图，右栏打开详情时不白屏
+            void Image.prefetch(getFileUrl(apiBaseUrl, item.file_path)).catch(() => {})
+            setDetailId(item.id)
+            return
+          }
           // 进详情前先把原图塞进缓存：详情页打开时就不是「白底慢慢出图」
           void Image.prefetch(getFileUrl(apiBaseUrl, item.file_path)).catch(() => {})
           router.push(`/detail/${item.id}`)
@@ -402,8 +415,9 @@ export default function GalleryScreen() {
   const showError = !loading && Boolean(error) && displayItems.length === 0
 
   return (
-    <View style={styles.container}>
-      <ScreenHeader
+    <View style={[styles.container, wideDetail && styles.wideRow]}>
+      <View style={wideDetail ? styles.wideLeft : styles.flexFill}>
+        <ScreenHeader
         title="素材库"
         right={
           <>
@@ -419,6 +433,13 @@ export default function GalleryScreen() {
               onPress={openRandom}
               accessibilityLabel="随机看一张"
               testID="random-open"
+            />
+            <IconButton
+              name="star-outline"
+              color={theme.color.brandText}
+              onPress={() => router.push('/rate/random')}
+              accessibilityLabel="随机评分"
+              testID="random-rating-open"
             />
             <IconButton
               name={selectionMode ? 'close' : 'checkmark-circle-outline'}
@@ -571,6 +592,26 @@ export default function GalleryScreen() {
         message={snackbar}
         onHide={() => setSnackbarVisible(false)}
       />
+      </View>
+      {wideDetail ? (
+        <View style={styles.wideRight}>
+          {detailId ? (
+            <InspirationDetailPanel
+              key={detailId}
+              inspirationId={detailId}
+              embedded
+              onOpenItem={(next) => setDetailId(next)}
+              onRemoved={() => setDetailId(null)}
+            />
+          ) : (
+            <EmptyState
+              icon="image-outline"
+              title="点左侧素材查看详情"
+              description="大图、评分与标签会显示在这里"
+            />
+          )}
+        </View>
+      ) : null}
     </View>
   )
 }
@@ -578,6 +619,15 @@ export default function GalleryScreen() {
 const makeStyles = (t: Theme) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: t.color.bgPage },
+    wideRow: { flexDirection: 'row' },
+    flexFill: { flex: 1 },
+    wideLeft: { flex: 1.25 },
+    wideRight: {
+      flex: 1,
+      borderLeftWidth: StyleSheet.hairlineWidth,
+      borderLeftColor: t.color.divider,
+      backgroundColor: t.color.bgPage,
+    },
     grid: { padding: t.space.md, paddingBottom: t.space.xxl },
     row: { gap: t.space.md, marginBottom: t.space.md },
     selectionBanner: {

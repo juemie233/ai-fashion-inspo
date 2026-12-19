@@ -25,6 +25,7 @@ NON_GPU_TASK_TYPES = frozenset(
         "enrich_blogger_profile",
         "douyin_follow_sync",
         "xhs_follow_sync",
+        "spider_xhs_fetch",
         "blogger_avatar_fill",
         "f2_import",
         "tag_health_scan",

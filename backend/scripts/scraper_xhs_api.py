@@ -32,18 +32,29 @@
 卡片封面，博主模式直接失败），避免在限流时自动打开详情页继续加压。
 """
 
-import json
-import re
 import time
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 
+from .xhs_api_parsing import (
+    XHS_WEB_HOST as XHS_WEB_HOST,
+    _USER_ID_RE as _USER_ID_RE,
+    cookie_dict as cookie_dict,
+    extract_note_detail_state as extract_note_detail_state,
+    find_balanced_object as find_balanced_object,
+    first_note_of as first_note_of,
+    note_ref_of as note_ref_of,
+    note_state_to_detail as note_state_to_detail,
+    note_url_of as note_url_of,
+    parse_user_posted as parse_user_posted,
+    user_id_of as user_id_of,
+    video_state_of as video_state_of,
+)
 from .scraper_common import (
     ScraperBlockedError,
     _rdsleep,
     match_xhs_block_text,
-    xhs_video_urls_from_page_state,
 )
 
 try:  # 可选依赖：缺失时回退 Playwright（CI / 未升级环境不应因此崩溃）
@@ -61,9 +72,6 @@ except ImportError:  # pragma: no cover - 仅在未安装 xhshow 的环境命中
 
 """签名接口主机（与网页同源的 edith 域，项目 Cookie 探测也用该域）。"""
 XHS_API_HOST = "https://edith.xiaohongshu.com"
-
-"""网页主机（笔记详情页 HTML 从这里取）。"""
-XHS_WEB_HOST = "https://www.xiaohongshu.com"
 
 """博主笔记列表接口路径。"""
 XHS_USER_POSTED_PATH = "/api/sns/web/v1/user_posted"
@@ -100,13 +108,6 @@ _XHS_FATAL_STATUS = {
     471: "account_risk",
 }
 
-"""user_id 允许的字符集（与 `blogger_enrichment_service.PROFILE_ID_RE` 同口径）。
-
-不用 `str.isalnum()`：那会把带 `-`/`_` 的 uid 判成非法并静默回退 Playwright——
-本项目解析同类主页 URL 的地方一直认这两个字符，两处口径不能打架。
-"""
-_USER_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
-
 
 class XhsApiError(RuntimeError):
     """接口采集失败（非风控）：调用方据此回退 Playwright 路径。"""
@@ -120,277 +121,6 @@ def xhs_api_available() -> bool:
 # ═══════════════════════════════════════════════════════════════
 #  纯函数（无网络、无浏览器，便于单测）
 # ═══════════════════════════════════════════════════════════════
-
-
-def user_id_of(profile_url: str) -> str:
-    """从博主主页 URL 解析 user_id。
-
-    非主页链接（笔记/搜索/话题）返回空串——接口只认
-    ``/user/profile/{uid}``，混用会把笔记 ID 当 uid 传过去。
-
-    Args:
-        profile_url: 博主主页 URL（可带 xsec_token 等 query）。
-
-    Returns:
-        user_id；无法解析时返回空串。
-    """
-    path = (profile_url or "").split("?", 1)[0]
-    if "/user/profile/" not in path:
-        return ""
-    uid = path.split("/user/profile/", 1)[1].split("/")[0].strip()
-    return uid if _USER_ID_RE.fullmatch(uid) else ""
-
-
-def cookie_dict(cookies, domain_hint: str = "xiaohongshu") -> dict[str, str]:
-    """把各种 Cookie 形态归一成 ``{name: value}``。
-
-    实际出现三种形态：``{name: value}``、``{name: {name, value, ...}}``
-    （run_scraper 从 Playwright context 取）、``[{name, value, domain, ...}]``
-    （storage/cookies/*.json 的导出格式）。
-
-    Args:
-        cookies: 上述任一形态。
-        domain_hint: 只保留域名含该子串的条目。浏览器上下文含全站 Cookie，
-            混入其他站点会让 x-s-common 与实际站点对不上。
-
-    Returns:
-        Cookie 字典。
-    """
-    result: dict[str, str] = {}
-    if isinstance(cookies, dict):
-        for name, value in cookies.items():
-            if isinstance(value, dict):
-                domain = str(value.get("domain") or "")
-                if domain and domain_hint not in domain:
-                    continue
-                result[str(name)] = str(value.get("value") or "")
-            else:
-                result[str(name)] = str(value or "")
-        return result
-    for item in cookies or ():
-        if not isinstance(item, dict) or not item.get("name"):
-            continue
-        domain = str(item.get("domain") or "")
-        if domain and domain_hint not in domain:
-            continue
-        result[str(item["name"])] = str(item.get("value") or "")
-    return result
-
-
-def find_balanced_object(text: str, start: int) -> str:
-    """从 ``text[start]``（必须是 ``{``）起做括号配平扫描，返回完整对象字面量。
-
-    为什么不用正则：``\\{.*?\\}`` 非贪婪匹配会在第一个 ``}`` 收尾，嵌套对象会被
-    截断；贪婪又会在下一个对象处越界。配平扫描（跳过字符串与转义）才能稳定取到
-    对象真实边界。
-
-    Args:
-        text: 源文本。
-        start: ``{`` 的下标。
-
-    Returns:
-        完整对象字面量（含首尾花括号）。
-
-    Raises:
-        ValueError: 未找到配平的结尾（HTML 被截断或页面结构变化）。
-    """
-    depth = 0
-    in_str = False
-    escaped = False
-    for i in range(start, len(text)):
-        ch = text[i]
-        if in_str:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
-    raise ValueError("对象未闭合（页面结构变化或响应被截断）")
-
-
-def extract_note_detail_state(html: str) -> dict:
-    """从笔记详情页 HTML 取 ``noteDetailMap`` 子树。
-
-    只切子树而非整份 ``__INITIAL_STATE__``：外层含 ``undefined`` 等 JS 字面量，
-    整体解析需要字符串替换（脆弱且实测尾部仍有非法字面量）；``noteDetailMap``
-    本身是干净 JSON，直接 ``json.loads`` 即可。
-
-    Args:
-        html: 详情页 HTML。
-
-    Returns:
-        ``{note_id: {"note": {...}, ...}}``；找不到或解析失败返回空字典。
-    """
-    key = '"noteDetailMap"'
-    pos = html.find(key)
-    if pos < 0:
-        return {}
-    brace = html.find("{", pos + len(key))
-    if brace < 0:
-        return {}
-    try:
-        blob = find_balanced_object(html, brace)
-        data = json.loads(blob)
-    except (ValueError, json.JSONDecodeError):
-        # 页面结构变化/响应截断：降级为空，由调用方回退 Playwright
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def first_note_of(note_map: dict) -> dict:
-    """从 ``noteDetailMap`` 取第一篇笔记数据。
-
-    Args:
-        note_map: ``extract_note_detail_state`` 的返回值。
-
-    Returns:
-        笔记字典（``note`` 子节点优先）；无数据返回空字典。
-    """
-    if not isinstance(note_map, dict) or not note_map:
-        return {}
-    first = next(iter(note_map.values()), None)
-    if not isinstance(first, dict):
-        return {}
-    note = first.get("note")
-    return note if isinstance(note, dict) else first
-
-
-def note_url_of(note: dict) -> str:
-    """笔记记录 → 站点笔记 URL（**不带 xsec_token**）。
-
-    不带 token 是刻意的：该 URL 会作为 ``source_url`` 落库，token 会过期，
-    存进去的地址很快就打不开；去 token 后与 ``note_id_of()`` 口径一致，
-    也天然完成「同一篇笔记不同 token 只算一篇」的幂等。
-
-    Args:
-        note: ``user_posted`` 的笔记记录。
-
-    Returns:
-        笔记 URL；无 note_id 返回空串。
-    """
-    note_id = str(note.get("note_id") or "").strip()
-    return f"{XHS_WEB_HOST}/explore/{note_id}" if note_id else ""
-
-
-def note_ref_of(note_url: str) -> tuple[str, str, str]:
-    """从笔记 URL 提取详情接口所需的 ``note_id`` / ``xsec_token`` / ``xsec_source``。
-
-    搜索结果卡片与主页卡片的 href 都可能带 ``xsec_token`` 与
-    ``xsec_source``；同一篇笔记不同入口 token 可能不同，但 note_id 稳定。
-    缺失的 query 返回空串，由调用方决定是否跳过/回退。
-
-    Args:
-        note_url: 笔记 URL（可带 query）。
-
-    Returns:
-        ``(note_id, xsec_token, xsec_source)``。
-    """
-    raw = str(note_url or "").strip()
-    if not raw:
-        return "", "", ""
-    path = urlsplit(raw).path.rstrip("/")
-    note_id = path.split("/")[-1] if path else ""
-    query = parse_qs(urlsplit(raw).query)
-    token = str((query.get("xsec_token") or [""])[0])
-    source = str((query.get("xsec_source") or [""])[0])
-    return note_id, token, source
-
-
-def parse_user_posted(payload: dict) -> tuple[list[dict], str, bool]:
-    """解析 ``user_posted`` 响应。
-
-    Args:
-        payload: 接口返回的 JSON。
-
-    Returns:
-        ``(笔记列表, 下一页游标, 是否还有更多)``。
-    """
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, dict):
-        return [], "", False
-    notes = [n for n in (data.get("notes") or []) if isinstance(n, dict)]
-    return notes, str(data.get("cursor") or ""), bool(data.get("has_more"))
-
-
-def video_state_of(note: dict) -> dict:
-    """从笔记数据的 ``video`` 节点抽出视频状态（供无水印直链复用）。
-
-    与 Playwright 路径从页面 state 抠出的结构保持一致，于是
-    ``xhs_video_urls_from_page_state`` 可以原样复用（无水印原片优先）。
-
-    Args:
-        note: 笔记数据。
-
-    Returns:
-        ``{"originKey": str, "masters": [str, ...]}``。
-    """
-    video = note.get("video") or {}
-    consumer = video.get("consumer") or {}
-    stream = (video.get("media") or {}).get("stream") or {}
-    masters: list[str] = []
-    for item in stream.get("h264") or []:
-        if not isinstance(item, dict):
-            continue
-        url = item.get("masterUrl") or item.get("master_url") or ""
-        if url and url not in masters:
-            masters.append(url)
-    return {
-        "originKey": str(consumer.get("originVideoKey") or ""),
-        "masters": masters,
-    }
-
-
-def note_state_to_detail(note: dict) -> dict:
-    """笔记数据 → 与 ``scraper_xhs.extract_note_detail`` **同形**的详情字典。
-
-    保持同形是关键：``run_blogger_mode`` 的下载/入库/漏斗/日志全部复用，
-    接口与 DOM 两个来源可互换。
-
-    图片返回**原始** ``urlDefault``（不在这里展开原图候选链）——候选链由
-    ``scraper_download.download_batch`` 统一展开，与 DOM 路径口径一致。
-
-    Args:
-        note: 笔记数据（``noteDetailMap`` 里的 ``note`` 节点）。
-
-    Returns:
-        ``{"img_urls": [...], "video_urls": [...], "caption": str, "tags": [...]}``。
-    """
-    images = note.get("imageList") or note.get("image_list") or []
-    img_urls: list[str] = []
-    for item in images:
-        if not isinstance(item, dict):
-            continue
-        url = (
-            item.get("urlDefault")
-            or item.get("url_default")
-            or item.get("url")
-            or ""
-        )
-        if isinstance(url, str) and url.strip() and url not in img_urls:
-            img_urls.append(url.strip())
-
-    caption = str(note.get("desc") or note.get("title") or "")
-    tags = [
-        str(t.get("name")).strip()
-        for t in (note.get("tagList") or note.get("tag_list") or [])
-        if isinstance(t, dict) and str(t.get("name") or "").strip()
-    ]
-    return {
-        "img_urls": img_urls,
-        "video_urls": xhs_video_urls_from_page_state(video_state_of(note)),
-        "caption": caption,
-        "tags": tags,
-    }
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -413,10 +143,7 @@ def _html_headers() -> dict[str, str]:
     """笔记详情页 HTML 的浏览器请求头。"""
     return {
         "User-Agent": XHS_API_UA,
-        "Accept": (
-            "text/html,application/xhtml+xml,application/xml;q=0.9,"
-            "image/avif,image/webp,*/*;q=0.8"
-        ),
+        "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"),
         "Accept-Language": "zh-CN,zh;q=0.9",
     }
 
@@ -464,15 +191,11 @@ class XhsApiScraper:
         if not self.cookies:
             raise XhsApiError("小红书 Cookie 为空，无法调用接口")
         self._signer = Xhshow()
-        self._client = httpx.Client(
-            cookies=self.cookies, timeout=timeout, follow_redirects=True
-        )
+        self._client = httpx.Client(cookies=self.cookies, timeout=timeout, follow_redirects=True)
 
     # ── 内部 ──
 
-    def _request(
-        self, method: str, url: str, headers: dict, **kwargs
-    ) -> httpx.Response:
+    def _request(self, method: str, url: str, headers: dict, **kwargs) -> httpx.Response:
         try:
             resp = self._client.request(method, url, headers=headers, **kwargs)
         except httpx.HTTPError as e:
@@ -483,12 +206,8 @@ class XhsApiScraper:
     def _signed_get(self, path: str, params: dict, referer: str) -> dict:
         """签名 GET（URI 与请求串逐字节一致，见模块文档约束 1）。"""
         url = self._signer.build_url(XHS_API_HOST + path, params)
-        signed = self._signer.sign_headers_get(
-            uri=XHS_API_HOST + path, cookies=self.cookies, params=params
-        )
-        resp = self._request(
-            "GET", url, headers={**_api_headers(referer), **signed}
-        )
+        signed = self._signer.sign_headers_get(uri=XHS_API_HOST + path, cookies=self.cookies, params=params)
+        resp = self._request("GET", url, headers={**_api_headers(referer), **signed})
         try:
             payload = resp.json()
         except ValueError as e:
@@ -498,9 +217,7 @@ class XhsApiScraper:
 
     # ── 对外 ──
 
-    def blogger_notes(
-        self, user_id: str, max_notes: int, delay: float = 1.0
-    ) -> list[dict]:
+    def blogger_notes(self, user_id: str, max_notes: int, delay: float = 1.0) -> list[dict]:
         """分页拉取博主笔记列表。
 
         Args:
@@ -539,9 +256,7 @@ class XhsApiScraper:
                     break
             pages += 1
             page_size = (
-                XHS_POSTED_PAGE_SIZE
-                if unlimited
-                else min(XHS_POSTED_PAGE_SIZE, max_notes - len(notes))
+                XHS_POSTED_PAGE_SIZE if unlimited else min(XHS_POSTED_PAGE_SIZE, max_notes - len(notes))
             )
             payload = self._signed_get(
                 XHS_USER_POSTED_PATH,
@@ -570,9 +285,7 @@ class XhsApiScraper:
             _rdsleep(delay * 0.5, delay * 1.5)
         return notes
 
-    def note_detail(
-        self, note_id: str, xsec_token: str = "", xsec_source: str = ""
-    ) -> dict:
+    def note_detail(self, note_id: str, xsec_token: str = "", xsec_source: str = "") -> dict:
         """拉取单篇笔记详情（详情页 HTML → ``noteDetailMap`` → 详情字典）。
 
         Args:
@@ -598,9 +311,7 @@ class XhsApiScraper:
         resp = self._request("GET", url, headers=_html_headers())
         if "/explore/" not in str(resp.url):
             # token 失效/笔记删除会被重定向到错误页：非致命，跳过本篇
-            raise ScraperBlockedError(
-                "not_found", f"笔记 {note_id} 被重定向到 {str(resp.url)[:80]}"
-            )
+            raise ScraperBlockedError("not_found", f"笔记 {note_id} 被重定向到 {str(resp.url)[:80]}")
         note = first_note_of(extract_note_detail_state(resp.text))
         if not note:
             raise XhsApiError(f"笔记 {note_id} 详情页未取到 noteDetailMap")

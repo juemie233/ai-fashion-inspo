@@ -15,11 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.task import TaskQueue
+from app.services.task_constants import TERMINAL_TASK_STATUSES
 from app.utils.time import utcnow
 
 logger = logging.getLogger(__name__)
-
-TERMINAL_TASK_STATUSES = ("success", "failed", "cancelled")
 
 
 async def prune_task_results(

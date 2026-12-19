@@ -564,3 +564,13 @@ export async function deleteRejectedInspirations() {
   )
   return data
 }
+
+/** 从 URL 导入素材。 */
+export async function importInspirationFromUrl<T = unknown>(payload: {
+  url: string
+  source_author?: string
+  tags?: string[]
+}): Promise<T> {
+  const { data } = await apiClient.post<T>('/inspirations/from-url', payload)
+  return data
+}

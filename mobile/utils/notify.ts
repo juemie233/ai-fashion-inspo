@@ -75,6 +75,27 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   }
 }
 
+/** 系统通知权限快照（不弹框）：设置页据此显示「去系统设置开启」引导 */
+export interface NotificationPermission {
+  granted: boolean
+  canAskAgain: boolean
+}
+
+/**
+ * 只读查系统通知权限（不弹系统授权框）。
+ *
+ * 华为（EMUI）等设备不弹 Android 13 的 POST_NOTIFICATIONS 授权框（真机验证踩坑 Q-12），
+ * 设置页用这个结果提示用户「系统里关闭了通知，点这里去开启」，而不是默默失败。
+ */
+export async function getNotificationPermission(): Promise<NotificationPermission> {
+  try {
+    const status = await Notifications.getPermissionsAsync()
+    return { granted: Boolean(status.granted), canAskAgain: status.canAskAgain !== false }
+  } catch {
+    return { granted: false, canAskAgain: true }
+  }
+}
+
 /** 建通知渠道（Android 8+ 必需；重复调用是幂等的） */
 async function ensureChannel(): Promise<void> {
   try {

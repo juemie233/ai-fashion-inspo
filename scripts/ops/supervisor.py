@@ -382,22 +382,55 @@ class ManagedService:
         return _http_ok(self.health_url)
 
     def stop(self) -> None:
-        """终止子进程（先温和 terminate，超时强杀）。"""
+        """终止子进程及其进程树（Windows 下用 taskkill /T，避免孤儿孙进程）。"""
         proc = self.proc
         if proc is None:
             return
         if proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=5)
-            except Exception:
+            if os.name == "nt":
+                # 后端/worker 可能再拉起采集、ffmpeg、浏览器等孙进程；
+                # proc.terminate/kill 在 Windows 只杀直接子进程，必须按进程树终止。
                 try:
-                    proc.kill()
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                        check=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
                 except Exception:
                     pass
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/PID", str(proc.pid), "/T"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=10,
+                            check=False,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+            else:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
         self.proc = None
 
     def handle_exit(self) -> None:

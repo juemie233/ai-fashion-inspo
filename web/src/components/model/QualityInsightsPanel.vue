@@ -11,7 +11,7 @@
  */
 
 import { computed, onMounted, ref } from 'vue'
-import apiClient from '@/api/client'
+import { fetchQualityGray, fetchQualityPromptAb, fetchQualityStatsBySource } from '@/api/aiQuality'
 import { sourceLabel } from '@/utils/sourceLabel'
 import { qualityReasonLabel } from '@/utils/qualityReason'
 
@@ -63,19 +63,17 @@ async function loadAll() {
   loading.value = true
   try {
     const [src, gray, ab] = await Promise.allSettled([
-      apiClient.get<{ items: SourceRow[] }>('/ai/quality-stats-by-source'),
-      apiClient.get<{ items: GrayRow[]; threshold: number }>('/ai/quality-gray', {
-        params: { limit: 20 },
-      }),
-      apiClient.get<{ items: PromptRow[] }>('/ai/quality-prompt-ab'),
+      fetchQualityStatsBySource<{ items: SourceRow[] }>(),
+      fetchQualityGray<{ items: GrayRow[]; threshold: number }>(20),
+      fetchQualityPromptAb<{ items: PromptRow[] }>(),
     ])
     // 三个接口彼此独立：任一失败不影响其它两块展示（allSettled 而非 all）
-    if (src.status === 'fulfilled') sourceRows.value = src.value.data.items
+    if (src.status === 'fulfilled') sourceRows.value = src.value.items
     if (gray.status === 'fulfilled') {
-      grayRows.value = gray.value.data.items
-      grayThreshold.value = gray.value.data.threshold
+      grayRows.value = gray.value.items
+      grayThreshold.value = gray.value.threshold
     }
-    if (ab.status === 'fulfilled') promptRows.value = ab.value.data.items
+    if (ab.status === 'fulfilled') promptRows.value = ab.value.items
   } finally {
     loading.value = false
   }
