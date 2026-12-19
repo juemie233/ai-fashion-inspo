@@ -17,7 +17,7 @@ from app.services.tag_service import get_or_create_tag
 from app.utils.leg_posture import LEG_POSTURE_CATEGORY, normalize_leg_posture
 from app.utils.style_rules import enforce_jk_style_rule
 from app.utils.tag_compliance import (
-    COLOR_HINTS,
+    compose_colored_item_type,
     is_bare_garment_word,
     is_color_carry_item_type,
 )
@@ -210,21 +210,6 @@ def _strip_color_prefixes(
     return base, hits
 
 
-def _item_type_has_color_word(item_type: str, color_out: str) -> bool:
-    """判断单品名自身是否已含颜色语义（避免「白色」+「小白鞋」叠成重复色名）。"""
-    if any(hint in item_type for hint in COLOR_HINTS):
-        return True
-    if color_out:
-        stem = (
-            color_out[:-1]
-            if color_out.endswith("色") and len(color_out) > 1
-            else color_out
-        )
-        if stem and stem in item_type:
-            return True
-    return False
-
-
 def _resolve_item_type_output(
     item_type: str,
     base_type: str,
@@ -248,11 +233,34 @@ def _resolve_item_type_output(
         return "", ""
     if prefix_hits:
         display_type = item_type
-    elif color_out and not _item_type_has_color_word(item_type, color_out):
-        display_type = normalize_tag_name(f"{color_out}{item_type}")
     else:
-        display_type = item_type
+        display_type = compose_colored_item_type(item_type, color_out)
     return display_type, display_type
+
+
+def parse_color_carry_item(
+    raw_type: str,
+    raw_color: str,
+    *,
+    color_prefixes: Sequence[str] | None = None,
+) -> tuple[str, str]:
+    """解析模型 items 中的袜类/鞋靴单品，返回 (基础单品名, 颜色名)。
+
+    供存量颜色恢复迁移复用：模型原始 type 可能已带颜色前缀，也可能只有基础名
+    + color 字段；返回去除颜色前缀后的基础名与归一化颜色（颜色字段优先，
+    否则取 type 前缀颜色）。非袜类/鞋靴或空类型返回 ``("", "")``。
+    """
+    item_type = normalize_tag_name((raw_type or "").strip())
+    if not item_type or not is_color_carry_item_type(item_type):
+        return "", ""
+    prefixes = tuple(color_prefixes) if color_prefixes else DEFAULT_COLOR_PREFIXES
+    color = normalize_color((raw_color or "").strip())
+    base_type, prefix_hits = _strip_color_prefixes(item_type, color, prefixes)
+    prefix_colors = [
+        normalize_color(prefix) for prefix in prefix_hits if normalize_color(prefix)
+    ]
+    color_out = color or (prefix_colors[0] if prefix_colors else "")
+    return base_type or item_type, color_out
 
 
 def base_item_type_for_compare(

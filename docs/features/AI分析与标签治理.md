@@ -1,6 +1,6 @@
 # AI 分析与标签治理说明
 
-> **状态**：现行（2026-12-19 袜类/丝袜与鞋靴最终 item_type 恢复「颜色+单品」完整名；2026-12-18 帧级分析快照与可解释性、视频专用 Prompt 与支持率加权融合；2026-12-16 标签体系迁移：item_feature / 颜色拆分）｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
+> **状态**：现行（2026-12-19 存量袜类/鞋靴颜色恢复迁移批次已执行；2026-12-19 袜类/丝袜与鞋靴最终 item_type 恢复「颜色+单品」完整名；2026-12-18 帧级分析快照与可解释性、视频专用 Prompt 与支持率加权融合；2026-12-16 标签体系迁移：item_feature / 颜色拆分）｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
 > **一句话**：素材入库后由本地 Ollama 视觉模型提取标签并落库；标签通过别名 / 合并 / 批量编辑 / 健康扫描 / 聚类治理；质量审核与负样本初筛器形成「判定 → 纠错 → 学习」闭环。
 > **前提**：所有推理在本机完成，素材不出内网；模型与提示词均按模型隔离配置。
 
@@ -267,3 +267,16 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **2026-12-19 口径修订（袜类/鞋靴恢复颜色完整名）**：`ai_tag_saver.iter_extracted_tags` 对袜类/丝袜与鞋靴输出 `白色连裤袜`、`红色细跟高跟鞋` 等「颜色+单品」完整 `item_type`（同时保留独立 `color` 标签）；`tag_color_strip` 治理跳过这两类标签；视频换装推断先用 `base_item_type_for_compare` 剥掉这两类颜色前缀，避免同款不同色误判换装；裸词与缺长度丝袜（如 `丝袜`、`黑色丝袜`）仍按原规则丢弃 `item_type`。
 - **备份与恢复**：首次迁移前备份 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/pre_live_migration.db`，第二轮拆分前备份 `pre_remaining_split.db`；回滚时恢复对应备份并重启后端/worker。
 - **后续动作**：本次迁移后必须重启后端与 worker，避免旧进程继续按旧类别写入；低使用聚类建议由人工复核。迁移脚本/执行记录/审计导出都在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/`（本地数据，不入库）。
+
+---
+
+## 10. 2026-12-19 存量袜类/鞋靴颜色恢复迁移批次
+
+对应「袜类/丝袜与鞋靴最终 item_type 恢复颜色完整名」的存量数据迁移（脚本 `backend/scripts/migrate_tag_color_restore.py`，服务实现 `backend/app/services/tag_color_restore.py`；默认 dry-run，`--apply` 先自动备份整库快照与迁移明细 JSON 再单事务写库）：
+
+- **判定规则**：只处理 `category=item_type` 且属于袜类/鞋靴、当前仍是基础名（未带颜色前缀/颜色语义）的标签；读取关联素材最近一次可用分析日志（`log_type=analysis`、`apply_tags` 为真、无错误），按视频帧分隔解析原始响应的 `items[].type/color`，只取同大类（袜类/鞋靴）候选：展示名以基础名结尾/基础名一致优先，否则按最长公共子串相似度匹配；同日志多帧多颜色按出现次数多数投票，平票判 `ambiguous`，无日志/无候选判 `unresolved`，均保留原基础关联不猜测。
+- **迁移动作**：新建/复用「颜色+基础名」目标 `item_type` 标签（`source=ai_generated`）；把 `inspiration_tags` 关联与 `ai_extracted_tags` 历史快照迁移到目标标签（同素材/日志已有目标时去重；已存在的手动关联置信度/来源保持不变）；删除与目标名同名的冲突别名（避免后续 `get_or_create_tag` 又被归一化回旧基础标签）；基础标签标记 `is_legacy=True`（不物理删除，保留审计与历史）；受影响现存素材登记到向量回填攒批队列（`pending_vector_backfills`），并写审计日志 `tag_color_restore`。
+- **dry-run 计划（执行前实测）**：基础标签 861 个、基础关联 51,436 条；可解析 51,109 条、ambiguous 250 条、unresolved 75 条、noop 2 条、类别冲突 0 条；目标标签 2,117 个（已存在 8、新建 2,109）；待移除冲突别名 1 个（`黑色尖头细跟高跟鞋` 原指向 `尖头细跟高跟凉鞋`）；受影响素材 31,228 个。
+- **apply 实测结果**：迁移关联 51,109 条（其中新插入目标关联 51,106 条，3 条目标关联已存在）、迁移历史快照 48,993 条、新建目标标签 2,109 个、标记 legacy 基础标签 861 个、移除冲突别名 1 个、登记向量待回填 31,228 条；剩余 327 条关联保留在基础标签（ambiguous 250 + unresolved 75 + noop 2），集中在 47 个基础标签（如 `连裤袜` 79 条、`光腿神器` 66 条、`尖头细跟高跟鞋` 35 条），后续可按需人工处理/重新分析。
+- **备份与回滚**：写库前整库快照 `G:/fashion-inspo-storage/_db_backups/fashion_inspo_before_tag_color_restore_20261219_205319.db`；迁移明细 JSON `G:/fashion-inspo-storage/backups/tag_color_restore_20261219_205319.json`（含基础标签、新建目标、移除别名与分组迁移的素材 ID 列表）。回滚可恢复整库快照后重启后端/worker；脚本可用 `python backend/scripts/migrate_tag_color_restore.py` 复跑 dry-run 核对幂等（复跑结果为 0 条可解析、327 条保留），`--apply` 已无新迁移计划。
+- **后续动作**：迁移后需重启后端/worker 让进程缓存/新分析口径一致；向量待回填队列需通过「一键回填/向量回填任务」消费；legacy 基础标签仍会出现在健康扫描的未使用/低频口径中，可按需清理或保留。

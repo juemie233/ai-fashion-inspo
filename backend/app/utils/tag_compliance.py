@@ -157,6 +157,30 @@ def is_color_carry_item_type(name: str) -> bool:
     return is_hosiery_item_name(name) or is_shoe_item_name(name)
 
 
+def item_type_has_color_word(name: str, color: str = "") -> bool:
+    """判断单品名自身是否已含颜色语义（避免「白色」+「小白鞋」叠成重复色名）。"""
+    if any(hint in name for hint in COLOR_HINTS):
+        return True
+    if color:
+        stem = color[:-1] if color.endswith("色") and len(color) > 1 else color
+        if stem and stem in name:
+            return True
+    return False
+
+
+def compose_colored_item_type(base_name: str, color: str) -> str:
+    """把颜色合成到基础单品名前（袜类/丝袜与鞋靴完整名口径）。
+
+    原名单品名已含颜色语义（如「小白鞋」「黑丝」「透明丝袜」）时不重复叠加；
+    无颜色或基础名为空时原样返回。
+    """
+    if not base_name:
+        return ""
+    if not color or item_type_has_color_word(base_name, color):
+        return base_name
+    return f"{color}{base_name}"
+
+
 def is_bare_garment_word(name: str) -> bool:
     """判断标签名是否为需要丢弃的服装裸词。
 
