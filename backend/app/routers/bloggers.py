@@ -30,6 +30,13 @@ from app.schemas.person import (
     BloggerUpdate,
     PersonImportResult,
 )
+from app.services.blogger_operation_service import (
+    bind_uploaded_face_api as bind_uploaded_face_api_service,
+    blogger_random_inspirations as blogger_random_inspirations_service,
+    list_bloggers as list_bloggers_service,
+    set_blogger_avatar_api as set_blogger_avatar_api_service,
+    sync_douyin_follows_api as sync_douyin_follows_api_service,
+)
 from app.services.person_service import (
     blogger_service,
 )
@@ -72,9 +79,7 @@ async def list_bloggers(
     # 来源筛选：manual 手动 / auto_collect「我的喜欢」自动登记。
     # 自动登记的博主动辄几百个（实测 435），混在追踪名单里既看不清也点不过来
     source: str | None = Query(None, description="来源筛选（manual/auto_collect）"),
-    sort: str = Query(
-        "newest", pattern="^(newest|name|count|rating|rating_asc)$"
-    ),
+    sort: str = Query("newest", pattern="^(newest|name|count|rating|rating_asc)$"),
     # 素材数排序方向（sort=count 时生效；asc 便于找「素材最少」的人物）
     order: str = Query("desc", pattern="^(asc|desc)$"),
     # 两级排序（2026-11-19）：sort/order 为主排序，sort2/order2 为次排序；
@@ -84,13 +89,9 @@ async def list_bloggers(
         pattern="^(name|count|rating|rating_asc)$",
         description="次排序键（最多两级；与主排序同键时忽略）",
     ),
-    order2: str = Query(
-        "desc", pattern="^(asc|desc)$", description="次排序为 count 时的方向"
-    ),
+    order2: str = Query("desc", pattern="^(asc|desc)$", description="次排序为 count 时的方向"),
     # 作品评分筛选：仅博主；至少 5 张已评分才参与
-    rating_min: int | None = Query(
-        None, ge=1, le=5, description="作品均分下限（至少 5 张已评分才参与）"
-    ),
+    rating_min: int | None = Query(None, ge=1, le=5, description="作品均分下限（至少 5 张已评分才参与）"),
     # 人脸检测约束：仅保留已注册人脸库的博主（确保只匹配候选人脸库内的人）
     face_registered_only: bool = Query(False, description="仅返回已注册人脸库的博主"),
     # 人物组折叠（方案 B）：同组只返回主记录，组内账号放 group_members；
@@ -116,29 +117,21 @@ async def list_bloggers(
       保留在结果里但排到该评分级别最后，保证 total 不缩水、分页可继续翻；
       分组折叠路径在组合并后按组均分/组已评数排序。
     """
-    items, total = await blogger_service.list_items(
+    return await list_bloggers_service(
+        page,
+        size,
+        search,
+        platform,
+        source,
+        sort,
+        order,
+        sort2,
+        order2,
+        rating_min,
+        face_registered_only,
+        grouped,
         db,
-        page=page,
-        size=size,
-        search=search,
-        platform=platform,
-        source=source,
-        sort=sort,
-        order=order,
-        sort2=sort2,
-        order2=order2,
-        face_registered_only=face_registered_only,
-        grouped=grouped,
-        rating_min=rating_min,
     )
-    # 人物组头像兜底：同组就是同一个人，主账号没有手动头像时用组内账号的
-    # （否则「组里明明有人设过头像，折叠行却显示占位图」）
-    for item in items:
-        members = item.get("group_members") or []
-        if not item.get("avatar_path"):
-            item["avatar_path"] = next((m.get("avatar_path") for m in members if m.get("avatar_path")), None)
-
-    return {"items": items, "total": total, "page": page, "size": size}
 
 
 @router.post("", response_model=BloggerOut, status_code=status.HTTP_201_CREATED)
@@ -205,9 +198,7 @@ async def enrich_missing_profile(
         create_enrich_blogger_profile_task,
     )
 
-    task, total = await create_enrich_blogger_profile_task(
-        db, blogger_ids, deep=deep
-    )
+    task, total = await create_enrich_blogger_profile_task(db, blogger_ids, deep=deep)
     if task is None:
         raise HTTPException(status_code=400, detail="没有资料有缺口的博主可补全")
     return {
@@ -245,8 +236,7 @@ async def fill_missing_avatars(
         raise HTTPException(
             status_code=400,
             detail=(
-                "没有可补头像的博主：头像从博主自己的素材里裁人脸，需要 TA 有素材"
-                "（且最近素材里能检出人脸）"
+                "没有可补头像的博主：头像从博主自己的素材里裁人脸，需要 TA 有素材（且最近素材里能检出人脸）"
             ),
         )
     return {
@@ -482,9 +472,7 @@ async def avatar_coverage_api(db: AsyncSession = Depends(get_db)) -> dict:
 
 
 @router.post("/avatars/clear", status_code=status.HTTP_200_OK)
-async def clear_avatars_api(
-    body: dict | None = None, db: AsyncSession = Depends(get_db)
-) -> dict:
+async def clear_avatars_api(body: dict | None = None, db: AsyncSession = Depends(get_db)) -> dict:
     """批量清除头像。**必须明确指定范围**：``{"ids": [...]}`` 或 ``{"all": true}``。
 
     为什么不做「空 body = 全清」：这是个不可撤销的破坏性操作，前端拼错参数或
@@ -543,40 +531,7 @@ async def sync_douyin_follows_api(db: AsyncSession = Depends(get_db)) -> dict:
     只需要已配置「我的主页链接」（F2_LIKE_USER）与 f2 Cookie；任务在 worker 中拉取
     ``following/list``，按 sec_user_id 更新穿搭博主的抖音关注状态。
     """
-    from sqlalchemy import select
-
-    from app.config import settings
-    from app.models.task import TaskQueue
-    from app.services.task_runners.douyin_follow_sync import (
-        create_douyin_follow_sync_task,
-    )
-
-    if not str(settings.f2_like_user or "").strip():
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "请先在采集设置里填写「我的主页链接」（我的抖音主页链接或 sec_user_id），"
-                "才能同步我的关注列表"
-            ),
-        )
-    existing = await db.scalar(
-        select(TaskQueue)
-        .where(
-            TaskQueue.type == "douyin_follow_sync",
-            TaskQueue.status.in_(("pending", "running")),
-        )
-        .order_by(TaskQueue.id.desc())
-    )
-    if existing is not None:
-        return {
-            "task_id": existing.id,
-            "message": "已有抖音关注同步任务正在运行",
-        }
-    task = await create_douyin_follow_sync_task(db)
-    return {
-        "task_id": task.id,
-        "message": "已提交抖音关注同步任务",
-    }
+    return await sync_douyin_follows_api_service(db)
 
 
 @router.get("/{blogger_id}", response_model=BloggerDetailOut)
@@ -584,13 +539,9 @@ async def get_blogger(blogger_id: int, db: AsyncSession = Depends(get_db)) -> di
     """获取博主详情（含素材数与风格画像）。"""
     blogger = await blogger_service.get(db, blogger_id)
 
-    count, last_at, rating_sum, rated_count = await blogger_service.inspiration_stats(
-        db, blogger_id
-    )
+    count, last_at, rating_sum, rated_count = await blogger_service.inspiration_stats(db, blogger_id)
     profile = await blogger_service.style_profile(db, blogger_id)
-    base = blogger_service._to_dict(
-        blogger, count, last_at, rating_sum, rated_count
-    )
+    base = blogger_service._to_dict(blogger, count, last_at, rating_sum, rated_count)
     return {**base, "style_profile": profile}
 
 
@@ -652,9 +603,7 @@ async def blogger_face_candidates(blogger_id: int, db: AsyncSession = Depends(ge
 
 
 @router.post("/{blogger_id}/enrich-profile", status_code=status.HTTP_200_OK)
-async def enrich_blogger_profile_api(
-    blogger_id: int, db: AsyncSession = Depends(get_db)
-) -> dict:
+async def enrich_blogger_profile_api(blogger_id: int, db: AsyncSession = Depends(get_db)) -> dict:
     """按 f2 用户库补齐单个博主的资料卡（离线：IP 属地 + 粉丝/关注/作品/获赞快照）。
 
     为什么要这个单条入口：批量「一键补全」解决的是存量，详情页需要的是「我看这一个人，
@@ -676,9 +625,7 @@ async def enrich_blogger_profile_api(
 
     blogger = await blogger_service.get(db, blogger_id)
     if blogger.platform != "douyin":
-        raise HTTPException(
-            status_code=400, detail="仅抖音博主支持：资料卡来自 f2 用户库"
-        )
+        raise HTTPException(status_code=400, detail="仅抖音博主支持：资料卡来自 f2 用户库")
 
     profiles = await asyncio.to_thread(load_f2_profile_map)
     result = await backfill_douyin_profile_from_f2(db, blogger, profiles)
@@ -720,60 +667,7 @@ async def set_blogger_avatar_api(
     Returns:
         {"avatar_path": str, "face_cropped": bool, "message": str, "blogger": {...}}
     """
-    from app.services.face_image import load_inspiration_image
-    from app.services.person.avatar import set_blogger_avatar
-
-    if bool(file) == bool(inspiration_id):
-        raise HTTPException(status_code=400, detail="请二选一：从素材里选一张，或上传一张照片")
-
-    if file is not None:
-        from app.services.file_service import resolve_size_limit
-
-        size_limit = resolve_size_limit(file.content_type)
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = await file.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > size_limit:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"文件超过大小限制"
-                        f"（{size_limit // (1024 * 1024)}MB，按媒体类型配置）"
-                    ),
-                )
-            chunks.append(chunk)
-        data = b"".join(chunks)
-        if not data:
-            raise HTTPException(status_code=400, detail="上传的文件为空")
-        return await set_blogger_avatar(db, blogger_id, data, source="upload")
-
-    # 从素材选择：必须属于该博主（避免借头像接口读别人的素材或任意素材）
-    from sqlalchemy import select
-
-    from app.models.inspiration import NOT_DELETED, Inspiration
-    from app.models.person import InspirationBlogger
-
-    row = (
-        await db.execute(
-            select(Inspiration)
-            .join(InspirationBlogger, InspirationBlogger.inspiration_id == Inspiration.id)
-            .where(
-                Inspiration.id == inspiration_id,
-                InspirationBlogger.blogger_id == blogger_id,
-                NOT_DELETED,
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        raise HTTPException(status_code=400, detail="该素材不存在、已删除或不属于这位博主")
-    data, warning = await load_inspiration_image(row)
-    if data is None:
-        raise HTTPException(status_code=400, detail=f"这张素材无法用作头像：{warning}")
-    return await set_blogger_avatar(db, blogger_id, data, source="inspiration")
+    return await set_blogger_avatar_api_service(blogger_id, file, inspiration_id, db)
 
 
 @router.delete("/{blogger_id}/avatar")
@@ -857,21 +751,18 @@ async def blogger_random_inspirations(
         ``{"person", "items": [...], "total": 满足筛选条件的素材总数}``；
         人物不存在 404。
     """
-    result = await blogger_service.random_inspirations(
-        db,
+    return await blogger_random_inspirations_service(
         blogger_id,
-        size=size,
-        media_type=media_type,
-        quality_status=quality_status,
-        tag_name=tag_name,
-        rating_min=rating_min,
-        unrated=unrated,
-        favorite=favorite,
-        face_matched=face_matched,
+        size,
+        media_type,
+        quality_status,
+        tag_name,
+        rating_min,
+        unrated,
+        favorite,
+        face_matched,
+        db,
     )
-    if not result:
-        raise HTTPException(status_code=404, detail="博主未找到")
-    return result
 
 
 @router.get("/{blogger_id}/works")
@@ -903,9 +794,7 @@ async def blogger_insights(blogger_id: int, db: AsyncSession = Depends(get_db)) 
     from app.services.person.insights import person_insights
 
     blogger = await blogger_service.get(db, blogger_id)
-    return await person_insights(
-        db, blogger_service.link_model, blogger_service._link_id_col(), blogger.id
-    )
+    return await person_insights(db, blogger_service.link_model, blogger_service._link_id_col(), blogger.id)
 
 
 @router.get("/{blogger_id}/similar")
@@ -1037,35 +926,4 @@ async def bind_uploaded_face_api(
     （不把路人脸绑死）；无人脸/检测失败不写绑定，素材归属不受影响。
     后台执行不阻塞上传；失败不致命，后续人脸扫描增量链路可兜底。
     """
-    import asyncio
-
-    from sqlalchemy import select
-
-    from app.models.inspiration import NOT_DELETED, Inspiration
-    from app.models.person import InspirationBlogger
-
-    from app.services.blogger_face import run_upload_face_bind
-
-    # 只允许绑定已经归属该博主的素材，避免任意粉丝/第三方素材被锁定成该博主。
-    blogger = await blogger_service.get(db, blogger_id)
-    owned = await db.scalar(
-        select(Inspiration.id)
-        .join(InspirationBlogger, InspirationBlogger.inspiration_id == Inspiration.id)
-        .where(
-            Inspiration.id == inspiration_id,
-            InspirationBlogger.blogger_id == blogger.id,
-            NOT_DELETED,
-        )
-    )
-    if owned is None:
-        raise HTTPException(
-            status_code=400, detail="该素材不存在、已删除或不属于该博主"
-        )
-
-    # 素材归属绑定由上传链路单独完成；此处仅触发人脸绑定后台任务
-    asyncio.create_task(run_upload_face_bind(inspiration_id, blogger_id))
-    return {
-        "message": "已提交人脸绑定任务（后台异步执行）",
-        "blogger_id": blogger_id,
-        "inspiration_id": inspiration_id,
-    }
+    return await bind_uploaded_face_api_service(blogger_id, inspiration_id, db)
