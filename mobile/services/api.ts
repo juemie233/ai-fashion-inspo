@@ -1088,3 +1088,40 @@ export async function fetchKeyframes(inspirationId: string): Promise<KeyframesOu
   const { data } = await apiClient.get<KeyframesOut>(`/files/keyframes/${inspirationId}`)
   return data
 }
+
+/** 小红书采集（Spider_XHS）：环境状态（GET /api/spider-xhs/status） */
+export interface SpiderXhsStatus {
+  available: boolean
+  reasons: string[]
+  warnings: string[]
+  dir?: string
+  python?: string | null
+  cookie_ok?: boolean
+  node_ok?: boolean
+}
+
+export async function fetchSpiderXhsStatus(): Promise<SpiderXhsStatus> {
+  const { data } = await apiClient.get<SpiderXhsStatus>('/spider-xhs/status')
+  return data
+}
+
+/** 小红书采集提交载荷（与 backend/app/schemas/spider_xhs.py 对齐） */
+export interface SpiderXhsFetchRequest {
+  mode: 'note' | 'search' | 'user' | 'likes' | 'collects'
+  query?: string
+  url?: string
+  limit?: number
+}
+
+export interface SpiderXhsFetchResult {
+  task_id: number
+  status: string
+  message: string
+}
+
+export async function submitSpiderXhsFetch(
+  payload: SpiderXhsFetchRequest,
+): Promise<SpiderXhsFetchResult> {
+  const { data } = await apiClient.post<SpiderXhsFetchResult>('/spider-xhs/fetch', payload)
+  return data
+}
