@@ -366,4 +366,3 @@ fashion-inspo/
 - Ollama（本地 AI 推理）
 - ffmpeg（视频关键帧提取）
 - Git Bash（Shell 环境）
-- Claude Code（可选）：Bash 免逐条确认等权限配置见 [README · 开发工具与 Claude Code 权限](README.md#开发工具与-claude-code-权限)
