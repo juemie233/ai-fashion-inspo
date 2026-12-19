@@ -257,12 +257,16 @@ describe('ScraperView 编排', () => {
 
     const tabs = wrapper.findAll('.channel-tab')
     expect(tabs.length).toBe(3)
+    expect(tabs[0].classes()).toContain('is-active')
     await tabs[1].trigger('click')
     expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(true)
+    expect(tabs[1].classes()).toContain('is-active')
+    expect(tabs[0].classes()).not.toContain('is-active')
     expect(localStorage.getItem('scraper-active-channel')).toBe('spider')
 
     await tabs[2].trigger('click')
     expect(wrapper.findComponent({ name: 'ScraperTaskForm' }).exists()).toBe(true)
+    expect(tabs[2].classes()).toContain('is-active')
     expect(localStorage.getItem('scraper-active-channel')).toBe('cdp')
   })
 

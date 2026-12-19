@@ -10,10 +10,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { Message } from '@arco-design/web-vue'
 import SpiderXhsCard from '../SpiderXhsCard.vue'
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), push: vi.fn() }))
 
 vi.mock('@/api/client', () => ({ default: mocks }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
 
 const AVAILABLE_STATUS = {
   available: true,
@@ -377,6 +377,19 @@ describe('SpiderXhsCard', () => {
       limit: 20,
       url: 'https://www.xiaohongshu.com/user/profile/uid1',
     })
+  })
+
+  it('创建成功后点击「去任务中心查看」跳转 /tasks', async () => {
+    const wrapper = mountCard()
+    await flushPromises()
+    await wrapper.find('input.input-stub').setValue('穿搭')
+    await findStartButton(wrapper).trigger('click')
+    await flushPromises()
+
+    const link = wrapper.findAll('button').find((item) => item.text().includes('去任务中心查看'))
+    expect(link).toBeTruthy()
+    await link!.trigger('click')
+    expect(mocks.push).toHaveBeenCalledWith('/tasks')
   })
 
   it('数量输入按 1~200 夹紧后提交', async () => {

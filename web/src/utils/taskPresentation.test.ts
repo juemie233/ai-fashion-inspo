@@ -246,6 +246,10 @@ describe('summarizeResult', () => {
     expect(text).toBe('笔记 0 · 入库 0 · 评论 12')
   })
 
+  it('spider_xhs_fetch 无统计字段时回退采集完成', () => {
+    expect(summarizeResult('spider_xhs_fetch', {}, null)).toBe('采集完成')
+  })
+
   it('xhs_follow_sync 汇报关注列表与博主登记结果', () => {
     const text = summarizeResult(
       'xhs_follow_sync',

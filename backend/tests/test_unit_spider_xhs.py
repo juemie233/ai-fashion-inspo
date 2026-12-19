@@ -30,9 +30,10 @@ from app.models.scraper import ScraperSeenURL, ScraperTask
 from app.models.task import TaskQueue
 from app.services import file_service
 from app.services.spider_xhs import bridge as xb
+from app.services.spider_xhs import importer as xhs_importer
 from app.services.spider_xhs.importer import import_spider_xhs_manifest
 from app.services.task_runners import spider_xhs_fetch as xf
-from app.services.task_runners.common import PermanentTaskError
+from app.services.task_runners.common import PermanentTaskError, RecoverableTaskError
 from scripts import spider_xhs_bridge as sb
 
 
@@ -69,13 +70,18 @@ def _write_fake_spider_repo(repo: Path) -> None:
     )
 
 
-def _prepare_fake_spider_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _prepare_fake_spider_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    cookie_value: str = "s1",
+) -> Path:
     repo = tmp_path / "fake_spider_xhs"
     _write_fake_spider_repo(repo)
     cookie_file = xb.cookie_file_path()
     cookie_file.parent.mkdir(parents=True, exist_ok=True)
     cookie_file.write_text(
-        json.dumps([{"name": "web_session", "value": "s1"}]),
+        json.dumps([{"name": "web_session", "value": cookie_value}]),
         encoding="utf-8",
     )
     monkeypatch.setattr(xb.settings, "spider_xhs_dir", str(repo))
@@ -163,6 +169,33 @@ class TestBridgeScript:
         assert video["note_type"] == "视频"
         assert video["video_addr"] == "https://video.example/stream.mp4"
         assert video["title"] == "无标题"
+
+        raw_consumer = {
+            "id": "650000000000000000000003",
+            "note_card": {
+                "type": "video",
+                "desc": "消费者兜底",
+                "video": {"consumer": {"origin_video_key": "origin/key.mp4"}},
+                "image_list": [{"url_default": "https://img.fallback/1.jpg"}],
+            },
+        }
+        consumer = sb._normalize_note(
+            raw_consumer, "https://www.xiaohongshu.com/explore/v3"
+        )
+        assert consumer["video_addr"] == "https://sns-video-bd.xhscdn.com/origin/key.mp4"
+        assert consumer["image_list"] == ["https://img.fallback/1.jpg"]
+        assert consumer["video_cover"] == "https://img.fallback/1.jpg"
+
+    def test_unpack_api_result_and_download_skip_existing(self, tmp_path):
+        assert sb._unpack_api_result({"raw": 1}, "动作") == {"raw": 1}
+        assert sb._unpack_api_result((True, "ok"), "动作") is None
+        with pytest.raises(RuntimeError, match="失败原因"):
+            sb._unpack_api_result((False, "失败原因", None), "动作")
+
+        dest = tmp_path / "exists.jpg"
+        dest.write_bytes(b"already-downloaded")
+        sb._download_media_file("https://invalid.example/should-not-request", dest)
+        assert dest.read_bytes() == b"already-downloaded"
 
     def test_cookie_parsing_filters_domain_and_requires_login(self, tmp_path):
         cookie_file = tmp_path / "cookies.json"
@@ -693,7 +726,8 @@ class TestBridgeService:
         assert str(cookie_file) in cmd
 
     async def test_run_bridge_real_subprocess_success(self, tmp_path, monkeypatch):
-        _prepare_fake_spider_env(tmp_path, monkeypatch)
+        secret = "SECRET_COOKIE_VALUE_123"
+        _prepare_fake_spider_env(tmp_path, monkeypatch, cookie_value=secret)
         task_id = 900101
         result = await xb.run_bridge(
             task_id,
@@ -705,6 +739,9 @@ class TestBridgeService:
             manifest = xb.load_manifest(result.manifest_path)
             assert manifest["comments_count"] == 1
             assert manifest["comments"][0]["id"] == "c1"
+            # Cookie 原文不能出现在任务日志或 manifest 中
+            assert secret not in result.log_path.read_text(encoding="utf-8", errors="replace")
+            assert secret not in result.manifest_path.read_text(encoding="utf-8", errors="replace")
         finally:
             xb.reset_bridge_output_dir(result.output_dir)
 
@@ -770,6 +807,43 @@ class TestBridgeService:
 
 
 class TestImporter:
+    def test_media_type_and_extension_helpers(self):
+        assert xhs_importer._resolve_media_type("video", Path("x.jpg")) == "video"
+        assert xhs_importer._resolve_media_type("", Path("a.mp4")) == "video"
+        assert xhs_importer._resolve_media_type("", Path("a.webp")) == "image"
+        assert xhs_importer._resolve_media_type("", Path("a.bin")) == "image"
+        assert xhs_importer._pick_extension("video", Path("x.jpg")) == ".mp4"
+        assert xhs_importer._pick_extension("image", Path("x.png")) == ".png"
+        assert xhs_importer._pick_extension("image", Path("x.bin")) == ".jpg"
+
+    async def test_import_missing_note_and_media_fields_fail(
+        self, client, tmp_path
+    ):
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        manifest_path = output_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps({
+                "notes": [
+                    {
+                        "note_id": "n1",
+                        "note_url": "https://www.xiaohongshu.com/explore/n1",
+                        "media_files": [{"type": "image", "url": "https://cdn/n1.jpg"}],
+                    },
+                    {"note_url": "https://www.xiaohongshu.com/explore/n2", "media_files": []},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        async with async_session() as db:
+            stats = await import_spider_xhs_manifest(db, manifest_path, output_dir)
+        assert stats["imported"] == 0
+        assert stats["failed"] == 2
+        assert len(stats["errors"]) == 2
+        async with async_session() as db:
+            seen = (await db.execute(select(ScraperSeenURL))).scalars().all()
+            assert seen == []
+
     async def test_import_note_media_dedupe_and_blogger_link(self, client, tmp_path):
         async with async_session() as db:
             blogger = Blogger(
@@ -1243,6 +1317,107 @@ class TestTaskRunnerAndRouter:
             with pytest.raises(PermanentTaskError) as exc:
                 await xf.execute_spider_xhs_fetch(db, task)
         assert "评论结果格式异常" in str(exc.value)
+
+    async def test_execute_timeout_maps_to_recoverable(self, client, monkeypatch):
+        cookie_file = xb.cookie_file_path()
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            xb, "spider_xhs_status", lambda: {"available": True, "reasons": []}
+        )
+
+        async def _timeout(_task_id: int, _payload: dict):
+            raise xb.SpiderXhsTimeoutError("执行超时")
+
+        monkeypatch.setattr(xb, "run_bridge", _timeout)
+        async with async_session() as db:
+            task = await xf.create_spider_xhs_fetch_task(
+                db, {"mode": "note", "url": "https://www.xiaohongshu.com/explore/n1"}
+            )
+            with pytest.raises(RecoverableTaskError):
+                await xf.execute_spider_xhs_fetch(db, task)
+
+    async def test_execute_bridge_error_maps_to_permanent(self, client, monkeypatch):
+        cookie_file = xb.cookie_file_path()
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            xb, "spider_xhs_status", lambda: {"available": True, "reasons": []}
+        )
+
+        async def _bridge_error(_task_id: int, _payload: dict):
+            raise xb.SpiderXhsBridgeError("桥接失败")
+
+        monkeypatch.setattr(xb, "run_bridge", _bridge_error)
+        async with async_session() as db:
+            task = await xf.create_spider_xhs_fetch_task(
+                db, {"mode": "note", "url": "https://www.xiaohongshu.com/explore/n1"}
+            )
+            with pytest.raises(PermanentTaskError):
+                await xf.execute_spider_xhs_fetch(db, task)
+
+    async def test_execute_missing_manifest_maps_to_permanent(
+        self, client, tmp_path, monkeypatch
+    ):
+        cookie_file = xb.cookie_file_path()
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            xb, "spider_xhs_status", lambda: {"available": True, "reasons": []}
+        )
+
+        async def _fake_run_bridge(task_id: int, _payload: dict) -> xb.BridgeResult:
+            out_dir = xb.bridge_output_dir(task_id)
+            return xb.BridgeResult(
+                returncode=0,
+                manifest_path=out_dir / "missing.json",
+                output_dir=out_dir,
+                log_path=xb.bridge_log_path(task_id),
+            )
+
+        monkeypatch.setattr(xb, "run_bridge", _fake_run_bridge)
+        async with async_session() as db:
+            task = await xf.create_spider_xhs_fetch_task(
+                db, {"mode": "note", "url": "https://www.xiaohongshu.com/explore/n1"}
+            )
+            with pytest.raises(PermanentTaskError, match="manifest"):
+                await xf.execute_spider_xhs_fetch(db, task)
+
+    async def test_execute_cancelled_task_returns_without_bridge(
+        self, client, monkeypatch
+    ):
+        cookie_file = xb.cookie_file_path()
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            xb, "spider_xhs_status", lambda: {"available": True, "reasons": []}
+        )
+
+        async def _should_not_run(*_args, **_kwargs):
+            raise AssertionError("已取消任务不应启动桥接子进程")
+
+        monkeypatch.setattr(xb, "run_bridge", _should_not_run)
+        async with async_session() as db:
+            task = await xf.create_spider_xhs_fetch_task(
+                db, {"mode": "search", "query": "穿搭"}
+            )
+            task.status = "cancelled"
+            await db.commit()
+            await xf.execute_spider_xhs_fetch(db, task)
+            await db.refresh(task)
+        assert task.status == "cancelled"
 
     async def test_execute_zero_notes_with_errors_fails(self, client, monkeypatch):
         cookie_file = xb.cookie_file_path()
