@@ -55,6 +55,11 @@ from app.services.task_runner import (
     _schedule_retry,
 )
 from app.utils.daily_log import DailyFileHandler
+from app.worker_run_log import (
+    commit_with_retry as _commit_with_retry,
+    finish_run_log as _finish_run_log_impl,
+    start_run_log as _start_run_log_impl,
+)
 from app.worker_heartbeat import (
     _HEARTBEAT_INTERVAL as _HEARTBEAT_INTERVAL,
     _heartbeat_loop as _heartbeat_loop,
@@ -244,67 +249,16 @@ def _gpu_model() -> str | None:
     return None
 
 
-async def _commit_with_retry(
-    db: AsyncSession,
-    *,
-    attempts: int = 3,
-    base_delay: float = 0.1,
-) -> None:
-    """提交终态/台账，遇到 SQLite database is locked 短暂退避重试。
-
-    终态写入是任务状态机的最后一步：一次瞬时锁失败不能让任务停在不一致状态。
-    只重试 locked；其它 DB 错误原样抛出，由调用方决定回滚/降级。
-    """
-    last_exc: OperationalError | None = None
-    for attempt in range(attempts):
-        try:
-            await db.commit()
-            return
-        except OperationalError as exc:
-            if "database is locked" not in str(exc).lower() or attempt == attempts - 1:
-                raise
-            last_exc = exc
-            await asyncio.sleep(base_delay * (2**attempt))
-    if last_exc is not None:  # pragma: no cover - 循环逻辑保证到达时已抛出
-        raise last_exc
-
-
 async def _start_run_log(db: AsyncSession | None, task: TaskQueue) -> int | None:
-    """任务开始：写一条运行台账（started_at + GPU + attempt）。
-
-    使用独立数据库会话，避免台账失败回滚主任务会话导致 task 过期/成功被覆盖。
-    ``db`` 参数仅为兼容既有调用与测试保留，不参与写库。
-    """
-    try:
-        async with async_session() as log_db:
-            row = TaskRunLog(
-                task_id=task.id,
-                task_type=task.type,
-                attempt=int(task.retry_count or 0),
-                started_at=utcnow(),
-                item_count=0,
-                total_count=int(task.total or 0),
-                status="running",
-                gpu_model=await asyncio.to_thread(_gpu_model),
-            )
-            log_db.add(row)
-            await _commit_with_retry(log_db)
-            await log_db.refresh(row)
-            # 本次执行的账本行 id：日志格式里的 run= 字段据此与 task_run_logs 对齐
-            run_id_var.set(str(row.id))
-            _RUN_LOG_IDS[task.id] = row.id
-            logger.info(
-                "任务开始: #%s (%s) total=%s attempt=%s gpu=%s",
-                task.id,
-                task.type,
-                task.total,
-                task.retry_count,
-                row.gpu_model or "unknown",
-            )
-            return row.id
-    except Exception as exc:  # noqa: BLE001 —— 台账失败不能阻断任务执行
-        logger.warning("写任务运行台账失败（忽略）: %s", exc)
-        return None
+    """任务运行台账开始记录（实现见 worker_run_log，保留 worker 内可替换依赖）。"""
+    return await _start_run_log_impl(
+        db,
+        task,
+        session_factory=async_session,
+        gpu_model=_gpu_model,
+        run_log_ids=_RUN_LOG_IDS,
+        log=logger,
+    )
 
 
 async def _finish_run_log(
@@ -315,42 +269,16 @@ async def _finish_run_log(
     item_count: int,
     error: str | None = None,
 ) -> bool:
-    """任务结束：补 finished_at / 状态 / 实际张数；返回是否成功落库。
-
-    使用独立数据库会话：台账写失败不能影响主任务的成功终态（也不回滚主会话）。
-    ``db`` 参数仅为兼容既有调用与测试保留。
-    """
-    if run_log_id is None:
-        return False
-    try:
-        async with async_session() as log_db:
-            row = await log_db.get(TaskRunLog, run_log_id)
-            if row is None:
-                return True
-            row.finished_at = utcnow()
-            row.status = status
-            row.item_count = int(item_count or 0)
-            row.error = (error or "")[:2000] or None
-            await _commit_with_retry(log_db)
-            seconds = (
-                (row.finished_at - row.started_at).total_seconds()
-                if row.started_at and row.finished_at
-                else 0
-            )
-            logger.info(
-                "任务结束: #%s (%s) status=%s done=%s/%s elapsed=%.1fs gpu=%s",
-                row.task_id,
-                row.task_type,
-                status,
-                row.item_count,
-                row.total_count,
-                seconds,
-                row.gpu_model or "unknown",
-            )
-            return True
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("写任务运行台账收尾失败（忽略）: %s", exc)
-        return False
+    """任务运行台账结束记录（实现见 worker_run_log）。"""
+    return await _finish_run_log_impl(
+        db,
+        run_log_id,
+        status=status,
+        item_count=item_count,
+        error=error,
+        session_factory=async_session,
+        log=logger,
+    )
 
 
 async def _reload_for_failure(db: AsyncSession, task_id: int) -> TaskQueue | None:
