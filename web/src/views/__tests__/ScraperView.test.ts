@@ -286,6 +286,15 @@ describe('ScraperView 编排', () => {
     )
   })
 
+  it('非法的持久化通道值回退到抖音 f2', async () => {
+    localStorage.setItem('scraper-active-channel', 'unknown-channel')
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(false)
+  })
+
   it('离开页面时停止轮询（避免定时器泄漏）', async () => {
     const wrapper = mountView()
     await flushPromises()

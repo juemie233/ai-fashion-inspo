@@ -30,8 +30,23 @@ const AVAILABLE_STATUS = {
   reasons: [],
 }
 
+const cookieRefreshStub = defineComponent({
+  name: 'XhsCookieRefresh',
+  emits: ['refreshed'],
+  render() {
+    return h(
+      'button',
+      {
+        class: 'cookie-refresh-stub',
+        onClick: () => this.$emit('refreshed', { ok: true }),
+      },
+      '一键获取小红书 Cookie',
+    )
+  },
+})
+
 const stubs = {
-  XhsCookieRefresh: true,
+  XhsCookieRefresh: cookieRefreshStub,
   ACard: defineComponent({
     name: 'ACard',
     render() {
@@ -287,5 +302,55 @@ describe('SpiderXhsCard', () => {
     expect(error).toHaveBeenCalledWith('已有进行中的 Spider_XHS 采集任务（#7），请等待完成后再试')
     expect(wrapper.text()).not.toContain('去任务中心查看')
     error.mockRestore()
+  })
+
+  it('Cookie 刷新成功后重新检测环境状态', async () => {
+    const wrapper = mountCard()
+    await flushPromises()
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('.cookie-refresh-stub').trigger('click')
+    await flushPromises()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('展示状态接口返回的警告信息', async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        ...AVAILABLE_STATUS,
+        node_ok: false,
+        warnings: ['未找到 Node.js（Spider_XHS 的 JS 签名脚本需要 Node.js 20+）'],
+      },
+    })
+    const wrapper = mountCard()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('运行环境就绪')
+    expect(wrapper.text()).toContain('未找到 Node.js')
+  })
+
+  it('提交中禁用按钮，重复点击不会创建多个任务', async () => {
+    const success = vi.spyOn(Message, 'success').mockImplementation((() => {}) as never)
+    let resolvePost: ((value: unknown) => void) | undefined
+    mocks.post.mockReturnValue(
+      new Promise((resolve) => {
+        resolvePost = resolve
+      }),
+    )
+    const wrapper = mountCard()
+    await flushPromises()
+    await wrapper.find('input.input-stub').setValue('穿搭')
+    const button = findStartButton(wrapper)
+    await button.trigger('click')
+    await wrapper.vm.$nextTick()
+
+    expect(button.attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+
+    resolvePost?.({ data: { task_id: 7, status: 'pending', message: '任务 #7' } })
+    await flushPromises()
+    expect(wrapper.emitted('submitted')?.[0]).toEqual([7])
+    success.mockRestore()
   })
 })

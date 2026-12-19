@@ -9,8 +9,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,16 +22,63 @@ import pytest
 from PIL import Image
 from sqlalchemy import select
 
+from app.config import settings
 from app.database import async_session
 from app.models.inspiration import Inspiration
 from app.models.person import Blogger, InspirationBlogger
 from app.models.scraper import ScraperSeenURL, ScraperTask
 from app.models.task import TaskQueue
+from app.services import file_service
 from app.services.spider_xhs import bridge as xb
 from app.services.spider_xhs.importer import import_spider_xhs_manifest
 from app.services.task_runners import spider_xhs_fetch as xf
 from app.services.task_runners.common import PermanentTaskError
 from scripts import spider_xhs_bridge as sb
+
+
+def _write_fake_spider_repo(repo: Path) -> None:
+    """写一个最小假 Spider_XHS 仓库，供真实子进程桥接测试使用。"""
+    (repo / "apis").mkdir(parents=True)
+    (repo / "apis" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "apis" / "xhs_pc_apis.py").write_text(
+        "class XHS_Apis:\n"
+        "    def __init__(self, auth):\n"
+        "        self.auth = auth\n"
+        "\n"
+        "    def get_note_all_comment(self, url, proxies=None):\n"
+        "        return True, 'ok', [{'id': 'c1', 'content': 'hi'}]\n",
+        encoding="utf-8",
+    )
+    pc_dir = repo / "xhs_utils" / "xhs_pc"
+    pc_dir.mkdir(parents=True)
+    (repo / "xhs_utils" / "__init__.py").write_text("", encoding="utf-8")
+    (pc_dir / "__init__.py").write_text(
+        "import os\n"
+        "import time\n"
+        "\n"
+        "class XHSPcAuth:\n"
+        "    @classmethod\n"
+        "    def from_cookie(cls, cookie):\n"
+        "        delay = float(os.environ.get('FAKE_SPIDER_SLEEP', '0') or 0)\n"
+        "        if delay > 0:\n"
+        "            time.sleep(delay)\n"
+        "        return cls()\n",
+        encoding="utf-8",
+    )
+
+
+def _prepare_fake_spider_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    repo = tmp_path / "fake_spider_xhs"
+    _write_fake_spider_repo(repo)
+    cookie_file = xb.cookie_file_path()
+    cookie_file.parent.mkdir(parents=True, exist_ok=True)
+    cookie_file.write_text(
+        json.dumps([{"name": "web_session", "value": "s1"}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(xb.settings, "spider_xhs_dir", str(repo))
+    monkeypatch.setattr(xb.settings, "spider_xhs_python", sys.executable)
+    return repo
 
 
 def _jpeg_bytes(color: tuple[int, int, int] = (80, 90, 100)) -> bytes:
@@ -379,6 +430,82 @@ class TestBridgeScript:
             assert len(calls) == 1
             assert calls[0][:4] == ("uid1", "", "tk", expected_source)
 
+    def test_main_comments_success_writes_manifest(self, tmp_path, monkeypatch):
+        """comments 模式返回列表时写入 manifest 与评论数。"""
+        cookie_file = tmp_path / "cookies.json"
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+
+        class _CommentsApi:
+            def get_note_all_comment(self, url, proxies=None):
+                return True, "ok", [
+                    {"id": "c1", "content": "好看"},
+                    {"id": "c2", "content": "求链接"},
+                ]
+
+        monkeypatch.setattr(sb, "_load_api", lambda _dir, _cookie: _CommentsApi())
+        manifest = tmp_path / "manifest.json"
+        rc = sb.main([
+            "--spider-dir", str(tmp_path), "--mode", "comments",
+            "--url", "https://www.xiaohongshu.com/explore/n1",
+            "--output-dir", str(tmp_path / "out"),
+            "--manifest", str(manifest), "--cookie-file", str(cookie_file),
+        ])
+        assert rc == 0
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        assert data["note_url"] == "https://www.xiaohongshu.com/explore/n1"
+        assert data["comments_count"] == 2
+        assert len(data["comments"]) == 2
+
+    def test_main_sleeps_between_notes_only(self, tmp_path, monkeypatch):
+        """多篇笔记之间调用随机延时，首篇之前不等待。"""
+        cookie_file = tmp_path / "cookies.json"
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+        sleeps: list[tuple[float, float]] = []
+
+        class _TwoNoteApi:
+            def search_some_note(self, *args, **kwargs):
+                return True, "ok", [
+                    {"id": "n1", "xsec_token": "t1", "model_type": "note"},
+                    {"id": "n2", "xsec_token": "t2", "model_type": "note"},
+                ]
+
+            def get_note_info(self, url, proxies=None):
+                return True, "ok", {"data": {"items": [_real_note_payload()]}}
+
+        def _fake_download(url: str, dest: Path, timeout: float = 60.0) -> None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"media")
+
+        monkeypatch.setattr(sb, "_load_api", lambda _dir, _cookie: _TwoNoteApi())
+        monkeypatch.setattr(sb, "_download_media_file", _fake_download)
+        monkeypatch.setattr(
+            sb, "_sleep_between_notes", lambda args: sleeps.append((args.delay_min, args.delay_max))
+        )
+        rc = sb.main([
+            "--spider-dir", str(tmp_path), "--mode", "search", "--query", "穿搭",
+            "--delay-min", "0", "--delay-max", "0",
+            "--output-dir", str(tmp_path / "out"),
+            "--manifest", str(tmp_path / "manifest.json"),
+            "--cookie-file", str(cookie_file),
+        ])
+        assert rc == 0
+        assert sleeps == [(0.0, 0.0)]
+
+    def test_sleep_between_notes_bounds_are_sorted(self, monkeypatch):
+        slept: list[float] = []
+        monkeypatch.setattr(sb.time, "sleep", lambda value: slept.append(value))
+        monkeypatch.setattr(sb.random, "uniform", lambda low, high: high)
+        sb._sleep_between_notes(SimpleNamespace(delay_min=2.0, delay_max=1.0))
+        assert slept == [2.0]
+        sb._sleep_between_notes(SimpleNamespace(delay_min=0.0, delay_max=0.0))
+        assert slept == [2.0]
+
 
 class TestBridgeService:
     def test_status_resolves_python_and_builds_command(self, tmp_path, monkeypatch):
@@ -463,6 +590,80 @@ class TestBridgeService:
         assert output_dir.is_dir()
         assert not (output_dir / "manifest.json").exists()
         assert not (output_dir / "stale.jpg").exists()
+
+    def test_build_command_does_not_put_cookie_in_argv(self, tmp_path, monkeypatch):
+        repo = tmp_path / "Spider_XHS"
+        (repo / "apis").mkdir(parents=True)
+        (repo / "apis" / "xhs_pc_apis.py").write_text("# fake", encoding="utf-8")
+        venv_python = repo / ".venv" / "Scripts" / "python.exe"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("", encoding="utf-8")
+        cookie_file = tmp_path / "cookies.json"
+        secret = "TOP_SECRET_COOKIE_VALUE"
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": secret}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(xb.settings, "spider_xhs_dir", str(repo))
+        monkeypatch.setattr(xb.settings, "spider_xhs_python", "")
+        cmd = xb.build_bridge_command(
+            {"mode": "note", "url": "https://www.xiaohongshu.com/explore/n1"},
+            output_dir=tmp_path / "out",
+            manifest_path=tmp_path / "manifest.json",
+            cookie_file=cookie_file,
+        )
+        assert secret not in " ".join(cmd)
+        assert str(cookie_file) in cmd
+
+    async def test_run_bridge_real_subprocess_success(self, tmp_path, monkeypatch):
+        _prepare_fake_spider_env(tmp_path, monkeypatch)
+        task_id = 900101
+        result = await xb.run_bridge(
+            task_id,
+            {"mode": "comments", "url": "https://www.xiaohongshu.com/explore/n1"},
+        )
+        try:
+            assert result.returncode == 0
+            assert result.log_path.is_file()
+            manifest = xb.load_manifest(result.manifest_path)
+            assert manifest["comments_count"] == 1
+            assert manifest["comments"][0]["id"] == "c1"
+        finally:
+            xb.reset_bridge_output_dir(result.output_dir)
+
+    async def test_run_bridge_timeout_kills_subprocess(self, tmp_path, monkeypatch):
+        _prepare_fake_spider_env(tmp_path, monkeypatch)
+        monkeypatch.setenv("FAKE_SPIDER_SLEEP", "10")
+        monkeypatch.setattr(xb.settings, "spider_xhs_timeout_seconds", 1)
+        task_id = 900102
+        started = time.monotonic()
+        with pytest.raises(xb.SpiderXhsTimeoutError):
+            await xb.run_bridge(
+                task_id,
+                {"mode": "comments", "url": "https://www.xiaohongshu.com/explore/n1"},
+            )
+        elapsed = time.monotonic() - started
+        assert elapsed < 5
+        assert xb.bridge_log_path(task_id).is_file()
+        xb.reset_bridge_output_dir(xb.bridge_output_dir(task_id))
+
+    async def test_run_bridge_cancel_kills_subprocess(self, tmp_path, monkeypatch):
+        _prepare_fake_spider_env(tmp_path, monkeypatch)
+        monkeypatch.setenv("FAKE_SPIDER_SLEEP", "10")
+        task_id = 900103
+        task = asyncio.create_task(
+            xb.run_bridge(
+                task_id,
+                {"mode": "comments", "url": "https://www.xiaohongshu.com/explore/n1"},
+            )
+        )
+        await asyncio.sleep(0.3)
+        started = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert time.monotonic() - started < 5
+        xb.reset_bridge_output_dir(xb.bridge_output_dir(task_id))
 
     def test_load_manifest_validates_shape(self, tmp_path):
         good = tmp_path / "good.json"
@@ -592,6 +793,129 @@ class TestImporter:
         async with async_session() as db:
             seen = (await db.execute(select(ScraperSeenURL))).scalars().all()
             assert seen == []
+
+    async def test_import_video_media(self, client, tmp_path, monkeypatch):
+        async def _no_thumb(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(file_service, "generate_thumbnail", _no_thumb)
+        output_dir = tmp_path / "out"
+        media_dir = output_dir / "v1"
+        media_dir.mkdir(parents=True)
+        (media_dir / "video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 128)
+        manifest_path = output_dir / "manifest.json"
+        note_url = "https://www.xiaohongshu.com/explore/v1"
+        manifest_path.write_text(
+            json.dumps({
+                "version": 1,
+                "notes": [{
+                    "note_id": "v1",
+                    "note_url": note_url,
+                    "nickname": "视频博主",
+                    "media_files": [{
+                        "path": "v1/video.mp4",
+                        "type": "video",
+                        "url": "https://cdn/v1.mp4",
+                    }],
+                }],
+                "errors": [],
+            }),
+            encoding="utf-8",
+        )
+        async with async_session() as db:
+            stats = await import_spider_xhs_manifest(db, manifest_path, output_dir)
+        assert stats["imported"] == 1
+        async with async_session() as db:
+            insp = (await db.execute(select(Inspiration))).scalar_one()
+            assert insp.media_type == "video"
+            assert insp.file_path.startswith("videos/")
+            assert insp.thumbnail_path is None
+            seen = {row.source_url for row in (await db.execute(select(ScraperSeenURL))).scalars().all()}
+            assert seen == {note_url, "https://cdn/v1.mp4"}
+
+    async def test_import_rejects_oversized_media(
+        self, client, tmp_path, monkeypatch
+    ):
+        raw = os.urandom(1300 * 1300 * 3)
+        buf = io.BytesIO()
+        Image.frombytes("RGB", (1300, 1300), raw).save(buf, format="JPEG", quality=95)
+        assert len(buf.getvalue()) > 1024 * 1024
+        output_dir = tmp_path / "out"
+        media_dir = output_dir / "big"
+        media_dir.mkdir(parents=True)
+        (media_dir / "image_00.jpg").write_bytes(buf.getvalue())
+        manifest_path = output_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps({
+                "version": 1,
+                "notes": [{
+                    "note_id": "big",
+                    "note_url": "https://www.xiaohongshu.com/explore/big",
+                    "media_files": [{
+                        "path": "big/image_00.jpg",
+                        "type": "image",
+                        "url": "https://cdn/big.jpg",
+                    }],
+                }],
+            }),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(settings, "max_image_upload_mb", 1)
+        async with async_session() as db:
+            stats = await import_spider_xhs_manifest(db, manifest_path, output_dir)
+        assert stats["imported"] == 0
+        assert stats["failed"] == 1
+        assert any("超过大小上限" in str(item.get("error")) for item in stats["errors"])
+        assert not [p for p in settings.images_dir.rglob("*") if p.is_file()]
+
+    async def test_import_partial_failure_keeps_note_url_unseen(
+        self, client, tmp_path
+    ):
+        output_dir = tmp_path / "out"
+        media_dir = output_dir / "n1"
+        media_dir.mkdir(parents=True)
+        (media_dir / "ok.jpg").write_bytes(_jpeg_bytes())
+        (media_dir / "bad.jpg").write_bytes(b"not image")
+        manifest_path = output_dir / "manifest.json"
+        note_url = "https://www.xiaohongshu.com/explore/n1"
+        manifest_path.write_text(
+            json.dumps({
+                "version": 1,
+                "notes": [{
+                    "note_id": "n1",
+                    "note_url": note_url,
+                    "media_files": [
+                        {"path": "n1/ok.jpg", "type": "image", "url": "https://cdn/ok.jpg"},
+                        {"path": "n1/bad.jpg", "type": "image", "url": "https://cdn/bad.jpg"},
+                    ],
+                }],
+            }),
+            encoding="utf-8",
+        )
+        async with async_session() as db:
+            stats = await import_spider_xhs_manifest(db, manifest_path, output_dir)
+        assert stats["imported"] == 1
+        assert stats["failed"] == 1
+        async with async_session() as db:
+            seen = {
+                row.source_url
+                for row in (await db.execute(select(ScraperSeenURL))).scalars().all()
+            }
+        assert seen == {"https://cdn/ok.jpg"}
+        assert note_url not in seen
+
+        # 重试：成功媒体按 seen 跳过，失败媒体继续重试，笔记 URL 仍不登记
+        async with async_session() as db:
+            stats2 = await import_spider_xhs_manifest(db, manifest_path, output_dir)
+        assert stats2["imported"] == 0
+        assert stats2["skipped_seen"] == 1
+        assert stats2["failed"] == 1
+        async with async_session() as db:
+            seen2 = {
+                row.source_url
+                for row in (await db.execute(select(ScraperSeenURL))).scalars().all()
+            }
+        assert note_url not in seen2
 
 
 class TestTaskRunnerAndRouter:
@@ -725,6 +1049,62 @@ class TestTaskRunnerAndRouter:
                     db, {"mode": "search", "query": "穿搭"}
                 )
         assert "小红书采集任务" in str(exc.value)
+
+    async def test_create_rejects_when_follow_sync_active(self, client):
+        async with async_session() as db:
+            db.add(
+                TaskQueue(
+                    type="xhs_follow_sync",
+                    status="pending",
+                    progress=0,
+                    total=0,
+                    done=0,
+                    result={},
+                )
+            )
+            await db.commit()
+        async with async_session() as db:
+            with pytest.raises(xf.SpiderXhsTaskConflict) as exc:
+                await xf.create_spider_xhs_fetch_task(
+                    db, {"mode": "search", "query": "穿搭"}
+                )
+        assert "关注同步" in str(exc.value)
+
+    async def test_execute_comments_invalid_manifest_fails(self, client, monkeypatch):
+        cookie_file = xb.cookie_file_path()
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            xb, "spider_xhs_status", lambda: {"available": True, "reasons": []}
+        )
+
+        async def _fake_run_bridge(task_id: int, payload: dict) -> xb.BridgeResult:
+            out_dir = xb.bridge_output_dir(task_id)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            manifest_path = out_dir / "manifest.json"
+            manifest_path.write_text(
+                json.dumps({"notes": [], "comments": {"bad": True}}),
+                encoding="utf-8",
+            )
+            return xb.BridgeResult(
+                returncode=0,
+                manifest_path=manifest_path,
+                output_dir=out_dir,
+                log_path=xb.bridge_log_path(task_id),
+            )
+
+        monkeypatch.setattr(xb, "run_bridge", _fake_run_bridge)
+        async with async_session() as db:
+            task = await xf.create_spider_xhs_fetch_task(
+                db,
+                {"mode": "comments", "url": "https://www.xiaohongshu.com/explore/n1"},
+            )
+            with pytest.raises(PermanentTaskError) as exc:
+                await xf.execute_spider_xhs_fetch(db, task)
+        assert "评论结果格式异常" in str(exc.value)
 
     async def test_execute_task_fails_fast_when_not_ready(self, client, monkeypatch):
         monkeypatch.setattr(
