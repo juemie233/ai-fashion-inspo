@@ -607,15 +607,15 @@
 | 方法 | 路径 | 函数 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/tasks` | `list_tasks` | 分页查询任务列表，可按状态 / 类型筛选。 |
-| `GET` | `/api/tasks/unified` | `list_unified_tasks` | 任务中心统一列表：服务端聚合任务队列与采集任务，并完成筛选/排序/分页。 |
+| `GET` | `/api/tasks/unified` | `list_unified_tasks` | 任务中心统一列表：服务端聚合任务队列与采集任务。 |
 | `GET` | `/api/tasks/types` | `get_task_types` | 返回任务类型与可暂停/可取消/GPU 互斥契约。 |
-| `GET` | `/api/tasks/{task_id}/result` | `get_task_result` | 返回任务完整 result（大字段按需加载；列表/详情默认不再返回）。 |
-| `GET` | `/api/tasks/{task_id}` | `get_task` | 查询单个任务状态（供前端轮询进度）。 |
-| `GET` | `/api/tasks/{task_id}/runs` | `list_task_runs` | 查询任务的运行台账：每次执行尝试一行（含重试），按开始时间升序。 |
-| `POST` | `/api/tasks/{task_id}/cancel` | `cancel_task` | 取消任务： |
-| `POST` | `/api/tasks/{task_id}/pause` | `pause_task` | 暂停任务（tag_network_analyze / batch_analyze / multi_analyze / quality_check / |
-| `POST` | `/api/tasks/{task_id}/resume` | `resume_task` | 恢复任务（tag_network_analyze / batch_analyze / multi_analyze / quality_check / |
-| `DELETE` | `/api/tasks/{task_id}` | `delete_task` | 删除任务记录：终态（success/failed/cancelled）、暂停（paused）与「僵尸 running」可物理删除。 |
+| `GET` | `/api/tasks/{task_id}/result` | `get_task_result` | 返回任务完整 result。 |
+| `GET` | `/api/tasks/{task_id}` | `get_task` | 查询单个任务状态。 |
+| `GET` | `/api/tasks/{task_id}/runs` | `list_task_runs` | 查询任务的运行台账。 |
+| `POST` | `/api/tasks/{task_id}/cancel` | `cancel_task` | 取消任务。 |
+| `POST` | `/api/tasks/{task_id}/pause` | `pause_task` | 暂停任务。 |
+| `POST` | `/api/tasks/{task_id}/resume` | `resume_task` | 恢复任务。 |
+| `DELETE` | `/api/tasks/{task_id}` | `delete_task` | 删除任务记录。 |
 
 ## ws
 
