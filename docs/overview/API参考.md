@@ -48,12 +48,8 @@
 | `GET` | `/api/admin/backup/status` | `backup_status` | 数据备份状态（只读）：开关/最近成功备份/历史/运行锁/日志尾部。 |
 | `GET` | `/api/admin/largest-files` | `largest_files` | 列出占用空间最大的前 N 个文件；扫描在 ``admin_stats_service``。 |
 | `GET` | `/api/admin/integrity-check` | `integrity_check` | 数据完整性检查（缺文件 / 孤立文件；可选深度校验大小与 SHA-256）；默认短 TTL 缓存。 |
-| `POST` | `/api/admin/cleanup-orphans` | `cleanup_orphan_files` | 删除所有孤立文件（磁盘上有但数据库无记录的文件）。 |
-| `POST` | `/api/admin/batch-delete` | `batch_delete` | 批量删除素材（已改造为任务队列，创建任务后返回 task_id）。 |
-| `POST` | `/api/admin/batch-unmark-ai` | `batch_unmark_ai` | 批量将疑似 AI 素材重新标记为非 AI（人工复核翻案）。 |
 | `GET` | `/api/admin/check-duplicate` | `check_duplicate` | 检查指定 SHA-256 的文件是否已存在（上传前去重）；查询在 ``inspiration_service``。 |
 | `GET` | `/api/admin/find-duplicates` | `find_duplicates` | 检测完全重复的素材（SHA-256 相同）；查询在 ``admin_stats_service``。 |
-| `POST` | `/api/admin/deduplicate` | `deduplicate_files` | 智能去重（已改造为任务队列，创建任务后返回 task_id）。 |
 | `GET` | `/api/admin/export` | `export_inspirations` | 导出全部未删除素材为 CSV（UTF-8 BOM，浏览器直接下载）；内容在 ``admin_stats_service``。 |
 | `GET` | `/api/admin/trend` | `inspiration_trend` | 按天统计新增素材数量（近 N 天）；查询在 ``admin_stats_service`` 里。 |
 | `GET` | `/api/admin/person-frequency` | `person_frequency` | 按关联素材数量降序返回人物（博主+模特合并）；查询在 ``admin_stats_service``。 |
@@ -61,9 +57,13 @@
 | `POST` | `/api/admin/near-duplicates` | `near_duplicates` | 检测视觉近似重复的图片素材（感知哈希分组），仅返回候选、不删除。 |
 | `POST` | `/api/admin/phash-backfill` | `phash_backfill` | 创建「感知哈希缓存补齐」后台任务（近似重复扫描的前置）。 |
 | `GET` | `/api/admin/vector-stats` | `vector_stats` | 向量化状态统计；查询在 ``admin_stats_service``。 |
-| `POST` | `/api/admin/vector-backfill` | `vector_backfill` | 一键为缺失向量的素材创建向量回填任务（异步，由 worker 执行）。 |
-| `POST` | `/api/admin/crop-phone-screenshots/scan` | `crop_phone_screenshots_scan` | 扫描手机图剪裁候选（只读）：手动上传竖屏截图清单 + 逐张裁剪信息，供人工确认。 |
-| `POST` | `/api/admin/crop-phone-screenshots/apply` | `crop_phone_screenshots_apply` | 按勾选确认的素材执行手机图剪裁：备份原图、裁剪替换、重建缩略图/哈希/主色调并入队向量回填。 |
+| `POST` | `/api/admin/cleanup-orphans` | `cleanup_orphan_files` | 删除所有孤立文件（磁盘上有但数据库无记录的文件）。 |
+| `POST` | `/api/admin/batch-delete` | `batch_delete` | 批量删除素材（任务队列）。 |
+| `POST` | `/api/admin/batch-unmark-ai` | `batch_unmark_ai` | 批量将疑似 AI 素材重新标记为非 AI。 |
+| `POST` | `/api/admin/deduplicate` | `deduplicate_files` | 智能去重（任务队列）。 |
+| `POST` | `/api/admin/vector-backfill` | `vector_backfill` | 一键为缺失向量的素材创建向量回填任务。 |
+| `POST` | `/api/admin/crop-phone-screenshots/scan` | `crop_phone_screenshots_scan` | 扫描手机图剪裁候选（只读）。 |
+| `POST` | `/api/admin/crop-phone-screenshots/apply` | `crop_phone_screenshots_apply` | 按勾选确认的素材执行手机图剪裁。 |
 
 ## ai_analysis
 

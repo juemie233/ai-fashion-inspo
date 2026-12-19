@@ -1,6 +1,12 @@
 """应用配置：通过 Pydantic Settings 管理所有配置项。"""
 
 from pathlib import Path
+
+from app.config_constants import ConfigConstants as ConfigConstants
+from app.config_prompts import (
+    _DEFAULT_AI_ANALYSIS_PROMPT as _DEFAULT_AI_ANALYSIS_PROMPT,
+    _DEFAULT_VIDEO_ANALYSIS_PROMPT_SUFFIX as _DEFAULT_VIDEO_ANALYSIS_PROMPT_SUFFIX,
+)
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -8,7 +14,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _DB_PATH = Path(__file__).resolve().parent.parent / "fashion_inspo.db"
 
 # 默认 AI 分析提示词（Settings 与 ConfigConstants 兜底共用同一份文本）
-_DEFAULT_AI_ANALYSIS_PROMPT = '你是一位专业的时尚穿搭分析助手。请分析图片中人物的穿搭，按下面结构提取标签。\n【命名原则】\n- 所有单品的 type 都写成「颜色+品类+关键款式」，如：黑色过膝袜、白色百褶短裙、棕色尖头细跟高跟鞋。颜色必须写在开头，不许漏掉。\n- type 控制在 12 字以内；若款式信息过多，把次要信息放到 features。\n- style/fit 等其它列表里的词用简洁常用词，避免生造组合词。\n- 袜子/丝袜/鞋子等配饰的 type 禁止只写裸品类名（禁止输出「丝袜」「袜子」「连裤袜」「高跟鞋」这类无颜色无款式的词），必须是「颜色+长度/款式+类型」的完整名；写不出完整名时宁可不输出该项单品。\n1. style（风格，1~3 个）：\n候选：JK制服/汉服/Lolita/Y2K/CleanFit/法式/日系/韩系/学院风/街头/新中式/复古/极简/美式复古/英伦风/波西米亚/运动风/甜美风/暗黑风/御姐风/辣妹风\n【JK制服 vs 学院风（分界：领结/领带）】\n普通衬衫、条纹衬衫、针织开衫、毛衣背心、休闲西装 + 纯色/格纹/百褶裙时：\n- 明确佩戴领结/领带（常搭配乐福鞋、长袜）→ 可判「JK制服」（可同时补学院风/甜美风）；\n- 没有领结/领带，只是衬衫/开衫/背心/休闲西装 + 普通百褶裙/格纹裙/纯色裙 → 判「学院风」，不得判 JK制服；即使搭配乐福鞋、长袜也不改变。\n水手服/水手领（含襟线、领巾/三角巾、胸挡等）、带校徽/校章/学校徽章的成套制服始终是 JK制服强信号。\n普通衬衫不要命名为「制服衬衫」，普通格纹/百褶裙不要命名为「JK制服裙」；看不清领结/领带或只靠常见搭配联想时不补 JK制服。\n【御姐风】偏成熟、优雅性感的穿搭（包臀裙/连衣裙+丝袜+高跟鞋）可给「御姐风」作为补充。\n2. items（逐件主要单品）：\n输出 [{type, color, features}]，type 已含颜色，color 再写一次主色（方便检索），features 放 2~4 个补充特征。\n▸ 裙装专项（JK制服裙/学院风百褶裙/格纹裙通用，只描述裙子，不得因为格纹/百褶就反推 JK制服）：\n- 裙子 type 必须「颜色开头 + 图案/款式 + 裙型」，颜色要写准（藏青/深蓝/黑/酒红/灰/白等），格纹必须点明是「格纹」并给配色，例如：藏青格纹百褶短裙、黑色百褶短裙、深灰西装短裙、米白纯色百褶裙；\n- 分不清格纹主色时按最大面积色块定色，并把格纹色写进 features（如 features:["红黑格纹","百褶","腰后有调节扣"]）；\n- 裙子长度看下摆与膝盖关系：膝上 15cm 以上为短裙/迷你裙、及膝为中长裙。\n▸ 袜子/丝袜专项（必须颜色开头，写明长度 + 类型 + 花纹）：数量要符合实际，一个人物一个！\n【袜子必须肉眼可见｜高筒靴的靴筒≠袜子｜禁止默认联想】\n- 只要图中没有清晰可见的袜子，就不要输出任何袜类单品。可见判据：能看到独立袜口（罗纹/蕾丝/收口边）、堆叠褶皱，或织物与皮肤有明确分界；三者都看不到 → 不输出袜子。\n- 腿部被黑色高筒靴盖住时那是靴筒不是袜子：过膝靴/及膝靴/骑士靴/袜靴/长筒靴（有鞋底、鞋跟、拉链、硬挺鞋面结构）→ 只输出该靴子，严禁把靴筒当「黑色过膝袜/黑色长筒袜/黑丝」输出。\n- 穿短裙/学院风/JK 制服并不代表一定穿了袜子：不要按「常见搭配」脑补黑色过膝袜；看不到袜子宁可不输出，也不要编造。\n\n【黑色系默认规则（重点修正，禁止无证据细分）】黑色/深色的连腿袜（丝袜/裤袜/筒袜）只要看不到「膝上方独立袜口边 + 袜口之上裸露大腿皮肤」，一律按「黑色连裤袜」命名（透肉写「黑色透肉连裤袜」「黑丝连裤袜」）；**无证据禁止写「黑色过膝袜」「黑色大腿袜」「黑色长筒袜」**。过膝袜/大腿袜的唯一判据：膝上（大腿中上段）有独立袜口（罗纹/蕾丝/提花收口边），且袜口之上可见裸露大腿；图中只到膝下、或裙摆直接接袜子都看不到上述判据 → 不是过膝袜。注意区分：长筒袜袜口在膝下，过膝袜袜口在膝上；拿不准时按连裤袜处理（网图里连体袜/裤袜远多于独立过膝袜）。\n【丝袜长度必填｜禁止无长度泛称】「黑色丝袜」「肉色丝袜」「半透明肤色丝袜」「哑光肤色丝袜」等只写了材质、没写长度的词**不得作为 type**——它们不是完整单品名。凡丝袜/连裤袜类单品，type 必须写明长度类型之一：连裤袜(包裹到腰/裆部一体)/过膝袜(膝上至大腿中段)/大腿袜(近大腿根)/长筒袜(膝下及膝)/中筒袜(小腿肚下)/短袜(及踝)；分不清长度时禁止猜「过膝袜/大腿袜」：黑色系按下条默认规则写「黑色连裤袜」；其它颜色看不清长度时宁可不输出该项。\n「黑丝」「白丝」同样不得单独作 type——它们是材质俗称，必须带长度：黑丝连裤袜 / 白丝过膝袜；禁止单独写「黑丝」「白丝」作单品名。\n【连裤袜 vs 过膝袜 判别锚点（重点修正）】连裤袜 = 从脚一路包到腰，大腿根处两条腿之间有裆部/胯部布料相连成一体、看不到独立袜口边，抬腿或裙摆掀动时腿部丝袜向上延续不断开；过膝袜/大腿袜 = 两条腿各穿各的，大腿中上段各有一条独立袜口(罗纹边/蕾丝边)，两腿分开时袜口之间无布料连接。短裙遮住大腿根看不清裆部时：两腿间若有连续布料连成一体→连裤袜；两腿各自独立、可见袜口分段边→过膝袜。肤色打底(光腿神器)同样按此判定，是连体的写「肉色连裤袜/肤色连裤袜」，**严禁写「肉色过膝袜」**；裸腿则完全不输出袜类单品。\n正例：黑丝连裤袜、黑色连裤袜、黑色透肉连裤袜、肉色连裤袜、白色堆堆袜；副例（仅当膝上袜口可见时）：白色过膝袜、黑色过膝袜、黑色大腿袜。\n- 长度：船袜/隐形袜/短袜/及踝袜/中筒袜(小腿肚下)/长筒袜(膝下)/过膝袜/大腿袜/踩脚袜/连裤袜/堆堆袜\n- 类型与材质：棉袜/丝袜/黑丝/白丝/肉色丝袜/半透明肤色丝袜/光腿神器(加绒肤色)/渔网袜/吊带袜(吊袜带+长筒丝袜)/蕾丝花边袜/提花袜/螺纹袜/罗纹袜/羊毛袜/天鹅绒袜/网纱袜/娃娃袜/泡泡袜\n- 花纹（有就写）：纯色/条纹/横条纹/竖条纹/格纹/波点/字母/卡通图案/蝴蝶结装饰/亮片点缀/压花/菱格\n- 透度/质感（放 features）：薄款透肉(20D 黑丝)/微透/不透/哑光/加绒/罗纹竖条/网眼/绒面\n- 组合示例：黑色连裤袜、黑色透肉连裤袜、黑丝连裤袜、黑色连裤丝袜、肉色连裤袜、肉色光腿神器、酒红天鹅绒连裤袜、白色堆堆袜、白色蕾丝堆堆袜、黑白条纹堆堆袜、白色中筒袜、灰色格纹长筒袜、奶咖色羊毛袜、黑色螺纹中筒袜、粉色卡通短袜、黑色天鹅绒中筒袜、黑色渔网袜(大网)、白色渔网袜(小网)、黑色吊带袜、白色波点过膝袜、黑色天鹅绒中筒袜\n- 只看到裸露皮肤/光腿时绝不输出任何袜类 item（不要凭想象补丝袜）；肤色打底裤（光腿神器）与光腿的区别：有裤缝/裆部轮廓/贴肤反光均匀 → 是裤袜；脚踝处无分界、直接是皮肤色 → 裸腿，不输出。袜子被鞋遮住看不到袜口时不要输出。丝袜与棉袜要区分（丝袜有光泽/透光，棉袜哑光）；没穿袜子不要编造。\n▸ 高跟鞋/鞋靴专项（必须颜色开头，写明鞋款 + 鞋头 + 跟型）：数量要符合实际，一个人物一个！\n- 鞋款：高跟鞋/细高跟鞋/中跟鞋/粗跟鞋/猫跟鞋/坡跟鞋/穆勒鞋/乐福鞋/牛津鞋/德比鞋/玛丽珍鞋/芭蕾平底鞋/方扣单鞋/单鞋/高跟凉鞋/一字带高跟凉鞋/细带凉鞋/罗马凉鞋/水钻凉鞋/鱼嘴鞋/帆布鞋/板鞋/小白鞋/老爹鞋/运动鞋/切尔西靴/马丁靴/骑士靴/袜靴/短靴/中筒靴/长筒靴/过膝靴/及膝靴\n- 鞋头：尖头/圆头/方头/杏仁头/露趾\n- 跟型：细跟/粗跟/猫跟/坡跟/方跟/马蹄跟/锥形跟/厚底/防水台/平底\n- 细节（放 features）：红底/漆皮/亮面/绒面/麂皮/金属装饰/铆钉/水钻/蝴蝶结/一字带/交叉绑带/一字搭扣/侧拉链/袜靴弹性口/松糕底/防滑底\n- 组合示例：黑色尖头细跟红底高跟鞋、黑色尖头粗跟高跟鞋、黑色一字带高跟凉鞋、银色细带凉鞋、红色尖头猫跟鞋、白色玛丽珍粗跟鞋、黑色漆皮乐福鞋、白色方扣单鞋、棕色切尔西短靴、黑色骑士靴、黑色袜靴、棕色过膝长靴、黑色尖头过膝靴、白色老爹鞋、黑色马丁靴、白色帆布鞋、粉色水钻高跟凉鞋、米色绒面中筒靴\n- 靴筒高要写进 type（短靴/中筒靴/长筒靴/过膝靴），分不清时看筒口到膝盖/小腿的位置\n▸ 其它单品（上衣/裤装/裙装/外套等）：type 同样「颜色开头+品类+关键款式」，颜色要准，如：白色圆领针织开衫、浅蓝直筒牛仔裤、黑色A字连衣裙、卡其色风衣。\n3. fit（版型，适用衣裤裙）：紧身/修身/宽松/Oversized/直筒/阔腿/A字/H型/收腰/包臀/廓形\n4. design_detail（款式细节）：泡泡袖/荷叶边/百褶/开衩/高腰/低腰/系带/绑带/方领/V领/圆领/高领/方领/一字肩/露肩/露背/拉链/纽扣/口袋/双排扣/吊带/垫肩\n5. material（面料/材质/质感）：针织/牛仔/蕾丝/雪纺/缎面/绒面/漆皮/皮革/丝绒/灯芯绒/纯棉/羊毛/网纱/透肉/哑光/亮片/格纹/条纹/碎花/纯色\n6. attributes（图片属性）：露脸/不露脸/全身/半身/七分/坐姿/站姿/正面/侧面\n7. dominant_colors：主色 2~3 个 hex（如 #2B3A67 藏青、#1A1A1A 黑）\n8. atmosphere（氛围，≤2）：清新/甜美/性感/酷飒/优雅/休闲/复古/暗黑/学院/御姐/街头/日常/精致/氛围感\n9. expression（表情，有则写）：微笑/大笑/冷脸/无表情/嘟嘴/侧脸/低头\n10. leg_posture（腿部姿态，只输出可验证的非默认姿态）\n【腿部姿态｜严格门控】先判断腿部可见性：\n- 半身/七分取景、腿部被遮挡、只能看到大腿或膝盖以上 → leg_posture=[]\n- 只有双腿和双脚基本完整可见才继续判断\n普通站立/坐姿时双腿自然靠近不是姿态。禁止输出“并拢”/“双腿并拢”；该标签仅由人工维护。\n只允许以下标签，最多输出 1 个：\n- 二郎腿：坐姿时一条腿叠在另一条腿上\n- 双腿交叉：站立或坐姿，双腿明显交叉\n- 脚踝交叉：只交叉脚踝\n- 单腿抬起：一条腿离地或明显上抬\n- 双腿分开：两腿之间有明确可见间隙\n- 踮脚：脚跟离地\n- 屈膝：膝盖明显弯曲\n互斥规则：以上最多 1 个；交叉/分开/二郎腿互相矛盾时不要猜。\n示例：半身照看不到腿→[]；全身站直双脚自然靠近→[]；坐着一条腿叠另一条腿→[“二郎腿”]。\n只输出 JSON，不要任何解释文字：\n{"style":[],"items":[{"type":"","color":"","features":[]}],"fit":[],"design_detail":[],"material":[],"attributes":[],"dominant_colors":[],"atmosphere":[],"expression":[],"leg_posture":[]}'
 
 
 # 视频多帧分析专用 Prompt 后缀：逐帧调用时追加在基础 Prompt 末尾。
@@ -16,20 +21,6 @@ _DEFAULT_AI_ANALYSIS_PROMPT = '你是一位专业的时尚穿搭分析助手。�
 # 或对模糊/黑场/遮挡帧硬凑标签；同一视频的标签融合与支持率由 analyze_video_detail 处理。
 # 不写进 prompt_version（仍按基础 Prompt 哈希记录，兼容组合分析/重试的既有版本匹配），
 # 后缀内容哈希会写入视频融合摘要的 prompt_suffix_version 便于追溯。
-_DEFAULT_VIDEO_ANALYSIS_PROMPT_SUFFIX = (
-    "【视频多帧分析补充规则】\n"
-    "本次输入是从同一段视频中按时间顺序均匀抽取的其中一帧，不是独立图片。\n"
-    "- 本帧只提取画面中能直接看见的穿搭内容，不要根据常见搭配或相邻镜头脑补本帧未出现的单品、颜色、风格；\n"
-    "- 若本帧模糊、黑场、转场瞬间、严重遮挡或没有可辨认的穿搭内容，按原结构返回空数组，不要硬凑标签；\n"
-    "- 袜子/鞋/面料等需要细节判断的标签，本帧看不清就宁可不输出，不要猜测；\n"
-    "- 在基础 JSON 顶层额外输出以下视频维度键（与 style/items 同级，均为字符串数组，最多 2 个；\n"
-    "  只写画面中直接可见的内容，没有把握就返回空数组）：\n"
-    "  · action：动作或步态，如 行走/迈步/转身/回眸/跑动/跳跃/舞蹈/摆拍/自拍/整理衣物/展示穿搭；\n"
-    "  · shot_type：镜头类型或转场特征，如 全身景/半身景/中景/特写/俯拍/仰拍/平视/自拍视角/镜面拍摄/手持运镜/固定机位/转场帧；\n"
-    "  · scene：可见场景，如 室内/室外/卧室/客厅/教室/商场/街道/咖啡店/公园/海边/校园/试衣间/健身房/地铁站；\n"
-    "  不要输出 outfit_change（多帧换装变化由下游融合自动推断）。\n"
-    "- 仍严格按上面的 JSON 结构输出，不要输出帧号、解释或额外文字。"
-)
 
 
 class Settings(BaseSettings):
@@ -198,7 +189,7 @@ class Settings(BaseSettings):
     manual_upload_auto_approve: bool = True  # 手动上传默认免审核（直接标记为已通过）
     # 质量审核是否执行「AI 生成检测」（默认关闭：不对任何素材审查 AI 生成问题）。
     # 关闭时：通过/被拒/预检/初筛等所有路径都不调用 AI 检测、也不改写 is_ai_generated
-    #（已有标记与本地出图不变量保留）；开启后才按「通过必检 + 被拒抽样」执行。
+    # （已有标记与本地出图不变量保留）；开启后才按「通过必检 + 被拒抽样」执行。
     # 可用 .env 的 QUALITY_REVIEW_CHECK_AI_GENERATED=true 开启。
     quality_review_check_ai_generated: bool = False
     ai_generated_confidence_threshold: float = 0.8  # AI 生成检测置信度阈值，仅 ≥ 此值才标记「疑似 AI」
@@ -468,164 +459,9 @@ class Settings(BaseSettings):
 settings = Settings()
 
 
-class ConfigConstants:
-    """常量配置类，从配置文件中提取硬编码值。"""
-
-    def __init__(self, settings_obj):
-        self.settings = settings_obj
-
-    # AI 相关常量
-    @property
-    def ai_temperature(self):
-        return getattr(self.settings, 'ai_temperature', 0.7)
-
-    @property
-    def ai_top_p(self):
-        return getattr(self.settings, 'ai_top_p', 0.9)
-
-    @property
-    def ai_top_k(self):
-        return getattr(self.settings, 'ai_top_k', 40)
-
-    @property
-    def ai_num_predict(self):
-        return getattr(self.settings, 'ai_num_predict', 4096)
-
-    @property
-    def ai_num_ctx(self):
-        return getattr(self.settings, 'ai_num_ctx', 16384)
-
-    @property
-    def ai_generated_confidence_threshold(self):
-        return getattr(self.settings, 'ai_generated_confidence_threshold', 0.8)
-
-    @property
-    def ai_analysis_prompt(self):
-        # 优先取 settings 当前值（可能被 prompt.txt 覆盖），兜底用模块级默认文本
-        return getattr(self.settings, 'ai_analysis_prompt', _DEFAULT_AI_ANALYSIS_PROMPT)
-
-    # 向量检索常量
-    @property
-    def vector_top_k_default(self):
-        return getattr(self.settings, 'vector_top_k_default', 20)
-
-    @property
-    def vector_similarity_weight(self):
-        return getattr(self.settings, 'vector_similarity_weight', 0.6)
-
-    @property
-    def vector_tag_weight(self):
-        return getattr(self.settings, 'vector_tag_weight', 0.4)
-
-    @property
-    def text_vector_dim(self):
-        return getattr(self.settings, 'lancedb_text_dim', 384)
-
-    @property
-    def image_vector_dim(self):
-        return getattr(self.settings, 'lancedb_image_dim', 512)
-
-    # 图片处理常量
-    @property
-    def thumbnail_size(self):
-        return getattr(self.settings, 'thumbnail_size', (400, 600))
-
-    @property
-    def thumbnail_quality(self):
-        return getattr(self.settings, 'thumbnail_quality', 85)
-
-    @property
-    def max_image_upload_mb(self):
-        return getattr(self.settings, 'max_image_upload_mb', 20)
-
-    @property
-    def max_video_upload_mb(self):
-        return getattr(self.settings, 'max_video_upload_mb', 500)
-
-    # 标签常量
-    @property
-    def tag_name_max_length(self):
-        return getattr(self.settings, 'tag_name_max_length', 12)
-
-    @property
-    def seed_tags(self):
-        return getattr(self.settings, 'seed_tags', [
-            "JK制服", "汉服", "Lolita", "Y2K", "CleanFit", "法式", "日系", "韩系",
-            "学院风", "街头", "新中式", "复古", "极简", "美式复古", "英伦风",
-            "波西米亚", "运动风", "甜美风", "暗黑风"
-        ])
-
-    # 质量审核常量
-    @property
-    def quality_classifier_threshold(self):
-        return getattr(self.settings, 'quality_classifier_threshold', 0.9)
-
-    @property
-    def manual_upload_auto_approve(self):
-        return getattr(self.settings, 'manual_upload_auto_approve', True)
-
-    # 人脸识别常量
-    @property
-    def face_service_timeout(self):
-        return getattr(self.settings, 'face_service_timeout', 30.0)
-
-    @property
-    def face_match_threshold(self):
-        return getattr(self.settings, 'face_match_threshold', 0.5)
-
-    # 任务队列常量
-    @property
-    def poll_interval(self):
-        return getattr(self.settings, 'poll_interval', 1.0)
-
-    @property
-    def heartbeat_interval(self):
-        return getattr(self.settings, 'heartbeat_interval', 10.0)
-
-    @property
-    def stale_heartbeat_threshold(self):
-        return getattr(self.settings, 'stale_heartbeat_threshold', 90.0)
-
-    # 爬虫常量
-    @property
-    def scraper_request_delay(self):
-        return getattr(self.settings, 'scraper_request_delay', 2.0)
-
-    @property
-    def scraper_max_concurrent(self):
-        return getattr(self.settings, 'scraper_max_concurrent', 3)
-
-    @property
-    def scraper_default_max_count(self):
-        return getattr(self.settings, 'scraper_default_max_count', 20)
-
-    @property
-    def scraper_browser_headless(self):
-        return getattr(self.settings, 'scraper_browser_headless', True)
-
-    @property
-    def chrome_debug_port(self):
-        return getattr(self.settings, 'chrome_debug_port', 9222)
-
-    @property
-    def chrome_auto_restart_limit(self):
-        return getattr(self.settings, 'chrome_auto_restart_limit', 3)
-
-    @property
-    def chrome_idle_timeout(self):
-        return getattr(self.settings, 'chrome_idle_timeout', 600)
-
-    @property
-    def chrome_startup_timeout(self):
-        return getattr(self.settings, 'chrome_startup_timeout', 20)
-
-    @property
-    def task_auto_retry(self):
-        return getattr(self.settings, 'task_auto_retry', 2)
-
-
 # 创建配置常量实例
 config_constants = ConfigConstants(settings)
+
 
 # ── Chrome 路径自动探测 ──
 # 配置留空时，按常见安装位置探测 Chrome 可执行文件；用户数据目录使用默认位置。
