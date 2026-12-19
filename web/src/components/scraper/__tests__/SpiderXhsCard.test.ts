@@ -201,4 +201,91 @@ describe('SpiderXhsCard', () => {
     await flushPromises()
     expect(mocks.post).not.toHaveBeenCalled()
   })
+
+  it('搜索模式可提交排序与笔记类型参数', async () => {
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const selects = wrapper.findAllComponents({ name: 'ASelect' })
+    selects[1].vm.$emit('update:modelValue', 2)
+    selects[2].vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    await wrapper.find('input.input-stub').setValue('通勤穿搭')
+    await findStartButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(mocks.post).toHaveBeenCalledWith('/spider-xhs/fetch', {
+      mode: 'search',
+      limit: 20,
+      query: '通勤穿搭',
+      sort_type: 2,
+      note_type: 1,
+    })
+  })
+
+  it('评论模式隐藏数量输入且提交不携带 limit', async () => {
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const selects = wrapper.findAllComponents({ name: 'ASelect' })
+    selects[0].vm.$emit('update:modelValue', 'comments')
+    await flushPromises()
+
+    expect(wrapper.find('.number-stub').exists()).toBe(false)
+    await wrapper.find('input.input-stub').setValue('https://www.xiaohongshu.com/explore/abc123')
+    await findStartButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(mocks.post).toHaveBeenCalledWith('/spider-xhs/fetch', {
+      mode: 'comments',
+      url: 'https://www.xiaohongshu.com/explore/abc123',
+    })
+  })
+
+  it('状态检测失败时展示错误、标记检测失败并禁用提交', async () => {
+    const error = vi.spyOn(Message, 'error').mockImplementation((() => {}) as never)
+    mocks.get.mockRejectedValue({ response: { data: { detail: '后端服务不可达' } } })
+    const wrapper = mountCard()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('后端服务不可达')
+    expect(wrapper.text()).toContain('检测失败')
+    expect(findStartButton(wrapper).attributes('disabled')).toBeDefined()
+    error.mockRestore()
+  })
+
+  it('已有运行状态时手动刷新失败应清空旧状态并展示错误', async () => {
+    const error = vi.spyOn(Message, 'error').mockImplementation((() => {}) as never)
+    mocks.get
+      .mockResolvedValueOnce({ data: AVAILABLE_STATUS })
+      .mockRejectedValueOnce({ response: { data: { detail: '刷新失败' } } })
+    const wrapper = mountCard()
+    await flushPromises()
+    expect(wrapper.text()).toContain('运行环境就绪')
+
+    const refresh = wrapper.findAll('button').find((item) => item.text().includes('刷新状态'))
+    await refresh!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('运行环境就绪')
+    expect(wrapper.text()).toContain('刷新失败')
+    expect(wrapper.text()).toContain('检测失败')
+    error.mockRestore()
+  })
+
+  it('提交冲突（409）展示后端原因且不显示任务入口', async () => {
+    const error = vi.spyOn(Message, 'error').mockImplementation((() => {}) as never)
+    mocks.post.mockRejectedValue({
+      response: { data: { detail: '已有进行中的 Spider_XHS 采集任务（#7），请等待完成后再试' } },
+    })
+    const wrapper = mountCard()
+    await flushPromises()
+    await wrapper.find('input.input-stub').setValue('穿搭')
+    await findStartButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(error).toHaveBeenCalledWith('已有进行中的 Spider_XHS 采集任务（#7），请等待完成后再试')
+    expect(wrapper.text()).not.toContain('去任务中心查看')
+    error.mockRestore()
+  })
 })

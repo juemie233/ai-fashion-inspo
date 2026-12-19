@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 采集管理页：采集任务创建、日志查看、结果预览、源配置。 */
 
-import { h, ref, watch, onMounted, onUnmounted } from 'vue'
+import { h, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
 import { Button, Popconfirm } from '@arco-design/web-vue'
 import { renderTimeCell } from '@/utils/format'
 import { useScraperTasks } from '@/composables/useScraperTasks'
@@ -52,8 +52,15 @@ function readActiveChannel(): ScraperChannel {
 /** 当前激活的采集通道（持久化到 localStorage） */
 const activeChannel = ref<ScraperChannel>(readActiveChannel())
 
+/**
+ * 已访问过的通道：首次切入时才挂载，之后用 v-show 保持挂载。
+ * 避免切走再切回时销毁表单输入/弹窗状态，以及重复请求组件初始化接口。
+ */
+const visitedChannels = reactive(new Set<ScraperChannel>([activeChannel.value]))
+
 watch(activeChannel, (v) => {
   localStorage.setItem('scraper-active-channel', v)
+  visitedChannels.add(v)
 })
 
 /** 页签中文标签（浏览器标题用；与模板里的 title 保持一致） */
@@ -415,7 +422,12 @@ onUnmounted(() => {
 
         <div class="channel-panel">
           <!-- 通道 A：抖音 · f2（增量下载 + 我的喜欢 / 收藏） -->
-          <template v-if="activeChannel === 'f2'">
+          <div
+            v-if="visitedChannels.has('f2')"
+            v-show="activeChannel === 'f2'"
+            class="channel-pane"
+            data-channel="f2"
+          >
             <!-- 一键获取素材（抖音 f2）：增量下载 → 去重入库 -->
             <F2ImportCard @submitted="f2History?.reload()" />
 
@@ -429,15 +441,25 @@ onUnmounted(() => {
 
             <!-- 抖音采集历史（f2 增量下载）：两条入口的任务都在这里，可展开结果审查 -->
             <F2TaskHistory ref="f2History" />
-          </template>
+          </div>
 
           <!-- 通道 B：小红书 · Spider_XHS 外部桥接 -->
-          <template v-else-if="activeChannel === 'spider'">
+          <div
+            v-if="visitedChannels.has('spider')"
+            v-show="activeChannel === 'spider'"
+            class="channel-pane"
+            data-channel="spider"
+          >
             <SpiderXhsCard />
-          </template>
+          </div>
 
           <!-- 通道 C：CDP 浏览器通道（小红书 / 抖音搜索、博主页） -->
-          <template v-else>
+          <div
+            v-if="visitedChannels.has('cdp')"
+            v-show="activeChannel === 'cdp'"
+            class="channel-pane"
+            data-channel="cdp"
+          >
             <ScraperTaskForm :default-max-count="defaultMaxCount" @created="onTaskCreated" />
 
             <ScraperTaskTable
@@ -492,7 +514,7 @@ onUnmounted(() => {
                 />
               </template>
             </ScraperTaskTable>
-          </template>
+          </div>
         </div>
       </a-tab-pane>
 
@@ -596,7 +618,7 @@ onUnmounted(() => {
   margin-bottom: 16px;
   align-items: start;
 }
-.f2-like-grid :deep(.arco-card) {
+.f2-like-grid > :deep(.arco-card) {
   margin-bottom: 0 !important;
 }
 @media (max-width: 1000px) {

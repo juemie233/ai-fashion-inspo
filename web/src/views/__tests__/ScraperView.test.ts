@@ -232,7 +232,7 @@ describe('ScraperView 编排', () => {
   })
 
   it('任务创建成功后刷新列表并启动轮询', async () => {
-    // CDP 表单只在「CDP 浏览器通道」下渲染
+    // CDP 表单在首次切到「CDP 浏览器通道」时挂载（这里直接从持久化通道进入）
     localStorage.setItem('scraper-active-channel', 'cdp')
     const wrapper = mountView()
     await flushPromises()
@@ -264,6 +264,26 @@ describe('ScraperView 编排', () => {
     await tabs[2].trigger('click')
     expect(wrapper.findComponent({ name: 'ScraperTaskForm' }).exists()).toBe(true)
     expect(localStorage.getItem('scraper-active-channel')).toBe('cdp')
+  })
+
+  it('通道切走后保留已挂载组件与表单状态', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const tabs = wrapper.findAll('.channel-tab')
+    await tabs[1].trigger('click')
+    await tabs[2].trigger('click')
+    await tabs[0].trigger('click')
+
+    // 已访问的三个通道组件都不会被销毁，只通过 v-show 隐藏
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'ScraperTaskForm' }).exists()).toBe(true)
+    expect(wrapper.find('[data-channel="spider"]').attributes('style')).toContain('display: none')
+    expect(wrapper.find('[data-channel="cdp"]').attributes('style')).toContain('display: none')
+    expect(wrapper.find('[data-channel="f2"]').attributes('style') || '').not.toContain(
+      'display: none',
+    )
   })
 
   it('离开页面时停止轮询（避免定时器泄漏）', async () => {

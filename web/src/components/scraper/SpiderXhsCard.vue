@@ -33,18 +33,18 @@ const MODE_META: Record<SpiderXhsMode, ModeMeta> = {
   },
   user: {
     label: '博主主页',
-    hint: '输入博主主页链接或 user_id，采集主页全部笔记。',
+    hint: '输入博主主页链接或 user_id，按「最多笔记」数量采集主页笔记。',
     placeholder: '粘贴博主主页链接，如 https://www.xiaohongshu.com/user/profile/...',
   },
   likes: {
-    label: '博主喜欢',
-    hint: '输入博主主页链接或 user_id，采集其「喜欢」列表中的笔记。',
-    placeholder: '粘贴博主主页链接或 user_id',
+    label: '我的喜欢',
+    hint: '输入自己的主页链接或 user_id，按「最多笔记」数量采集「喜欢」列表笔记。',
+    placeholder: '粘贴自己的主页链接或 user_id',
   },
   collects: {
-    label: '博主收藏',
-    hint: '输入博主主页链接或 user_id，采集其「收藏」列表中的笔记。',
-    placeholder: '粘贴博主主页链接或 user_id',
+    label: '我的收藏',
+    hint: '输入自己的主页链接或 user_id，按「最多笔记」数量采集「收藏」列表笔记。',
+    placeholder: '粘贴自己的主页链接或 user_id',
   },
   comments: {
     label: '笔记评论',
@@ -91,16 +91,20 @@ const lastTaskId = ref<number | null>(null)
 const lastTaskMessage = ref('')
 
 const isSearch = computed(() => mode.value === 'search')
+const showLimit = computed(() => mode.value !== 'comments')
 const currentMode = computed(() => MODE_META[mode.value])
 const target = computed(() => (isSearch.value ? query.value.trim() : url.value.trim()))
 const canSubmit = computed(
   () => Boolean(status.value?.available) && Boolean(target.value) && !submitting.value,
 )
 const statusLabel = computed(() => {
-  if (!status.value) return '检测中'
-  return status.value.available ? '环境就绪' : '环境未就绪'
+  if (status.value) return status.value.available ? '环境就绪' : '环境未就绪'
+  return statusError.value ? '检测失败' : '检测中'
 })
-const statusColor = computed(() => (status.value?.available ? 'green' : 'orange'))
+const statusColor = computed(() => {
+  if (status.value) return status.value.available ? 'green' : 'orange'
+  return statusError.value ? 'red' : 'gray'
+})
 
 async function loadStatus(silent = false): Promise<void> {
   statusLoading.value = true
@@ -109,6 +113,7 @@ async function loadStatus(silent = false): Promise<void> {
     status.value = await fetchSpiderXhsStatus<SpiderXhsStatus>()
   } catch (e) {
     const message = getApiErrorMessage(e, '检测 Spider_XHS 环境失败')
+    status.value = null
     statusError.value = message
     if (!silent) Message.error(message)
   } finally {
@@ -132,9 +137,9 @@ async function submit(): Promise<void> {
   if (submitting.value) return
 
   const safeLimit = Math.min(200, Math.max(1, Math.round(Number(limit.value) || 20)))
-  const payload: Record<string, unknown> = {
-    mode: mode.value,
-    limit: safeLimit,
+  const payload: Record<string, unknown> = { mode: mode.value }
+  if (showLimit.value) {
+    payload.limit = safeLimit
   }
   if (isSearch.value) {
     payload.query = query.value.trim()
@@ -235,7 +240,7 @@ onMounted(() => {
             @press-enter="submit"
           />
         </div>
-        <div class="sxh-field sxh-field--limit">
+        <div v-if="showLimit" class="sxh-field sxh-field--limit">
           <span class="sxh-label">最多笔记</span>
           <a-input-number v-model="limit" :min="1" :max="200" :precision="0" />
         </div>
