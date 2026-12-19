@@ -59,6 +59,8 @@ def _write_fake_spider_repo(repo: Path) -> None:
         "class XHSPcAuth:\n"
         "    @classmethod\n"
         "    def from_cookie(cls, cookie):\n"
+        "        if os.environ.get('FAKE_SPIDER_FAIL'):\n"
+        "            raise RuntimeError('fake cookie expired')\n"
         "        delay = float(os.environ.get('FAKE_SPIDER_SLEEP', '0') or 0)\n"
         "        if delay > 0:\n"
         "            time.sleep(delay)\n"
@@ -506,6 +508,81 @@ class TestBridgeScript:
         sb._sleep_between_notes(SimpleNamespace(delay_min=0.0, delay_max=0.0))
         assert slept == [2.0]
 
+    def test_profile_pagination_walks_cursor_and_dedupes(self):
+        class _MultiPageApi:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def get_user_note_info(self, user_id, cursor, xsec_token, xsec_source, proxies=None):
+                self.calls.append(cursor)
+                if cursor == "":
+                    return True, "ok", {
+                        "data": {
+                            "notes": [
+                                {"note_id": "n1", "xsec_token": "t1"},
+                                {"note_id": "n2", "xsec_token": "t2"},
+                            ],
+                            "cursor": "c2",
+                            "has_more": True,
+                        }
+                    }
+                return True, "ok", {
+                    "data": {
+                        "notes": [
+                            {"note_id": "n2", "xsec_token": "t2"},
+                            {"note_id": "n3", "xsec_token": "t3"},
+                        ],
+                        "cursor": "c3",
+                        "has_more": True,
+                    }
+                }
+
+        api = _MultiPageApi()
+        urls = sb._collect_profile_note_urls(
+            api,
+            "user",
+            "https://www.xiaohongshu.com/user/profile/uid1",
+            3,
+            SimpleNamespace(delay_min=0, delay_max=0),
+            None,
+        )
+        assert api.calls == ["", "c2"]
+        assert [url.rsplit("/", 1)[-1] for url in urls] == ["n1?xsec_token=t1", "n2?xsec_token=t2", "n3?xsec_token=t3"]
+
+    def test_profile_pagination_falls_back_to_legacy_api(self):
+        class _LegacyApi:
+            def get_user_all_notes(self, target, proxies=None):
+                return True, "ok", [
+                    {"note_id": "old1", "xsec_token": "t1"},
+                    {"note_id": "old2", "xsec_token": "t2"},
+                ]
+
+        urls = sb._collect_profile_note_urls(
+            _LegacyApi(),
+            "user",
+            "https://www.xiaohongshu.com/user/profile/uid1",
+            1,
+            SimpleNamespace(delay_min=0, delay_max=0),
+            None,
+        )
+        assert len(urls) == 1
+        assert "old1" in urls[0]
+
+    def test_load_cookie_supports_dict_and_env_fallback(self, monkeypatch):
+        assert sb._cookie_header_from_data({
+            "web_session": {"value": "s1", "domain": ".xiaohongshu.com"},
+            "other": {"value": "x", "domain": ".example.com"},
+        }) == "web_session=s1"
+        monkeypatch.delenv("SPIDER_XHS_COOKIE", raising=False)
+        monkeypatch.delenv("COOKIES", raising=False)
+        monkeypatch.setenv(
+            "SPIDER_XHS_COOKIE",
+            json.dumps({"web_session": "env-session", "a1": "a1-value"}),
+        )
+        header = sb._load_cookie("")
+        assert "web_session=env-session" in header
+        assert "a1=a1-value" in header
+
 
 class TestBridgeService:
     def test_status_resolves_python_and_builds_command(self, tmp_path, monkeypatch):
@@ -663,6 +740,23 @@ class TestBridgeService:
         with pytest.raises(asyncio.CancelledError):
             await task
         assert time.monotonic() - started < 5
+        xb.reset_bridge_output_dir(xb.bridge_output_dir(task_id))
+
+    async def test_run_bridge_nonzero_exit_includes_log_tail(
+        self, tmp_path, monkeypatch
+    ):
+        _prepare_fake_spider_env(tmp_path, monkeypatch)
+        monkeypatch.setenv("FAKE_SPIDER_FAIL", "1")
+        task_id = 900104
+        with pytest.raises(xb.SpiderXhsBridgeError) as exc:
+            await xb.run_bridge(
+                task_id,
+                {"mode": "comments", "url": "https://www.xiaohongshu.com/explore/n1"},
+            )
+        assert "退出码" in str(exc.value)
+        assert "fake cookie expired" in str(exc.value)
+        manifest = xb.load_manifest(xb.bridge_output_dir(task_id) / "manifest.json")
+        assert "fake cookie expired" in str(manifest.get("error"))
         xb.reset_bridge_output_dir(xb.bridge_output_dir(task_id))
 
     def test_load_manifest_validates_shape(self, tmp_path):
@@ -892,10 +986,17 @@ class TestImporter:
             }),
             encoding="utf-8",
         )
+        progress: list[tuple[int, int]] = []
         async with async_session() as db:
-            stats = await import_spider_xhs_manifest(db, manifest_path, output_dir)
+            stats = await import_spider_xhs_manifest(
+                db,
+                manifest_path,
+                output_dir,
+                on_progress=lambda done, total: progress.append((done, total)),
+            )
         assert stats["imported"] == 1
         assert stats["failed"] == 1
+        assert progress == [(1, 2), (2, 2)]
         async with async_session() as db:
             seen = {
                 row.source_url
@@ -916,6 +1017,43 @@ class TestImporter:
                 for row in (await db.execute(select(ScraperSeenURL))).scalars().all()
             }
         assert note_url not in seen2
+
+    async def test_import_invalid_manifest_raises(self, client, tmp_path):
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        manifest_path = output_dir / "manifest.json"
+        manifest_path.write_text("%%% not-json %%%", encoding="utf-8")
+        async with async_session() as db:
+            with pytest.raises(ValueError, match="读取 Spider_XHS manifest 失败"):
+                await import_spider_xhs_manifest(db, manifest_path, output_dir)
+
+    async def test_import_duplicate_media_url_within_batch_skips(
+        self, client, tmp_path
+    ):
+        output_dir = tmp_path / "out"
+        media_dir = output_dir / "n1"
+        media_dir.mkdir(parents=True)
+        (media_dir / "a.jpg").write_bytes(_jpeg_bytes((10, 20, 30)))
+        (media_dir / "b.jpg").write_bytes(_jpeg_bytes((40, 50, 60)))
+        manifest_path = output_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps({
+                "version": 1,
+                "notes": [{
+                    "note_id": "n1",
+                    "note_url": "https://www.xiaohongshu.com/explore/n1",
+                    "media_files": [
+                        {"path": "n1/a.jpg", "type": "image", "url": "https://cdn/same.jpg"},
+                        {"path": "n1/b.jpg", "type": "image", "url": "https://cdn/same.jpg"},
+                    ],
+                }],
+            }),
+            encoding="utf-8",
+        )
+        async with async_session() as db:
+            stats = await import_spider_xhs_manifest(db, manifest_path, output_dir)
+        assert stats["imported"] == 1
+        assert stats["skipped_seen"] == 1
 
 
 class TestTaskRunnerAndRouter:
@@ -1106,6 +1244,44 @@ class TestTaskRunnerAndRouter:
                 await xf.execute_spider_xhs_fetch(db, task)
         assert "评论结果格式异常" in str(exc.value)
 
+    async def test_execute_zero_notes_with_errors_fails(self, client, monkeypatch):
+        cookie_file = xb.cookie_file_path()
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        cookie_file.write_text(
+            json.dumps([{"name": "web_session", "value": "s1"}]),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            xb, "spider_xhs_status", lambda: {"available": True, "reasons": []}
+        )
+
+        async def _fake_run_bridge(task_id: int, payload: dict) -> xb.BridgeResult:
+            out_dir = xb.bridge_output_dir(task_id)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            manifest_path = out_dir / "manifest.json"
+            manifest_path.write_text(
+                json.dumps({
+                    "notes": [],
+                    "errors": [{"url": "https://x", "error": "笔记不存在"}],
+                }),
+                encoding="utf-8",
+            )
+            return xb.BridgeResult(
+                returncode=0,
+                manifest_path=manifest_path,
+                output_dir=out_dir,
+                log_path=xb.bridge_log_path(task_id),
+            )
+
+        monkeypatch.setattr(xb, "run_bridge", _fake_run_bridge)
+        async with async_session() as db:
+            task = await xf.create_spider_xhs_fetch_task(
+                db, {"mode": "note", "url": "https://www.xiaohongshu.com/explore/n1"}
+            )
+            with pytest.raises(PermanentTaskError) as exc:
+                await xf.execute_spider_xhs_fetch(db, task)
+        assert "未获取到任何笔记" in str(exc.value)
+
     async def test_execute_task_fails_fast_when_not_ready(self, client, monkeypatch):
         monkeypatch.setattr(
             xb,
@@ -1145,3 +1321,24 @@ class TestTaskRunnerAndRouter:
         )
         assert conflict.status_code == 409
         assert "Spider_XHS" in conflict.json()["detail"]
+
+    async def test_router_validation_bounds_and_status_shape(self, client):
+        status = client.get("/api/spider-xhs/status").json()
+        assert {
+            "available",
+            "reasons",
+            "cookie_ok",
+            "node_ok",
+            "warnings",
+        } <= set(status)
+
+        invalid_payloads = [
+            {"mode": "search", "query": "   "},
+            {"mode": "comments"},
+            {"mode": "search", "query": "穿搭", "limit": 201},
+            {"mode": "search", "query": "穿搭", "sort_type": 5},
+            {"mode": "search", "query": "穿搭", "note_type": 3},
+        ]
+        for payload in invalid_payloads:
+            response = client.post("/api/spider-xhs/fetch", json=payload)
+            assert response.status_code == 422, payload

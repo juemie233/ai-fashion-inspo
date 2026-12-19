@@ -295,6 +295,18 @@ describe('ScraperView 编排', () => {
     expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(false)
   })
 
+  it('从 localStorage 恢复 Spider_XHS 通道并只挂载当前通道', async () => {
+    localStorage.setItem('scraper-active-channel', 'spider')
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(false)
+    const tabs = wrapper.findAll('.channel-tab')
+    expect(tabs[1].attributes('aria-selected')).toBe('true')
+    expect(tabs[0].attributes('aria-selected')).toBe('false')
+  })
+
   it('离开页面时停止轮询（避免定时器泄漏）', async () => {
     const wrapper = mountView()
     await flushPromises()

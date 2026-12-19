@@ -136,7 +136,11 @@ async function submit(): Promise<void> {
   }
   if (submitting.value) return
 
-  const safeLimit = Math.min(200, Math.max(1, Math.round(Number(limit.value) || 20)))
+  const rawLimit = Number(limit.value)
+  const safeLimit =
+    limit.value == null || String(limit.value).trim() === '' || !Number.isFinite(rawLimit)
+      ? 20
+      : Math.min(200, Math.max(1, Math.round(rawLimit)))
   const payload: Record<string, unknown> = { mode: mode.value }
   if (showLimit.value) {
     payload.limit = safeLimit

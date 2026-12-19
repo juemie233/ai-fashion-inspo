@@ -115,7 +115,14 @@ const stubs = {
     props: { modelValue: { type: Number, default: 20 } },
     emits: ['update:modelValue'],
     render() {
-      return h('input', { class: 'number-stub', type: 'number', value: this.modelValue })
+      return h('input', {
+        class: 'number-stub',
+        type: 'number',
+        value: this.modelValue,
+        onInput: (e: Event) => {
+          this.$emit('update:modelValue', Number((e.target as HTMLInputElement).value))
+        },
+      })
     },
   }),
   ASelect: defineComponent({
@@ -352,5 +359,54 @@ describe('SpiderXhsCard', () => {
     await flushPromises()
     expect(wrapper.emitted('submitted')?.[0]).toEqual([7])
     success.mockRestore()
+  })
+
+  it.each(['user', 'likes', 'collects'] as const)('%s 模式提交 url 与 limit', async (mode) => {
+    const wrapper = mountCard()
+    await flushPromises()
+    const selects = wrapper.findAllComponents({ name: 'ASelect' })
+    selects[0].vm.$emit('update:modelValue', mode)
+    await flushPromises()
+
+    await wrapper.find('input.input-stub').setValue('https://www.xiaohongshu.com/user/profile/uid1')
+    await findStartButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(mocks.post).toHaveBeenCalledWith('/spider-xhs/fetch', {
+      mode,
+      limit: 20,
+      url: 'https://www.xiaohongshu.com/user/profile/uid1',
+    })
+  })
+
+  it('数量输入按 1~200 夹紧后提交', async () => {
+    const wrapper = mountCard()
+    await flushPromises()
+    await wrapper.find('input.input-stub').setValue('穿搭')
+
+    await wrapper.find('input.number-stub').setValue('999')
+    await flushPromises()
+    await findStartButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(mocks.post).toHaveBeenLastCalledWith('/spider-xhs/fetch', {
+      mode: 'search',
+      limit: 200,
+      query: '穿搭',
+      sort_type: 0,
+      note_type: 0,
+    })
+
+    mocks.post.mockClear()
+    await wrapper.find('input.number-stub').setValue('0')
+    await flushPromises()
+    await findStartButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(mocks.post).toHaveBeenLastCalledWith('/spider-xhs/fetch', {
+      mode: 'search',
+      limit: 1,
+      query: '穿搭',
+      sort_type: 0,
+      note_type: 0,
+    })
   })
 })
