@@ -45,8 +45,8 @@ const api = require('../services/api') as {
 }
 
 const NOTIFY_KEY = 'app:notifications-enabled'
-const CURRENT_VERSION_CODE = 35
-const CURRENT_VERSION = '0.10.0'
+const CURRENT_VERSION_CODE = 36
+const CURRENT_VERSION = '0.11.0'
 
 function release(over: Record<string, unknown> = {}) {
   return {
