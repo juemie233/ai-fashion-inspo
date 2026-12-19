@@ -10,6 +10,7 @@ import { Image } from 'expo-image'
 import AppText from './ui/AppText'
 import Button from './ui/Button'
 import { fetchKeyframes, type KeyframeItem, type KeyframesOut } from '../services/api'
+import { tagCategoryLabel } from '../constants/labels'
 import { useInspirationStore } from '../hooks/useInspirations'
 import { useStyles, useTheme } from '../hooks/useTheme'
 import type { Theme } from '../constants/theme'
@@ -138,10 +139,13 @@ export default function VideoKeyframesSection({ inspirationId }: Props) {
               <AppText variant="caption" color="dangerText">
                 这一帧分析失败：{activeFrame.error}
               </AppText>
-            ) : activeFrame.tags.length > 0 ? (
+            ) : (activeFrame.tags ?? []).length > 0 ? (
               <View style={styles.tags}>
-                {activeFrame.tags.map((tag) => (
+                {(activeFrame.tags ?? []).map((tag) => (
                   <View key={`${tag.category}-${tag.name}`} style={styles.tagChip}>
+                    <AppText variant="caption" color="textTertiary">
+                      {tagCategoryLabel(tag.category)} ·
+                    </AppText>
                     <AppText variant="caption">{tag.name}</AppText>
                     <AppText variant="caption" color="textTertiary" tabularNums>
                       {' '}

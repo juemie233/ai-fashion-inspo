@@ -11,6 +11,7 @@ jest.mock('../services/api', () => {
 })
 
 import ReferencePicker from '../components/ReferencePicker'
+import { findBareText } from '../test-utils/noBareText'
 import { useInspirationStore } from '../hooks/useInspirations'
 import { getFileUrl } from '../services/api'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -48,7 +49,7 @@ beforeEach(() => {
 
 describe('ReferencePicker（选参考图弹层）', () => {
   it('打开加载素材：只列图片（视频不出现），点选切换勾选状态', async () => {
-    render(
+    const utils = render(
       <ReferencePicker visible selected={[]} maxRefs={3} onClose={jest.fn()} onConfirm={jest.fn()} />,
     )
 
@@ -63,6 +64,7 @@ describe('ReferencePicker（选参考图弹层）', () => {
 
     expect(screen.getByTestId('ref-item-p1').props.accessibilityState).toEqual({ checked: true })
     expect(screen.getByText('确定（1 张）')).toBeTruthy()
+    expect(findBareText(utils.toJSON())).toEqual([])
   })
 
   it('超过 maxRefs 后不再选中（到上限不让加）', async () => {
@@ -117,5 +119,31 @@ describe('ReferencePicker（选参考图弹层）', () => {
     )
 
     await waitFor(() => expect(screen.getByText('加载素材失败，请检查网络后重试')).toBeTruthy())
+  })
+
+  it('加载失败后点「重试」可恢复', async () => {
+    api.fetchInspirationPage.mockRejectedValueOnce(new Error('timeout'))
+    render(
+      <ReferencePicker visible selected={[]} maxRefs={3} onClose={jest.fn()} onConfirm={jest.fn()} />,
+    )
+
+    await waitFor(() =>
+      expect(screen.getByText('加载素材失败，请检查网络后重试')).toBeTruthy(),
+    )
+    fireEvent.press(screen.getByTestId('ref-retry'))
+
+    await waitFor(() => expect(screen.getByTestId('ref-item-p1')).toBeTruthy())
+    expect(api.fetchInspirationPage).toHaveBeenCalledTimes(2)
+  })
+
+  it('选满 maxRefs 后显示「已选满」提示', async () => {
+    render(
+      <ReferencePicker visible selected={[]} maxRefs={1} onClose={jest.fn()} onConfirm={jest.fn()} />,
+    )
+    await waitFor(() => expect(screen.getByTestId('ref-item-p1')).toBeTruthy())
+
+    fireEvent.press(screen.getByTestId('ref-item-p1'))
+
+    expect(screen.getByText('已选满 1 张，取消一张再选其他')).toBeTruthy()
   })
 })

@@ -11,6 +11,7 @@ jest.mock('../services/api', () => {
 })
 
 import VideoKeyframesSection from '../components/VideoKeyframesSection'
+import { findBareText } from '../test-utils/noBareText'
 import { useInspirationStore } from '../hooks/useInspirations'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const api = require('../services/api') as { fetchKeyframes: jest.Mock }
@@ -68,15 +69,18 @@ describe('VideoKeyframesSection（视频关键帧）', () => {
       },
     })
 
-    render(<VideoKeyframesSection inspirationId="v1" />)
+    const utils = render(<VideoKeyframesSection inspirationId="v1" />)
 
     await waitFor(() => expect(screen.getByTestId('keyframe-0')).toBeTruthy())
+    expect(findBareText(utils.toJSON())).toEqual([])
     expect(api.fetchKeyframes).toHaveBeenCalledWith('v1')
     // 帧时间戳
     expect(screen.getByText('0:00')).toBeTruthy()
     expect(screen.getByText('0:12')).toBeTruthy()
     // 默认选第一帧：显示它的标签与置信度
     expect(screen.getByText('连衣裙')).toBeTruthy()
+    // 分类（tagCategoryLabel）也展示
+    expect(screen.getByText('服装 ·')).toBeTruthy()
     expect(screen.getByText(/92%/)).toBeTruthy()
     // 分析摘要
     expect(screen.getByText(/qwen3-vl:8b/)).toBeTruthy()

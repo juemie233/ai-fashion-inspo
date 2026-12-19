@@ -377,6 +377,8 @@ export default function GalleryScreen() {
           }
           // 宽屏双栏：点卡片 = 选中右侧详情面板（不跳页）；窄屏仍进详情页
           if (wideDetail) {
+            // 与窄屏一致：先预取原图，右栏打开详情时不白屏
+            void Image.prefetch(getFileUrl(apiBaseUrl, item.file_path)).catch(() => {})
             setDetailId(item.id)
             return
           }

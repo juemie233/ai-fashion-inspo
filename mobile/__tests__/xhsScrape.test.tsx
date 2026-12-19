@@ -19,6 +19,7 @@ jest.mock('../services/api', () => {
 })
 
 import XhsScrapeScreen from '../app/scrape/xhs'
+import { findBareText } from '../test-utils/noBareText'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const api = require('../services/api') as {
   fetchSpiderXhsStatus: jest.Mock
@@ -42,11 +43,13 @@ afterEach(() => {
 
 describe('小红书采集页（G 项）', () => {
   it('环境就绪：显示就绪文案 + 默认关键词搜索', async () => {
-    render(<XhsScrapeScreen />)
+    const utils = render(<XhsScrapeScreen />)
 
     await waitFor(() => expect(screen.getByText('采集环境就绪')).toBeTruthy())
     expect(api.fetchSpiderXhsStatus).toHaveBeenCalled()
     expect(screen.getByTestId('xhs-mode-search').props.accessibilityState.selected).toBe(true)
+    // 裸字符串检查（防原生 Text strings must be rendered within a <Text> 白屏）
+    expect(findBareText(utils.toJSON())).toEqual([])
   })
 
   it('环境未就绪：显示原因与警告', async () => {
@@ -126,5 +129,15 @@ describe('小红书采集页（G 项）', () => {
       expect(Alert.alert).toHaveBeenCalledWith('请检查输入', '采集条数需在 1~200 之间'),
     )
     expect(api.submitSpiderXhsFetch).not.toHaveBeenCalled()
+  })
+
+  it('切换采集方式时清空输入（避免关键词被当链接提交）', async () => {
+    render(<XhsScrapeScreen />)
+    await waitFor(() => expect(screen.getByTestId('xhs-input')).toBeTruthy())
+
+    fireEvent.changeText(screen.getByTestId('xhs-input'), '通勤穿搭')
+    fireEvent.press(screen.getByTestId('xhs-mode-note'))
+
+    expect(screen.getByTestId('xhs-input').props.value).toBe('')
   })
 })

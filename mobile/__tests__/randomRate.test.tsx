@@ -20,6 +20,7 @@ jest.mock('../services/api', () => {
 })
 
 import RandomRatingScreen from '../app/rate/random'
+import { findBareText } from '../test-utils/noBareText'
 import { useInspirationStore } from '../hooks/useInspirations'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const api = require('../services/api') as {
@@ -45,7 +46,10 @@ function makeItem(id: string, over: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  useInspirationStore.setState({ apiBaseUrl: 'http://192.168.1.3:18888' })
+  useInspirationStore.setState({
+    apiBaseUrl: 'http://192.168.1.3:18888',
+    fetchInspirations: jest.fn(async () => {}),
+  } as never)
   api.fetchInspirationPage.mockResolvedValue({
     items: [makeItem('a1')],
     total: 1,
@@ -63,7 +67,7 @@ afterEach(() => {
 
 describe('随机评分（D 项）', () => {
   it('进入即抽一张随机素材（sort=random，一次抽 5 张避开重复）', async () => {
-    render(<RandomRatingScreen />)
+    const utils = render(<RandomRatingScreen />)
 
     await waitFor(() =>
       expect(api.fetchInspirationPage).toHaveBeenCalledWith(1, 5, {}, 'random'),
@@ -71,6 +75,8 @@ describe('随机评分（D 项）', () => {
     await waitFor(() => expect(screen.getByText('已评 0 张')).toBeTruthy())
     expect(screen.getByText('未评分')).toBeTruthy()
     expect(screen.getByTestId('random-rating-stars')).toBeTruthy()
+    // 裸字符串检查（防原生 Text strings must be rendered within a <Text> 白屏）
+    expect(findBareText(utils.toJSON())).toEqual([])
   })
 
   it('点星即提交：PATCH 评分并自动抽下一张，计数 +1', async () => {
@@ -136,5 +142,37 @@ describe('随机评分（D 项）', () => {
 
     await waitFor(() => expect(screen.getByText('没有可评分的素材')).toBeTruthy())
     expect(screen.getByText('重新抽一张')).toBeTruthy()
+  })
+
+  it('已加载素材后抽下一张失败：顶部提示错误，当前素材保留（不整页报错）', async () => {
+    render(<RandomRatingScreen />)
+    await waitFor(() => expect(screen.getByTestId('random-rate-skip')).toBeTruthy())
+    api.fetchInspirationPage.mockRejectedValueOnce(new Error('boom'))
+
+    fireEvent.press(screen.getByTestId('random-rate-skip'))
+
+    await waitFor(() =>
+      expect(screen.getByText('抽素材失败，请检查网络或后端服务')).toBeTruthy(),
+    )
+    expect(screen.getByTestId('random-rating-stars')).toBeTruthy()
+    expect(screen.queryByTestId('random-rate-error')).toBeNull()
+  })
+
+  it('移入垃圾桶成功后刷新素材库列表（store.fetchInspirations）', async () => {
+    render(<RandomRatingScreen />)
+    await waitFor(() => expect(screen.getByTestId('random-rate-trash')).toBeTruthy())
+
+    fireEvent.press(screen.getByTestId('random-rate-trash'))
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalled())
+    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as {
+      text: string
+      onPress?: () => void | Promise<void>
+    }[]
+    await act(async () => {
+      await buttons.find((b) => b.text === '移入')?.onPress?.()
+    })
+
+    const fetchInspirations = useInspirationStore.getState().fetchInspirations as unknown as jest.Mock
+    await waitFor(() => expect(fetchInspirations).toHaveBeenCalled())
   })
 })

@@ -1,6 +1,7 @@
 /** H 项：搜索页来源筛选 + 评分下限筛选（关键词模式自动重搜；语义模式禁用）。 */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react-native'
+import * as ImagePicker from 'expo-image-picker'
 
 jest.mock('../services/api', () => {
   const actual = jest.requireActual('../services/api')
@@ -15,7 +16,10 @@ jest.mock('../services/api', () => {
 
 import SearchScreen from '../app/(tabs)/search'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const api = require('../services/api') as { apiClient: { get: jest.Mock } }
+const api = require('../services/api') as {
+  apiClient: { get: jest.Mock }
+  vectorSearchByImage: jest.Mock
+}
 
 function makeItem(id: string) {
   return {
@@ -31,8 +35,14 @@ function makeItem(id: string) {
   }
 }
 
+const launchLibrary = ImagePicker.launchImageLibraryAsync as unknown as jest.Mock
+const requestLibrary = ImagePicker.requestMediaLibraryPermissionsAsync as unknown as jest.Mock
+
 beforeEach(() => {
   jest.clearAllMocks()
+  requestLibrary.mockResolvedValue({ granted: true })
+  launchLibrary.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///pick/q.jpg' }] })
+  api.vectorSearchByImage.mockResolvedValue([{ inspiration: makeItem('i1'), score: 0.9 }])
   api.apiClient.get.mockImplementation((url: string) => {
     if (url === '/search') return Promise.resolve({ data: { items: [makeItem('i1')], total: 1 } })
     return Promise.resolve({ data: {} })
@@ -124,6 +134,22 @@ describe('搜索页筛选（H 项）', () => {
     fireEvent.press(screen.getByTestId('cond-source'))
     fireEvent.press(screen.getByTestId('cond-rating'))
     expect(screen.queryByTestId('source-option-generated')).toBeNull()
+    expect(api.apiClient.get.mock.calls.length).toBe(callsBefore)
+  })
+
+  it('以图搜图结果态：来源/评分筛选禁用（不把以图结果切回关键词搜索）', async () => {
+    render(<SearchScreen />)
+
+    fireEvent.press(screen.getByTestId('cond-image'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('cond-source').props.accessibilityState.disabled).toBe(true),
+    )
+    expect(screen.getByTestId('cond-rating').props.accessibilityState.disabled).toBe(true)
+
+    const callsBefore = api.apiClient.get.mock.calls.length
+    fireEvent.press(screen.getByTestId('cond-source'))
+    fireEvent.press(screen.getByTestId('cond-rating'))
     expect(api.apiClient.get.mock.calls.length).toBe(callsBefore)
   })
 })

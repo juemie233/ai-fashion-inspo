@@ -493,7 +493,7 @@ export default function SearchScreen() {
           icon="funnel-outline"
           label={sourceFilter === 'all' ? '来源' : sourceFilterLabel(sourceFilter)}
           selected={sourceFilter !== 'all'}
-          disabled={mode === 'semantic'}
+          disabled={mode === 'semantic' || Boolean(imageQueryUri)}
           onPress={() => setSourceSheetOpen(true)}
         />
         <Chip
@@ -501,7 +501,7 @@ export default function SearchScreen() {
           icon="star-outline"
           label="≥3 星"
           selected={ratingFilter === 'gte3'}
-          disabled={mode === 'semantic'}
+          disabled={mode === 'semantic' || Boolean(imageQueryUri)}
           onPress={() => setRatingFilter((prev) => (prev === 'gte3' ? 'all' : 'gte3'))}
         />
         {mode === 'semantic' ? (

@@ -34,6 +34,7 @@ export default function RandomRatingScreen() {
   const styles = useStyles(makeStyles)
   const insets = useSafeAreaInsets()
   const apiBaseUrl = useInspirationStore((s) => s.apiBaseUrl)
+  const fetchInspirations = useInspirationStore((s) => s.fetchInspirations)
 
   const [item, setItem] = useState<Inspiration | null>(null)
   const [loading, setLoading] = useState(true)
@@ -44,8 +45,12 @@ export default function RandomRatingScreen() {
   const [saving, setSaving] = useState(false)
   /** 当前素材 id（避开重复抽到同一张） */
   const currentIdRef = useRef<string | null>(null)
+  /** 抽下一张在飞：防连点 / 点图片在加载中重复发请求 */
+  const inFlightRef = useRef(false)
 
   const loadNext = useCallback(async () => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
     setLoading(true)
     setError('')
     try {
@@ -65,6 +70,7 @@ export default function RandomRatingScreen() {
     } catch {
       setError('抽素材失败，请检查网络或后端服务')
     } finally {
+      inFlightRef.current = false
       setLoading(false)
     }
   }, [])
@@ -102,6 +108,8 @@ export default function RandomRatingScreen() {
           try {
             await trashInspiration(item.id)
             successFeedback()
+            // 素材库 store 里还留着这条，刷新一下（回素材库时不显示已删素材）
+            void fetchInspirations()
             await loadNext()
           } catch {
             Alert.alert('操作失败', '移入垃圾桶失败，请稍后重试')
@@ -167,6 +175,12 @@ export default function RandomRatingScreen() {
           点星即提交，评完自动下一张
         </AppText>
       </View>
+
+      {error ? (
+        <AppText variant="caption" color="dangerText" style={styles.errorHint}>
+          {error}
+        </AppText>
+      ) : null}
 
       <Pressable
         style={styles.stage}
@@ -252,6 +266,7 @@ const makeStyles = (t: Theme) =>
     },
     image: { flex: 1, width: '100%' },
     imageSkeleton: { flex: 1, borderRadius: t.radius.card },
+    errorHint: { textAlign: 'center', paddingHorizontal: t.space.lg, paddingBottom: t.space.xs },
     videoBadge: {
       position: 'absolute',
       top: t.space.sm,

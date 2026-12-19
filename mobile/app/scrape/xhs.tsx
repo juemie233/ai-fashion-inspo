@@ -158,7 +158,11 @@ export default function XhsScrapeScreen() {
             testID={`xhs-mode-${option.key}`}
             label={option.label}
             selected={mode === option.key}
-            onPress={() => setMode(option.key)}
+            onPress={() => {
+              setMode(option.key)
+              // 关键词与链接不通用：切模式时清空输入，避免把关键词当链接提交
+              setText('')
+            }}
           />
         ))}
       </View>

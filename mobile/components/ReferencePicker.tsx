@@ -4,7 +4,7 @@
  * （标题显示 已选/上限，用户能看到原因）。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, View } from 'react-native'
 import { Image } from 'expo-image'
 import BottomSheet from './ui/BottomSheet'
@@ -50,32 +50,30 @@ export default function ReferencePicker({
   /** 已选素材的缩略图地址（id → url） */
   const thumbsRef = useRef<Record<string, string>>({})
 
+  /** 拉第一页（打开弹层与「重试」共用） */
+  const loadFirst = useCallback(async () => {
+    setError('')
+    setLoading(true)
+    try {
+      const data = await fetchInspirationPage(1, PAGE_SIZE, {}, 'newest')
+      const list = (data.items ?? []).filter(
+        (x) => x && x.id && x.media_type !== 'video',
+      )
+      setItems(list)
+      setTotal(Number(data.total ?? list.length))
+      setPage(1)
+    } catch {
+      setError('加载素材失败，请检查网络后重试')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
   // 打开时：回显已选 + 重新拉第一页（素材可能有变动）
   useEffect(() => {
     if (!visible) return
     setPicked(selected)
-    setPage(1)
-    setError('')
-    setLoading(true)
-    let alive = true
-    void (async () => {
-      try {
-        const data = await fetchInspirationPage(1, PAGE_SIZE, {}, 'newest')
-        if (!alive) return
-        const list = (data.items ?? []).filter(
-          (x) => x && x.id && x.media_type !== 'video',
-        )
-        setItems(list)
-        setTotal(Number(data.total ?? list.length))
-      } catch {
-        if (alive) setError('加载素材失败，请检查网络后重试')
-      } finally {
-        if (alive) setLoading(false)
-      }
-    })()
-    return () => {
-      alive = false
-    }
+    void loadFirst()
     // 只在「打开」时初始化；selected 后续由外部控制
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible])
@@ -151,6 +149,13 @@ export default function ReferencePicker({
           <AppText variant="bodySm" color="dangerText">
             {error}
           </AppText>
+          <Button
+            testID="ref-retry"
+            title="重试"
+            variant="secondary"
+            onPress={() => void loadFirst()}
+            style={styles.retryBtn}
+          />
         </View>
       ) : (
         <FlatList
@@ -161,6 +166,13 @@ export default function ReferencePicker({
           contentContainerStyle={styles.list}
           onEndReached={() => void loadMore()}
           onEndReachedThreshold={0.4}
+          ListHeaderComponent={
+            picked.length >= maxRefs ? (
+              <AppText variant="caption" color="warningText" style={styles.footerText}>
+                已选满 {maxRefs} 张，取消一张再选其他
+              </AppText>
+            ) : null
+          }
           renderItem={({ item }) => {
             const active = picked.includes(item.id)
             return (
@@ -231,6 +243,7 @@ const makeStyles = (t: Theme) =>
       backgroundColor: t.color.bgSurface,
     },
     center: { padding: t.space.xl, alignItems: 'center' },
+    retryBtn: { marginTop: t.space.sm },
     footer: { padding: t.space.md },
     footerText: { textAlign: 'center', padding: t.space.md },
   })
