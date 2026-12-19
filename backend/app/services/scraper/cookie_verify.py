@@ -142,9 +142,7 @@ def _file_mtime(cookie_file: Path) -> float:
         return 0.0
 
 
-def _xhs_signed_request(
-    url: str, cookies: list[dict], header: str
-) -> tuple[str, dict[str, str]]:
+def _xhs_signed_request(url: str, cookies: list[dict], header: str) -> tuple[str, dict[str, str]]:
     """为小红书接口生成 xhshow 签名请求头（缺失依赖 / 签名异常向上抛出）。
 
     小红书 edith 域接口会校验 X-s / X-t / X-S-Common，未签名请求直接
@@ -184,7 +182,8 @@ async def _probe(platform: str, probe: dict, cookie_file: Path) -> dict:
     session_names = _SESSION_COOKIE_NAMES[platform]
     if not any(n in session_names for n in names):
         return _result(
-            platform, "invalid",
+            platform,
+            "invalid",
             f"Cookie 中缺少会话字段（{', '.join(session_names)}），登录态不可能有效",
             probe["url"],
         )
@@ -204,15 +203,18 @@ async def _probe(platform: str, probe: dict, cookie_file: Path) -> dict:
             request_url, signed_headers = _xhs_signed_request(probe["url"], cookies, header)
             headers.update(signed_headers)
         except ImportError:
+            logger.debug(f"{platform} Cookie 探测未安装 xhshow，跳过签名并返回 unknown")
             return _result(
-                platform, "unknown",
+                platform,
+                "unknown",
                 "未安装 xhshow，无法生成小红书接口签名（不视为失效）",
                 probe["url"],
             )
         except Exception as e:  # noqa: BLE001 —— 签名失败归为风控/环境问题，不误判失效
             logger.warning(f"{platform} Cookie 探测签名生成失败（不视为失效）: {e}")
             return _result(
-                platform, "unknown",
+                platform,
+                "unknown",
                 f"签名生成失败: {type(e).__name__}（不视为失效）",
                 probe["url"],
             )
@@ -223,7 +225,8 @@ async def _probe(platform: str, probe: dict, cookie_file: Path) -> dict:
     except Exception as e:
         logger.warning(f"{platform} Cookie 探测请求失败（不视为失效）: {e}")
         return _result(
-            platform, "unknown",
+            platform,
+            "unknown",
             f"探测请求失败: {type(e).__name__}（网络不可达或被风控，不视为失效）",
             probe["url"],
         )

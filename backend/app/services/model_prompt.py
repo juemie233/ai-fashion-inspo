@@ -5,6 +5,7 @@ Prompt 存储于 ``backend/prompt_configs.json``，键为模型名（如 ``qwen3
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -24,6 +25,16 @@ _write_lock = asyncio.Lock()
 _cache: dict = {"mtime": None, "data": None}
 
 
+def prompt_version(prompt: str) -> str:
+    """计算 Prompt 的内容版本（SHA-256 前 8 位），用于追溯分析所用 Prompt。
+
+    prompt 为空时返回空串，避免把 `sha256("")` 的假版本写入日志。
+    """
+    if not prompt:
+        return ""
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:8]
+
+
 def atomic_write_json(path: Path, data: object) -> None:
     """原子写 JSON 配置：同目录临时文件 + fsync + os.replace。
 
@@ -31,9 +42,7 @@ def atomic_write_json(path: Path, data: object) -> None:
     截断/半写，读取侧只能静默回退默认 Prompt，导致分析口径悄悄漂移。临时文件
     写完后原子替换，读者要么看到旧完整文件、要么看到新完整文件。
     """
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2)
@@ -70,9 +79,7 @@ def _load() -> dict[str, str]:
         data = {}
     # 只保留「模型名 → Prompt 字符串」的合法条目，坏条目不参与后续读写
     data = {
-        str(name): value
-        for name, value in data.items()
-        if isinstance(name, str) and isinstance(value, str)
+        str(name): value for name, value in data.items() if isinstance(name, str) and isinstance(value, str)
     }
     _cache["mtime"] = mtime
     _cache["data"] = data

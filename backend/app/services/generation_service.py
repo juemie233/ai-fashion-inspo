@@ -19,7 +19,7 @@ import re
 import logging
 import random
 import shutil
-from datetime import UTC, datetime, timedelta
+from datetime import UTC as UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,14 @@ from app.services.comfyui.models import (
     estimate_ark_cost,
 )
 from app.services.comfyui.probe import MODEL_SPECS
+from app.services.generation_budget import (
+    _ark_budget_day_start as _ark_budget_day_start,
+    _ark_run_estimated_cost as _ark_run_estimated_cost,
+    _params_of as _params_of,
+    ark_budget_exceeded as ark_budget_exceeded,
+    ark_budget_spent as ark_budget_spent,
+    ark_budget_used as ark_budget_used,
+)
 from app.services.seedream_client import (
     SeedreamError,
     validate_size as validate_seedream_size,
@@ -80,20 +88,6 @@ def _float_or(value, default: float) -> float:
     except (TypeError, ValueError) as exc:
         logger.debug("_float_or: 忽略异常（预期降级）：%s", exc)
         return default
-
-
-def _params_of(run: GenerationRun) -> dict:
-    """安全解析 params_json 快照。
-
-    脏数据（非法 JSON / ``null`` / 数组）返回空 dict：生成历史是列表页，不能让
-    单条坏记录把整个接口变成 500（任务执行器 image_gen 的 ``_params_of`` 同样兜底）。
-    """
-    try:
-        value = json.loads(run.params_json or "{}")
-    except (TypeError, ValueError) as exc:
-        logger.debug("_params_of: 忽略异常（预期降级）：%s", exc)
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 async def pose_usage_counts(db: AsyncSession) -> dict[str, int]:
@@ -365,99 +359,6 @@ def _ark_prompt_text(
     if tail_parts and budget > 0:
         text += ("\n" + "\n".join(tail_parts))[:budget]
     return text.rstrip()
-
-
-def _ark_budget_day_start() -> datetime:
-    """日预算的「今天 00:00」——按**本地时区**算，再换算成库里的 naive UTC。
-
-    2026-11-03 评审 P2-1：原实现用 UTC 零点，中国用户要到 08:00 才重置预算。
-    预算统计的是 ``GenerationRun.created_at``（naive UTC），所以这里返回 naive UTC。
-    """
-    local_now = datetime.now().astimezone()
-    local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return local_midnight.astimezone(UTC).replace(tzinfo=None)
-
-
-async def ark_budget_used(db: AsyncSession, model_key: str | None = None) -> int:
-    """当天（本地日）已创建的所有 Seedream 云端批次数（含排队/失败）。
-
-    预算必须跨模型合计：五款 Seedream 共用同一份 ``SEEDREAM_DAILY_BUDGET_CNY``，
-    不能每个档位各算一份（否则五款模型会把日预算放大 5 倍）。
-    ``model_key`` 仅为兼容旧调用保留，不参与过滤。
-    """
-    day_start = _ark_budget_day_start()
-    used = (
-        await db.execute(
-            select(func.count())
-            .select_from(GenerationRun)
-            .where(
-                GenerationRun.model_key.like("seedream%"),
-                GenerationRun.created_at >= day_start,
-            )
-        )
-    ).scalar()
-    return int(used or 0)
-
-
-def _ark_run_estimated_cost(run: GenerationRun) -> float:
-    """取一条云端批次提交时落库的估算费用；旧数据按已存单价/档位单价兜底。"""
-    params = _params_of(run)
-    for key in ("estimated_cost_cny", "cost_per_image_cny"):
-        value = params.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
-            return float(value)
-    spec = MODEL_SPECS.get(run.model_key or "") or {}
-    return float(spec.get("cost_per_image_cny") or 0.12)
-
-
-async def ark_budget_spent(
-    db: AsyncSession,
-    *,
-    exclude_run_id: int | None = None,
-) -> float:
-    """当天（本地日）已提交云端批次的**估算费用合计**。
-
-    不能再用「批次数 × 当前档位单价」：五款模型单价不同，且 Seedream 5.5 / 5.0 Pro
-    多张输入图也会收费、5.5 输出还有像素档位；按批次估算费用求和才与最终计算价格一致。
-    旧批次没有 ``estimated_cost_cny`` 时退回其保存的 ``cost_per_image_cny`` 或档位单价。
-    含排队/失败/取消批次，保持原预算的保守口径（审核未通过未输出是否计费以方舟为准）。
-    """
-    day_start = _ark_budget_day_start()
-    stmt = select(GenerationRun).where(
-        GenerationRun.model_key.like("seedream%"),
-        GenerationRun.created_at >= day_start,
-    )
-    if exclude_run_id is not None:
-        stmt = stmt.where(GenerationRun.id != exclude_run_id)
-    rows = (await db.execute(stmt)).scalars().all()
-    return round(sum(_ark_run_estimated_cost(run) for run in rows), 4)
-
-
-async def ark_budget_exceeded(
-    db: AsyncSession,
-    model_key: str,
-    cost: float,
-    *,
-    exclude_run_id: int | None = None,
-) -> str | None:
-    """执行前二次预算检查（P2-2）：返回超预算提示，未超则 None。
-
-    创建时已拦一次，这里挡住「排队期间预算被别的批次用满」的情况；云端调用前
-    再查一次成本很低，比事后发现超支只能向用户解释要好。``cost`` 是当前批次
-    一次请求的估算费用（输入图 + 输出图）；``exclude_run_id`` 用于执行前排除当前
-    批次自身，避免把已经计入当天合计的它重复计算。
-    """
-    budget = float(settings.seedream_daily_budget_cny or 0)
-    if budget <= 0:
-        return None
-    spent = await ark_budget_spent(db, exclude_run_id=exclude_run_id)
-    if spent + float(cost) > budget:
-        return (
-            f"今日云端预算已用尽：已估算 ¥{spent:.2f}，本次预计 ¥{float(cost):.2f}，"
-            f"日上限 ¥{budget:.2f}（SEEDREAM_DAILY_BUDGET_CNY）；"
-            "如需调整，请修改 backend/.env 的 SEEDREAM_DAILY_BUDGET_CNY 后重启后端与 worker"
-        )
-    return None
 
 
 async def _create_ark_run(

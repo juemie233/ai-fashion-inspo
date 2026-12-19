@@ -31,6 +31,10 @@ from app.services.task_runners.common import _broadcast_task_event
 from app.services.task_runners.apply_analysis import (
     sync_apply_batch_on_task_cancel_or_delete,
 )
+from app.services.task_constants import (
+    CANCELABLE_RUNNING_TYPES as _CANCELABLE_RUNNING_TYPES,
+    PAUSABLE_RUNNING_TYPES as _PAUSABLE_RUNNING_TYPES,
+)
 from app.utils.time import utcnow
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
@@ -62,9 +66,7 @@ RESULT_PREVIEW_CHARS = 8192
 # 列表/详情共用的轻量列集合：排除大 JSON（result）和仅恢复用的 stage_state。
 # 详情轮询也必须走这里，否则 db.get 仍会把 2.9MB 的 result 读出来。
 _LIGHT_COLUMNS = [
-    column
-    for column in TaskQueue.__table__.columns
-    if column.key not in ("result", "stage_state")
+    column for column in TaskQueue.__table__.columns if column.key not in ("result", "stage_state")
 ]
 
 
@@ -88,30 +90,26 @@ def _task_list_item(row: Any, result: dict | None) -> TaskOut:
     return TaskOut.model_validate(payload)
 
 
-async def _resolve_result_summaries(
-    db: AsyncSession, rows: Sequence[Any]
-) -> dict[int, dict | None]:
+async def _resolve_result_summaries(db: AsyncSession, rows: Sequence[Any]) -> dict[int, dict | None]:
     """解析列表页各行的 result：优先 result_summary，历史空摘要行回退 result 前缀。
 
     仅当 ``result_summary`` 为 NULL（启动回填尚未跑完/失败的历史行）才查询
     ``result`` 的 8KB 前缀；返回 ``{task_id: result_or_None}``，没有需要回退的行
     时返回空字典（不额外查库）。
     """
-    missing_ids = [
-        row.id
-        for row in rows
-        if row._mapping["result_summary"] is None
-    ]
+    missing_ids = [row.id for row in rows if row._mapping["result_summary"] is None]
     if not missing_ids:
         return {}
     # 只有 result 非空的历史行才需要前缀回退；pending/running 本来就没有结果
     with_result = (
-        await db.execute(
-            select(TaskQueue.id).where(
-                TaskQueue.id.in_(missing_ids), TaskQueue.result.isnot(None)
+        (
+            await db.execute(
+                select(TaskQueue.id).where(TaskQueue.id.in_(missing_ids), TaskQueue.result.isnot(None))
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     missing_ids = list(with_result)
     if not missing_ids:
         return {}
@@ -143,9 +141,7 @@ def _status_filter_value(status: TaskStatus | str | None) -> str | None:
     return status.value if isinstance(status, TaskStatus) else str(status)
 
 
-def _unified_queue_conditions(
-    status: TaskStatus | str | None, task_type: str | None
-) -> list[Any]:
+def _unified_queue_conditions(status: TaskStatus | str | None, task_type: str | None) -> list[Any]:
     """统一列表的队列任务筛选条件。"""
     conditions: list[Any] = []
     status_value = _status_filter_value(status)
@@ -162,16 +158,12 @@ def _unified_scraper_conditions(status: TaskStatus | str | None) -> list[Any]:
     status_value = _status_filter_value(status)
     if status_value:
         conditions.append(
-            ScraperTask.status.in_(
-                _SCRAPER_STATUS_BY_NORMALIZED.get(status_value, (status_value,))
-            )
+            ScraperTask.status.in_(_SCRAPER_STATUS_BY_NORMALIZED.get(status_value, (status_value,)))
         )
     return conditions
 
 
-async def _fetch_unified_queue_rows(
-    db: AsyncSession, conditions: list[Any], limit: int
-) -> list[Any]:
+async def _fetch_unified_queue_rows(db: AsyncSession, conditions: list[Any], limit: int) -> list[Any]:
     """取统一列表窗口内（前 limit 条）的队列任务行，轻量列不读大 result。"""
     rows = (
         await db.execute(
@@ -193,17 +185,21 @@ async def _fetch_unified_scraper_rows(
 ) -> list[ScraperTask]:
     """取统一列表窗口内（前 limit 条）的采集任务行（暂停优先同前端排序口径）。"""
     rows = (
-        await db.execute(
-            select(ScraperTask)
-            .where(*conditions)
-            .order_by(
-                case((ScraperTask.status == "paused", 0), else_=1),
-                ScraperTask.created_at.desc(),
-                ScraperTask.id.desc(),
+        (
+            await db.execute(
+                select(ScraperTask)
+                .where(*conditions)
+                .order_by(
+                    case((ScraperTask.status == "paused", 0), else_=1),
+                    ScraperTask.created_at.desc(),
+                    ScraperTask.id.desc(),
+                )
+                .limit(limit)
             )
-            .limit(limit)
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return list(rows)
 
 
@@ -230,19 +226,6 @@ def _created_at_or_min(value: datetime | None) -> datetime:
 #
 # ⚠ 前端 `web/src/utils/taskPresentation.ts` 的 CANCELABLE_TASK_TYPES 必须与本表一致
 # （否则界面上不显示取消按钮，或显示了后端却拒绝）；两侧都有用例锁内容，改一处会两处红。
-_CANCELABLE_RUNNING_TYPES = (
-    "face_scan",
-    "face_match",
-    "tag_network_analyze",
-    "f2_import",
-    "batch_analyze",
-    "multi_analyze",
-    "quality_check",
-    "vector_backfill",
-    "image_gen",
-    "apply_analysis",
-)
-
 # 支持「运行中暂停」的任务类型：执行器每批检查 paused 后保存进度并返回。
 # 标签网络分析（断点续算）；批量/组合分析（AI 标签分析的核心批量路径，由
 # worker 进程执行，恢复时按「已成功素材跳过」幂等续算，不受 API 进程内存
@@ -255,16 +238,6 @@ _CANCELABLE_RUNNING_TYPES = (
 #
 # ⚠ 前端 `web/src/utils/taskPresentation.ts` 的 PAUSABLE_TASK_TYPES 必须与本表一致
 # （否则界面不显示暂停/继续按钮，或显示了后端却拒绝）；两侧都有用例锁内容。
-_PAUSABLE_RUNNING_TYPES = (
-    "tag_network_analyze",
-    "batch_analyze",
-    "multi_analyze",
-    "quality_check",
-    "f2_import",
-    "vector_backfill",
-)
-
-
 def _type_names(types: tuple[str, ...]) -> str:
     """把任务类型白名单格式化为中文提示，避免直接把 Python tuple 塞给用户。"""
     return "、".join(types)
@@ -294,9 +267,7 @@ async def list_tasks(
     if type:
         conditions.append(TaskQueue.type == type)
 
-    total = (
-        await db.execute(select(func.count()).select_from(TaskQueue).where(*conditions))
-    ).scalar() or 0
+    total = (await db.execute(select(func.count()).select_from(TaskQueue).where(*conditions))).scalar() or 0
 
     page_rows = (
         await db.execute(
@@ -377,30 +348,18 @@ async def list_unified_tasks(
     scraper_rows: list[ScraperTask] = []
     if include_queue:
         queue_total = int(
-            (
-                await db.execute(
-                    select(func.count())
-                    .select_from(TaskQueue)
-                    .where(*queue_conditions)
-                )
-            ).scalar()
+            (await db.execute(select(func.count()).select_from(TaskQueue).where(*queue_conditions))).scalar()
             or 0
         )
         queue_rows = await _fetch_unified_queue_rows(db, queue_conditions, window)
     if include_scraper:
         scraper_total = int(
             (
-                await db.execute(
-                    select(func.count())
-                    .select_from(ScraperTask)
-                    .where(*scraper_conditions)
-                )
+                await db.execute(select(func.count()).select_from(ScraperTask).where(*scraper_conditions))
             ).scalar()
             or 0
         )
-        scraper_rows = await _fetch_unified_scraper_rows(
-            db, scraper_conditions, window
-        )
+        scraper_rows = await _fetch_unified_scraper_rows(db, scraper_conditions, window)
 
     # 两表各自已按「paused 优先, created_at desc, id desc」取出前 window 条；
     # 合并排序后切出当前页（同时间戳时队列条目在前，稳定且可复现）。
@@ -449,27 +408,19 @@ async def list_unified_tasks(
     has_active_queue = (
         await db.execute(
             select(TaskQueue.id)
-            .where(
-                TaskQueue.status.not_in(("paused", "success", "failed", "cancelled"))
-            )
+            .where(TaskQueue.status.not_in(("paused", "success", "failed", "cancelled")))
             .limit(1)
         )
     ).first() is not None
     has_active_scraper = (
         await db.execute(
             select(ScraperTask.id)
-            .where(
-                ScraperTask.status.not_in(
-                    ("paused", "completed", "success", "failed", "cancelled")
-                )
-            )
+            .where(ScraperTask.status.not_in(("paused", "completed", "success", "failed", "cancelled")))
             .limit(1)
         )
     ).first() is not None
     has_failed_scraper = (
-        await db.execute(
-            select(ScraperTask.id).where(ScraperTask.status == "failed").limit(1)
-        )
+        await db.execute(select(ScraperTask.id).where(ScraperTask.status == "failed").limit(1))
     ).first() is not None
 
     return {
@@ -509,11 +460,7 @@ async def get_task_result(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """返回任务完整 result（大字段按需加载；列表/详情默认不再返回）。"""
-    row = (
-        await db.execute(
-            select(TaskQueue.id, TaskQueue.result).where(TaskQueue.id == task_id)
-        )
-    ).first()
+    row = (await db.execute(select(TaskQueue.id, TaskQueue.result).where(TaskQueue.id == task_id))).first()
     if not row:
         raise HTTPException(status_code=404, detail="任务未找到")
     return {"id": row[0], "result": row[1]}
@@ -529,11 +476,7 @@ async def get_task(
     只读取轻量列 + result_summary，不读 result / stage_state；完整结果走
     ``GET /api/tasks/{id}/result``，避免轮询时反复读取 2.9MB JSON。
     """
-    row = (
-        await db.execute(
-            select(*_LIGHT_COLUMNS).where(TaskQueue.id == task_id)
-        )
-    ).first()
+    row = (await db.execute(select(*_LIGHT_COLUMNS).where(TaskQueue.id == task_id))).first()
     if not row:
         raise HTTPException(status_code=404, detail="任务未找到")
     payload = dict(row._mapping)
@@ -552,20 +495,22 @@ async def list_task_runs(
     对应 ``task_run_logs`` 表（worker 写入，worker 启动时按保留期清理）。
     此前只有表、没有读接口，排障只能手写 SQL；任务详情页「运行记录」用它。
     """
-    exists = (
-        await db.execute(select(TaskQueue.id).where(TaskQueue.id == task_id))
-    ).scalar_one_or_none()
+    exists = (await db.execute(select(TaskQueue.id).where(TaskQueue.id == task_id))).scalar_one_or_none()
     if exists is None:
         raise HTTPException(status_code=404, detail="任务未找到")
     # 先取最近 N 条，再翻转为升序返回：重试很多的任务不能只看到最早几次
     rows = (
-        await db.execute(
-            select(TaskRunLog)
-            .where(TaskRunLog.task_id == task_id)
-            .order_by(TaskRunLog.id.desc())
-            .limit(limit)
+        (
+            await db.execute(
+                select(TaskRunLog)
+                .where(TaskRunLog.task_id == task_id)
+                .order_by(TaskRunLog.id.desc())
+                .limit(limit)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return list(reversed(rows))
 
 
@@ -616,9 +561,7 @@ async def cancel_task(
             )
         # pending 任务「取消」= 物理删除，runner 永远不会执行：同步收尾 apply 批次，
         # 否则 AnalysisApplyBatch 会卡在 pending（latest_apply 卡 pending、无法回滚）。
-        await sync_apply_batch_on_task_cancel_or_delete(
-            db, task_type=task_type, task_id=task_id
-        )
+        await sync_apply_batch_on_task_cancel_or_delete(db, task_type=task_type, task_id=task_id)
         await db.commit()
         return {"message": "任务已删除", "task_id": task_id, "deleted": True}
 
@@ -638,9 +581,7 @@ async def cancel_task(
             .where(
                 TaskQueue.id == task_id,
                 TaskQueue.status.in_(cancelable_states),
-                TaskQueue.type.in_(
-                    tuple(set(_CANCELABLE_RUNNING_TYPES) | set(_PAUSABLE_RUNNING_TYPES))
-                ),
+                TaskQueue.type.in_(tuple(set(_CANCELABLE_RUNNING_TYPES) | set(_PAUSABLE_RUNNING_TYPES))),
             )
             .values(status="cancelled", error="用户手动取消", updated_at=utcnow())
         )
@@ -653,9 +594,7 @@ async def cancel_task(
             )
         # 运行中取消同样同步 apply 批次（runner 存活时会在条目边界收尾，这里兜底
         # 覆盖「执行器已死/尚未进入循环」等不会经过 runner 收尾的情况；幂等）。
-        await sync_apply_batch_on_task_cancel_or_delete(
-            db, task_type=task.type, task_id=task.id
-        )
+        await sync_apply_batch_on_task_cancel_or_delete(db, task_type=task.type, task_id=task.id)
         await db.commit()
         # 取消达到终态：广播 cancelled 事件（安全入口，失败静默降级为轮询）
         task.status = "cancelled"
@@ -691,8 +630,7 @@ async def pause_task(
         raise HTTPException(
             status_code=409,
             detail=(
-                f"仅运行中的 {_type_names(_PAUSABLE_RUNNING_TYPES)} 任务可暂停"
-                f"（当前状态 {task.status}）"
+                f"仅运行中的 {_type_names(_PAUSABLE_RUNNING_TYPES)} 任务可暂停（当前状态 {task.status}）"
             ),
         )
 
@@ -745,8 +683,7 @@ async def resume_task(
         raise HTTPException(
             status_code=409,
             detail=(
-                f"仅已暂停的 {_type_names(_PAUSABLE_RUNNING_TYPES)} 任务可恢复"
-                f"（当前状态 {task.status}）"
+                f"仅已暂停的 {_type_names(_PAUSABLE_RUNNING_TYPES)} 任务可恢复（当前状态 {task.status}）"
             ),
         )
 
@@ -814,9 +751,7 @@ async def delete_task(
             status_code=409,
             detail="任务状态为 pending，不能删除（如需移除请使用取消操作）",
         )
-    stale_before = utcnow() - timedelta(
-        seconds=settings.worker_stale_heartbeat_threshold_seconds
-    )
+    stale_before = utcnow() - timedelta(seconds=settings.worker_stale_heartbeat_threshold_seconds)
     if task.status == "running":
         # 心跳判定与 worker 启动时的僵尸重置（_reset_stale_tasks）一致
         zombie = task.heartbeat_at is None or task.heartbeat_at < stale_before
@@ -864,8 +799,6 @@ async def delete_task(
         )
     # 删除的是 apply_analysis 任务：同步收尾绑定批次（pending/running 批次 → cancelled，
     # 保留已落快照可回滚；回滚任务 → 清空绑定、保留快照可重试）。
-    await sync_apply_batch_on_task_cancel_or_delete(
-        db, task_type=task_type, task_id=task_id
-    )
+    await sync_apply_batch_on_task_cancel_or_delete(db, task_type=task_type, task_id=task_id)
     await db.commit()
     return {"message": "任务已删除", "task_id": task_id, "deleted": True}

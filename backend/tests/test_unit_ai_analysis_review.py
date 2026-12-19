@@ -37,6 +37,7 @@ from app.schemas.ai_analysis import (
     TaskComparisonOut,
 )
 from app.services import ai_analysis_review as review
+from app.services import ai_analysis_review_metrics as review_metrics
 from app.services.ai_service.analyze import _prompt_version
 from app.utils.time import utcnow
 
@@ -79,7 +80,9 @@ def _patch_current_prompt(monkeypatch):
     """固定「模型当前 Prompt」，避免测试依赖本机 prompt_configs.json。"""
     prompts = {MODEL_A: PROMPT_A, MODEL_B: PROMPT_B}
     monkeypatch.setattr(
-        review, "get_model_prompt", lambda model: prompts.get(model, PROMPT_A)
+        review_metrics,
+        "get_model_prompt",
+        lambda model: prompts.get(model, PROMPT_A),
     )
 
 
@@ -489,14 +492,24 @@ def test_rank_combinations_scores_formula_and_recommendation():
     """综合分严格按 §4 公式计算，可由返回的 scores/weights 复算；第一名推荐。"""
     combos = [
         _combo(
-            "m-a|aaaa", "m-a", "aaaa",
-            success_rate=0.75, avg_tags=2.0, avg_confidence=0.8,
-            avg_time_ms=10000.0, consistency=0.5,
+            "m-a|aaaa",
+            "m-a",
+            "aaaa",
+            success_rate=0.75,
+            avg_tags=2.0,
+            avg_confidence=0.8,
+            avg_time_ms=10000.0,
+            consistency=0.5,
         ),
         _combo(
-            "m-b|bbbb", "m-b", "bbbb",
-            success_rate=0.5, avg_tags=1.0, avg_confidence=0.9,
-            avg_time_ms=20000.0, consistency=0.5,
+            "m-b|bbbb",
+            "m-b",
+            "bbbb",
+            success_rate=0.5,
+            avg_tags=1.0,
+            avg_confidence=0.9,
+            avg_time_ms=20000.0,
+            consistency=0.5,
         ),
     ]
     ranked, formula, recommendation = review.rank_combinations(combos)
@@ -553,9 +566,14 @@ def test_rank_combinations_consistency_unavailable_renormalizes():
     """唯一组合 / 无一致性：权重按 0.85 归一化，formula.consistency_available=false。"""
     combos = [
         _combo(
-            "m-a|aaaa", "m-a", "aaaa",
-            success_rate=1.0, avg_tags=3.0, avg_confidence=0.9,
-            avg_time_ms=0.0, consistency=None,
+            "m-a|aaaa",
+            "m-a",
+            "aaaa",
+            success_rate=1.0,
+            avg_tags=3.0,
+            avg_confidence=0.9,
+            avg_time_ms=0.0,
+            consistency=None,
         )
     ]
     ranked, formula, recommendation = review.rank_combinations(combos)
@@ -591,14 +609,24 @@ def test_rank_combinations_all_failed_no_recommendation():
     """全部组合 0 分：仍排序展示、不推荐、recommendation=None，recomputed score=0。"""
     combos = [
         _combo(
-            "m-b|bbbb", "m-b", "bbbb",
-            success_rate=0.0, avg_tags=0.0, avg_confidence=0.0,
-            avg_time_ms=None, consistency=None,
+            "m-b|bbbb",
+            "m-b",
+            "bbbb",
+            success_rate=0.0,
+            avg_tags=0.0,
+            avg_confidence=0.0,
+            avg_time_ms=None,
+            consistency=None,
         ),
         _combo(
-            "m-a|aaaa", "m-a", "aaaa",
-            success_rate=0.0, avg_tags=0.0, avg_confidence=0.0,
-            avg_time_ms=None, consistency=None,
+            "m-a|aaaa",
+            "m-a",
+            "aaaa",
+            success_rate=0.0,
+            avg_tags=0.0,
+            avg_confidence=0.0,
+            avg_time_ms=None,
+            consistency=None,
         ),
     ]
     ranked, formula, recommendation = review.rank_combinations(combos)
@@ -608,10 +636,17 @@ def test_rank_combinations_all_failed_no_recommendation():
     assert [c["rank"] for c in ranked] == [1, 2]
     assert all(c["score"] == 0.0 for c in ranked)
     assert all(c["recommended"] is False for c in ranked)
-    assert all(c["scores"] == {
-        "success": 0.0, "confidence": 0.0, "tag_coverage": 0.0,
-        "consistency": 0.0, "speed": 0.0,
-    } for c in ranked)
+    assert all(
+        c["scores"]
+        == {
+            "success": 0.0,
+            "confidence": 0.0,
+            "tag_coverage": 0.0,
+            "consistency": 0.0,
+            "speed": 0.0,
+        }
+        for c in ranked
+    )
     assert recommendation is None
     assert formula["consistency_available"] is False
 
@@ -620,14 +655,24 @@ def test_rank_combinations_zero_tag_combo_not_recommended():
     """零标签成功组合即使分数更高，也不能被推荐为最佳标签方案。"""
     combos = [
         _combo(
-            "m-zero|zzzz", "m-zero", "zzzz",
-            success_rate=1.0, avg_tags=0.0, avg_confidence=0.0,
-            avg_time_ms=1000, consistency=None,
+            "m-zero|zzzz",
+            "m-zero",
+            "zzzz",
+            success_rate=1.0,
+            avg_tags=0.0,
+            avg_confidence=0.0,
+            avg_time_ms=1000,
+            consistency=None,
         ),
         _combo(
-            "m-tags|aaaa", "m-tags", "aaaa",
-            success_rate=0.5, avg_tags=1.0, avg_confidence=0.8,
-            avg_time_ms=2000, consistency=None,
+            "m-tags|aaaa",
+            "m-tags",
+            "aaaa",
+            success_rate=0.5,
+            avg_tags=1.0,
+            avg_confidence=0.8,
+            avg_time_ms=2000,
+            consistency=None,
         ),
     ]
     ranked, _formula, recommendation = review.rank_combinations(combos)
@@ -666,10 +711,26 @@ def test_rank_combinations_tie_breaks():
 
     # 同模型同指标、仅 prompt_version 不同 → 版本升序稳定排序
     combos = [
-        _combo("m|bbbb", "m", "bbbb", success_rate=1.0, avg_tags=1.0,
-               avg_confidence=0.8, avg_time_ms=1000.0, consistency=None),
-        _combo("m|aaaa", "m", "aaaa", success_rate=1.0, avg_tags=1.0,
-               avg_confidence=0.8, avg_time_ms=1000.0, consistency=None),
+        _combo(
+            "m|bbbb",
+            "m",
+            "bbbb",
+            success_rate=1.0,
+            avg_tags=1.0,
+            avg_confidence=0.8,
+            avg_time_ms=1000.0,
+            consistency=None,
+        ),
+        _combo(
+            "m|aaaa",
+            "m",
+            "aaaa",
+            success_rate=1.0,
+            avg_tags=1.0,
+            avg_confidence=0.8,
+            avg_time_ms=1000.0,
+            consistency=None,
+        ),
     ]
     ranked, _formula, recommendation = review.rank_combinations(combos)
     assert [c["prompt_version"] for c in ranked] == ["aaaa", "bbbb"]
@@ -722,14 +783,24 @@ def test_score_components_and_rank_clamped_to_0_100():
     # 直接向 rank_combinations 传入越界指标：分项、综合分、推荐理由都不越界
     combos = [
         _combo(
-            "m-a|aaaa", "m-a", "aaaa",
-            success_rate=1.125, avg_tags=5.0, avg_confidence=1.2,
-            avg_time_ms=1000.0, consistency=1.5,
+            "m-a|aaaa",
+            "m-a",
+            "aaaa",
+            success_rate=1.125,
+            avg_tags=5.0,
+            avg_confidence=1.2,
+            avg_time_ms=1000.0,
+            consistency=1.5,
         ),
         _combo(
-            "m-b|bbbb", "m-b", "bbbb",
-            success_rate=0.5, avg_tags=1.0, avg_confidence=0.8,
-            avg_time_ms=500.0, consistency=0.5,
+            "m-b|bbbb",
+            "m-b",
+            "bbbb",
+            success_rate=0.5,
+            avg_tags=1.0,
+            avg_confidence=0.8,
+            avg_time_ms=500.0,
+            consistency=0.5,
         ),
     ]
     ranked, _formula, recommendation = review.rank_combinations(combos)
@@ -753,7 +824,7 @@ def test_resolve_combo_label_matches_explicit_and_default():
 
 def test_resolve_combo_label_prompt_changed_marks_executed_version(monkeypatch):
     """默认提示词执行后 Prompt 变化：标注「执行时版本 <hash>」，不误标成当前版本。"""
-    monkeypatch.setattr(review, "get_model_prompt", lambda model: PROMPT_B)
+    monkeypatch.setattr(review_metrics, "get_model_prompt", lambda model: PROMPT_B)
     # 日志实际用的是旧 Prompt（VERSION_A），当前默认提示词已是 PROMPT_B
     label = review.resolve_combo_label(MODEL_B, VERSION_A, TASK_COMBOS)
     assert label == f"当前默认提示词（执行时版本 {VERSION_A}）"
@@ -766,10 +837,7 @@ def test_resolve_combo_label_fallback_when_unmatched():
     assert review.resolve_combo_label("mystery", "", combos) == "mystery × 版本 未知"
     # 显式版本组合哈希不匹配且模型没有默认组合 → 同样回退
     explicit_only = [{"model": MODEL_A, "prompt": PROMPT_A, "prompt_label": "版本 #1"}]
-    assert (
-        review.resolve_combo_label(MODEL_A, VERSION_B, explicit_only)
-        == f"{MODEL_A} × 版本 {VERSION_B}"
-    )
+    assert review.resolve_combo_label(MODEL_A, VERSION_B, explicit_only) == f"{MODEL_A} × 版本 {VERSION_B}"
 
 
 def test_parse_combo_key_variants():
@@ -931,9 +999,7 @@ async def test_comparison_errors_not_found_not_multi_not_terminal_old_task(clien
         running_task = await _add_multi_task(db, status="running")
         paused_task = await _add_multi_task(db, status="paused")
         await db.commit()
-        pending_id, running_id, paused_id = (
-            pending_task.id, running_task.id, paused_task.id
-        )
+        pending_id, running_id, paused_id = (pending_task.id, running_task.id, paused_task.id)
 
         # 旧任务：日志没有 task_id（历史数据）
         old_task = await _add_multi_task(db)
@@ -971,9 +1037,7 @@ async def test_comparison_errors_not_found_not_multi_not_terminal_old_task(clien
 
 async def test_comparison_single_combo_recommends_without_consistency(client):
     """单组合任务：consistency=null、权重按 0.85 归一、仍推荐该组合、comparable=false。"""
-    combos = [
-        {"model": MODEL_B, "prompt": None, "prompt_label": "当前默认提示词", "prompt_id": 0}
-    ]
+    combos = [{"model": MODEL_B, "prompt": None, "prompt_label": "当前默认提示词", "prompt_id": 0}]
     async with async_session() as db:
         for iid in ("s-1", "s-2", "s-3", "s-4"):
             await _add_material(db, iid)
@@ -1052,10 +1116,8 @@ async def test_comparison_single_combo_recommends_without_consistency(client):
 async def test_comparison_prompt_changed_marks_executed_version(client, monkeypatch):
     """默认提示词组合在任务排队/执行期间 Prompt 变化：label 标注执行时版本。"""
     # 当前默认 Prompt 已是 PROMPT_B，但日志实际用的旧 Prompt（VERSION_A）
-    monkeypatch.setattr(review, "get_model_prompt", lambda model: PROMPT_B)
-    combos = [
-        {"model": MODEL_B, "prompt": None, "prompt_label": "当前默认提示词", "prompt_id": 0}
-    ]
+    monkeypatch.setattr(review_metrics, "get_model_prompt", lambda model: PROMPT_B)
+    combos = [{"model": MODEL_B, "prompt": None, "prompt_label": "当前默认提示词", "prompt_id": 0}]
     async with async_session() as db:
         await _add_material(db, "chg-1")
         await _add_material(db, "chg-2")
@@ -1128,18 +1190,27 @@ async def test_comparison_material_count_falls_back_to_distinct_logs(client):
         await _add_material(db, "fb-2")
         task = await _add_multi_task(db, total=0)
         await _add_log(
-            db, inspiration_id="fb-1", model_name=MODEL_A,
-            prompt_version=VERSION_A, task_id=task.id,
+            db,
+            inspiration_id="fb-1",
+            model_name=MODEL_A,
+            prompt_version=VERSION_A,
+            task_id=task.id,
             tags=[("通勤风", "style", 0.8)],
         )
         await _add_log(
-            db, inspiration_id="fb-2", model_name=MODEL_A,
-            prompt_version=VERSION_A, task_id=task.id,
+            db,
+            inspiration_id="fb-2",
+            model_name=MODEL_A,
+            prompt_version=VERSION_A,
+            task_id=task.id,
             tags=[("通勤风", "style", 0.8)],
         )
         await _add_log(
-            db, inspiration_id="fb-1", model_name=MODEL_B,
-            prompt_version=VERSION_B, task_id=task.id,
+            db,
+            inspiration_id="fb-1",
+            model_name=MODEL_B,
+            prompt_version=VERSION_B,
+            task_id=task.id,
             tags=[("通勤风", "style", 0.8)],
         )
         await db.commit()
@@ -1314,15 +1385,9 @@ async def test_comparison_latest_apply_picks_newest_batch(client):
     task_id = await _seed_world()
     async with async_session() as db:
         other_task = await _add_multi_task(db)
-        await _add_batch(
-            db, source_task_id=other_task.id, applied_count=1, snapshot=SNAPSHOT_JSON
-        )
-        first = await _add_batch(
-            db, source_task_id=task_id, applied_count=1, snapshot=SNAPSHOT_JSON
-        )
-        second = await _add_batch(
-            db, source_task_id=task_id, applied_count=2, snapshot=SNAPSHOT_JSON
-        )
+        await _add_batch(db, source_task_id=other_task.id, applied_count=1, snapshot=SNAPSHOT_JSON)
+        first = await _add_batch(db, source_task_id=task_id, applied_count=1, snapshot=SNAPSHOT_JSON)
+        second = await _add_batch(db, source_task_id=task_id, applied_count=2, snapshot=SNAPSHOT_JSON)
         await db.commit()
         first_id, second_id = first.id, second.id
 
@@ -1816,9 +1881,7 @@ async def test_apply_preview_sample_limit_20(client):
     assert preview["skipped_no_tags_count"] == 0
     _assert_preview_balance(preview)
     assert len(preview["sample"]) == review.PREVIEW_SAMPLE_LIMIT == 20
-    assert [s["inspiration_id"] for s in preview["sample"]] == [
-        f"sp-{index:02d}" for index in range(1, 21)
-    ]
+    assert [s["inspiration_id"] for s in preview["sample"]] == [f"sp-{index:02d}" for index in range(1, 21)]
 
 
 async def test_apply_preview_zero_tag_success_logs(client):
@@ -1977,17 +2040,21 @@ async def test_create_apply_creates_batch_and_task(client):
         batch = await db.get(AnalysisApplyBatch, batch_id)
         apply_task = await db.get(TaskQueue, apply_task_id)
         logs = (
-            await db.execute(
-                select(AIAnalysisLog.id)
-                .where(
-                    AIAnalysisLog.task_id == task_id,
-                    AIAnalysisLog.model_name == MODEL_A,
-                    AIAnalysisLog.prompt_version == VERSION_A,
-                    AIAnalysisLog.error.is_(None),
+            (
+                await db.execute(
+                    select(AIAnalysisLog.id)
+                    .where(
+                        AIAnalysisLog.task_id == task_id,
+                        AIAnalysisLog.model_name == MODEL_A,
+                        AIAnalysisLog.prompt_version == VERSION_A,
+                        AIAnalysisLog.error.is_(None),
+                    )
+                    .order_by(AIAnalysisLog.id.asc())
                 )
-                .order_by(AIAnalysisLog.id.asc())
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
     assert batch is not None
     assert batch.source_task_id == task_id
@@ -2338,9 +2405,7 @@ async def test_create_apply_blocks_other_combo_apply_while_active(client):
     assert first["batch_id"] > 0
 
 
-async def test_create_apply_rolls_back_batch_when_task_creation_fails(
-    client, monkeypatch
-):
+async def test_create_apply_rolls_back_batch_when_task_creation_fails(client, monkeypatch):
     """建任务抛异常：回滚事务，不残留批次/任务，返回 500 中文错误。"""
     task_id = await _seed_world()
 
@@ -2358,10 +2423,8 @@ async def test_create_apply_rolls_back_batch_when_task_creation_fails(
     async with async_session() as db:
         batches = (await db.execute(select(AnalysisApplyBatch))).scalars().all()
         apply_tasks = (
-            await db.execute(
-                select(TaskQueue).where(TaskQueue.type == "apply_analysis")
-            )
-        ).scalars().all()
+            (await db.execute(select(TaskQueue).where(TaskQueue.type == "apply_analysis"))).scalars().all()
+        )
     assert batches == []
     assert apply_tasks == []
 
@@ -2468,13 +2531,9 @@ async def test_create_rollback_rejections(client):
         assert "不存在" in exc.value.message
 
         # 无快照（None）
-        no_snapshot = await _add_batch(
-            db, source_task_id=task_id, applied_count=2, snapshot=None
-        )
+        no_snapshot = await _add_batch(db, source_task_id=task_id, applied_count=2, snapshot=None)
         # 空快照（"[]"）
-        empty_snapshot = await _add_batch(
-            db, source_task_id=task_id, applied_count=2, snapshot="[]"
-        )
+        empty_snapshot = await _add_batch(db, source_task_id=task_id, applied_count=2, snapshot="[]")
         # 已回滚
         rolled_back = await _add_batch(
             db,
@@ -2593,9 +2652,7 @@ async def test_create_rollback_allows_crash_batch_with_snapshot_but_zero_applied
     assert batch.rollback_task_id == result["task_id"]
 
 
-async def test_create_rollback_rolls_back_when_task_creation_fails(
-    client, monkeypatch
-):
+async def test_create_rollback_rolls_back_when_task_creation_fails(client, monkeypatch):
     """回滚任务创建失败：事务回滚，批次 rollback_task_id 保持原值，返回 500 中文错误。"""
     task_id = await _seed_world()
     seeded = await _seed_success_batch(task_id)
@@ -2615,10 +2672,8 @@ async def test_create_rollback_rolls_back_when_task_creation_fails(
     async with async_session() as db:
         batch = await db.get(AnalysisApplyBatch, batch_id)
         rollback_tasks = (
-            await db.execute(
-                select(TaskQueue).where(TaskQueue.type == "apply_analysis")
-            )
-        ).scalars().all()
+            (await db.execute(select(TaskQueue).where(TaskQueue.type == "apply_analysis"))).scalars().all()
+        )
     assert batch.rollback_task_id is None
     assert [t.id for t in rollback_tasks] == [seeded["apply_task_id"]]
 

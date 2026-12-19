@@ -41,7 +41,7 @@ from app.schemas.ai_settings import (
     PromptUpdateResponse,
     PromptVersionsResponse,
 )
-from app.services.ai_service.analyze import _prompt_version
+from app.services.model_prompt import prompt_version as _prompt_version
 from app.services.model_config import (
     CONFIG_FIELDS,
     copy_model_config,
@@ -287,11 +287,13 @@ async def save_prompt_version(model: ModelQuery = None) -> dict[str, Any]:
     async with _prompt_versions_lock:
         versions = _load_prompt_versions(target)
         prompt_text = get_model_prompt(target)
-        versions.append({
-            "prompt": prompt_text,
-            "saved_at": format_utc(utcnow()),
-            "length": len(prompt_text),
-        })
+        versions.append(
+            {
+                "prompt": prompt_text,
+                "saved_at": format_utc(utcnow()),
+                "length": len(prompt_text),
+            }
+        )
         _save_prompt_versions(target, versions)
     return {
         "message": f"已保存版本 #{len(versions)}",
@@ -339,16 +341,18 @@ async def model_config_overview() -> dict[str, Any]:
     for name in available.names:
         overrides = _ordered_overrides(configs.get(name) or {})
         raw_prompt = prompts.get(name) or ""
-        models.append({
-            "name": name,
-            "is_active": name == active,
-            "installed": normalize_model_name(name) in installed_norms,
-            "has_config": bool(overrides),
-            "config_fields": list(overrides.keys()),
-            "overrides": overrides,
-            "has_prompt": bool(raw_prompt),
-            "prompt_length": len(raw_prompt) if raw_prompt else 0,
-        })
+        models.append(
+            {
+                "name": name,
+                "is_active": name == active,
+                "installed": normalize_model_name(name) in installed_norms,
+                "has_config": bool(overrides),
+                "config_fields": list(overrides.keys()),
+                "overrides": overrides,
+                "has_prompt": bool(raw_prompt),
+                "prompt_length": len(raw_prompt) if raw_prompt else 0,
+            }
+        )
     return {
         "ollama_connected": available.ollama_connected,
         "defaults": get_default_config(),

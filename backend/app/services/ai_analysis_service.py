@@ -13,7 +13,7 @@ import logging
 from datetime import datetime, UTC
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -55,40 +55,39 @@ class AnalysisRetryTarget(NamedTuple):
 
 
 def _success_error_condition() -> ColumnElement[bool]:
-    """成功日志条件：error 为空（NULL 或空串；空串为历史遗留口径）。"""
-    return or_(AIAnalysisLog.error.is_(None), AIAnalysisLog.error == "")
+    from app.services.analysis_common import success_error_condition as _condition
+
+    return _condition()
 
 
 def _failed_error_condition() -> ColumnElement[bool]:
-    """失败日志条件：error 非空且非空串（error="" 不算失败）。"""
-    return and_(AIAnalysisLog.error.isnot(None), AIAnalysisLog.error != "")
+    from app.services.analysis_common import failed_error_condition as _condition
+
+    return _condition()
 
 
 def _applied_log_condition() -> ColumnElement[bool]:
-    """「真正应用到素材」的日志条件：apply_tags 为 True 或旧数据 NULL。
+    from app.services.analysis_common import applied_log_condition as _condition
 
-    apply_tags=False 的组合分析只写日志与快照、不改素材标签，不能算作
-    「素材已分析」；旧数据没有该列时由迁移回填 True，这里同时兼容 NULL。
-    """
-    return or_(
-        AIAnalysisLog.apply_tags.is_(None),
-        AIAnalysisLog.apply_tags.is_(True),
-    )
+    return _condition()
 
 
 def _normalize_apply_tags(value: bool | None) -> bool:
-    """把三态 apply_tags 归一为布尔：旧数据 NULL 视为 True（已应用）。"""
-    return True if value is None else bool(value)
+    from app.services.analysis_common import normalize_apply_tags
+
+    return normalize_apply_tags(value)
 
 
 def _log_status(error: str | None) -> str:
-    """日志状态：error 为空（NULL/空串）即成功，其余为失败。"""
-    return "error" if (error is not None and error != "") else "success"
+    from app.services.analysis_common import log_status
+
+    return log_status(error)
 
 
 def _chunk_ids(ids: list[int], size: int = 500) -> list[list[int]]:
-    """按 SQLite 变量上限分片 ID 列表（500/片，留足余量）。"""
-    return [ids[i:i + size] for i in range(0, len(ids), size)]
+    from app.services.analysis_common import chunk_ids
+
+    return chunk_ids(ids, size)
 
 
 class AIAnalysisNotFoundError(Exception):
@@ -116,7 +115,9 @@ async def get_analysis_queue_stats(db: AsyncSession) -> dict:
 
     # 总素材数（图片 + 视频——视频经首关键帧参与分析，排除垃圾桶）
     total = await db.execute(
-        select(func.count()).select_from(Inspiration).where(
+        select(func.count())
+        .select_from(Inspiration)
+        .where(
             Inspiration.media_type.in_(("image", "video")),
             Inspiration.deleted_at.is_(None),
         )
@@ -139,10 +140,13 @@ async def get_analysis_queue_stats(db: AsyncSession) -> dict:
         .subquery()
     )
     failed = await db.execute(
-        select(func.count()).select_from(AIAnalysisLog).join(
+        select(func.count())
+        .select_from(AIAnalysisLog)
+        .join(
             latest_log_sub,
             AIAnalysisLog.id == latest_log_sub.c.max_id,
-        ).where(_failed_error_condition())
+        )
+        .where(_failed_error_condition())
     )
     failed_count = failed.scalar() or 0
 
@@ -165,9 +169,7 @@ async def get_analysis_queue_stats(db: AsyncSession) -> dict:
         .distinct()
     )
     analyzed_success = (
-        await db.execute(
-            select(func.count()).select_from(success_log_sub.subquery())
-        )
+        await db.execute(select(func.count()).select_from(success_log_sub.subquery()))
     ).scalar() or 0
     unanalyzed_count = max(0, total_count - analyzed_success)
 
@@ -306,19 +308,13 @@ async def get_analysis_history(
         query = query.where(AIAnalysisLog.created_at <= end_dt)
 
     if sort_by == "time_asc":
-        query = query.order_by(
-            AIAnalysisLog.processing_time_ms.asc(), AIAnalysisLog.id.asc()
-        )
+        query = query.order_by(AIAnalysisLog.processing_time_ms.asc(), AIAnalysisLog.id.asc())
     elif sort_by == "time_desc":
-        query = query.order_by(
-            AIAnalysisLog.processing_time_ms.desc(), AIAnalysisLog.id.desc()
-        )
+        query = query.order_by(AIAnalysisLog.processing_time_ms.desc(), AIAnalysisLog.id.desc())
     else:
         # id tie-breaker：同一秒创建的多条日志（批量/组合分析高频发生）
         # 若无稳定次序，翻页会出现重复/漏记录。
-        query = query.order_by(
-            AIAnalysisLog.created_at.desc(), AIAnalysisLog.id.desc()
-        )
+        query = query.order_by(AIAnalysisLog.created_at.desc(), AIAnalysisLog.id.desc())
 
     # 总数
     count_query = select(func.count()).select_from(query.subquery())
@@ -333,9 +329,7 @@ async def get_analysis_history(
     insp_ids = [log.inspiration_id for log in logs]
     insp_map: dict[str, Inspiration] = {}
     if insp_ids:
-        insp_result = await db.execute(
-            select(Inspiration).where(Inspiration.id.in_(insp_ids))
-        )
+        insp_result = await db.execute(select(Inspiration).where(Inspiration.id.in_(insp_ids)))
         insp_map = {i.id: i for i in insp_result.scalars().all()}
 
     # 批量预加载各日志「本次提取的标签」结构化快照（而非素材当前全量标签），
@@ -349,29 +343,17 @@ async def get_analysis_history(
             .where(AIAnalysisTag.log_id.in_(log_ids))
         )
         for log_id, tag_name, tag_cat in snap_result:
-            snap_map.setdefault(log_id, []).append(
-                {"name": tag_name, "category": tag_cat}
-            )
+            snap_map.setdefault(log_id, []).append({"name": tag_name, "category": tag_cat})
 
     # 只有「无结构化标签快照的成功旧日志」才需要 raw_response。按需批量二次取，
     # 正常分页/导出不加载整段模型原始输出，避免把万条日志全文塞进内存。
-    fallback_ids = [
-        log.id
-        for log in logs
-        if not snap_map.get(log.id) and not log.error
-    ]
+    fallback_ids = [log.id for log in logs if not snap_map.get(log.id) and not log.error]
     raw_map: dict[int, str] = {}
     if fallback_ids:
         raw_result = await db.execute(
-            select(AIAnalysisLog.id, AIAnalysisLog.raw_response).where(
-                AIAnalysisLog.id.in_(fallback_ids)
-            )
+            select(AIAnalysisLog.id, AIAnalysisLog.raw_response).where(AIAnalysisLog.id.in_(fallback_ids))
         )
-        raw_map = {
-            log_id: raw
-            for log_id, raw in raw_result.all()
-            if raw
-        }
+        raw_map = {log_id: raw for log_id, raw in raw_result.all() if raw}
 
     items = []
     for log in logs:
@@ -389,21 +371,23 @@ async def get_analysis_history(
                 if name not in seen:
                     seen.add(name)
                     log_tags.append({"name": name, "category": category})
-        items.append({
-            "id": log.id,
-            "inspiration_id": log.inspiration_id,
-            "model_name": log.model_name,
-            "prompt_version": log.prompt_version,
-            "apply_tags": _normalize_apply_tags(log.apply_tags),
-            "log_type": log.log_type or "analysis",
-            "thumbnail_path": insp.thumbnail_path if insp else None,
-            "file_path": insp.file_path if insp else None,
-            "processing_time_ms": log.processing_time_ms,
-            "error": log.error,
-            "status": _log_status(log.error),
-            "created_at": format_utc(log.created_at),
-            "tags": log_tags,
-        })
+        items.append(
+            {
+                "id": log.id,
+                "inspiration_id": log.inspiration_id,
+                "model_name": log.model_name,
+                "prompt_version": log.prompt_version,
+                "apply_tags": _normalize_apply_tags(log.apply_tags),
+                "log_type": log.log_type or "analysis",
+                "thumbnail_path": insp.thumbnail_path if insp else None,
+                "file_path": insp.file_path if insp else None,
+                "processing_time_ms": log.processing_time_ms,
+                "error": log.error,
+                "status": _log_status(log.error),
+                "created_at": format_utc(log.created_at),
+                "tags": log_tags,
+            }
+        )
 
     return {"items": items, "total": total, "page": page, "size": size}
 
@@ -420,8 +404,16 @@ async def export_analysis_history(
 ) -> list[dict]:
     """导出分析历史（不分页，上限 10000 条），复用列表过滤与排序逻辑。"""
     result = await get_analysis_history(
-        db, 1, 10000, status, model_name, inspiration_id,
-        start_date, end_date, sort_by, prompt_version,
+        db,
+        1,
+        10000,
+        status,
+        model_name,
+        inspiration_id,
+        start_date,
+        end_date,
+        sort_by,
+        prompt_version,
     )
     return result["items"]
 
@@ -465,8 +457,11 @@ async def get_failed_analysis_targets(db: AsyncSession) -> list[AnalysisRetryTar
             AIAnalysisLog.apply_tags,
         )
         .join(Inspiration, AIAnalysisLog.inspiration_id == Inspiration.id)
-        .join(latest_log, (AIAnalysisLog.inspiration_id == latest_log.c.inspiration_id)
-              & (AIAnalysisLog.id == latest_log.c.max_id))
+        .join(
+            latest_log,
+            (AIAnalysisLog.inspiration_id == latest_log.c.inspiration_id)
+            & (AIAnalysisLog.id == latest_log.c.max_id),
+        )
         .where(_failed_error_condition())
         .where(Inspiration.media_type.in_(("image", "video")))
         .where(Inspiration.deleted_at.is_(None))
@@ -534,9 +529,7 @@ async def delete_analysis_logs_batch(db: AsyncSession, log_ids: list[int]) -> in
     return deleted
 
 
-async def get_batch_retry_targets(
-    db: AsyncSession, log_ids: list[int]
-) -> list[AnalysisRetryTarget]:
+async def get_batch_retry_targets(db: AsyncSession, log_ids: list[int]) -> list[AnalysisRetryTarget]:
     """根据日志 ID 查询可重试目标（图片 + 视频），返回带原日志上下文的目标列表。
 
     - 只接受标签分析日志（``_analysis_log_filter()``，排除质量审核日志）；
@@ -633,32 +626,34 @@ def parse_frame_details(raw: str | None) -> dict[str, Any] | None:
                 raw_conf = tag.get("confidence", 0.0)
                 confidence = (
                     round(float(raw_conf), 4)
-                    if isinstance(raw_conf, (int, float))
-                    and not isinstance(raw_conf, bool)
+                    if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool)
                     else 0.0
                 )
-                tags.append({
-                    "name": name,
-                    "category": str(tag.get("category") or ""),
-                    "confidence": confidence,
-                })
+                tags.append(
+                    {
+                        "name": name,
+                        "category": str(tag.get("category") or ""),
+                        "confidence": confidence,
+                    }
+                )
         raw_ts = item.get("timestamp_seconds")
         timestamp = (
             round(float(raw_ts), 3)
-            if isinstance(raw_ts, (int, float))
-            and not isinstance(raw_ts, bool)
+            if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)
             else None
         )
         error = item.get("error")
-        frames.append({
-            "frame_index": frame_index,
-            "frame_path": item.get("frame_path") if isinstance(item.get("frame_path"), str) else None,
-            "frame_name": item.get("frame_name") if isinstance(item.get("frame_name"), str) else None,
-            "timestamp_seconds": timestamp,
-            "success": bool(item.get("success")),
-            "error": error if isinstance(error, str) and error else None,
-            "tags": tags,
-        })
+        frames.append(
+            {
+                "frame_index": frame_index,
+                "frame_path": item.get("frame_path") if isinstance(item.get("frame_path"), str) else None,
+                "frame_name": item.get("frame_name") if isinstance(item.get("frame_name"), str) else None,
+                "timestamp_seconds": timestamp,
+                "success": bool(item.get("success")),
+                "error": error if isinstance(error, str) and error else None,
+                "tags": tags,
+            }
+        )
     if not frames:
         return None
     duration_raw = data.get("duration_seconds")
@@ -681,9 +676,7 @@ def parse_frame_details(raw: str | None) -> dict[str, Any] | None:
     }
 
 
-async def get_latest_video_frame_snapshot(
-    db: AsyncSession, inspiration_id: str
-) -> dict[str, Any] | None:
+async def get_latest_video_frame_snapshot(db: AsyncSession, inspiration_id: str) -> dict[str, Any] | None:
     """取素材最近一次已应用的成功视频帧级快照（含日志元信息），无则返回 None。
 
     详情页关键帧条带用：只认已应用到素材的日志（排除组合分析 apply_tags=False），
@@ -766,9 +759,7 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
     ]
     # 结构化质量审核结果（quality_check 日志）
     review_result = await db.execute(
-        select(AIQualityReview)
-        .where(AIQualityReview.log_id == log.id)
-        .order_by(AIQualityReview.id)
+        select(AIQualityReview).where(AIQualityReview.log_id == log.id).order_by(AIQualityReview.id)
     )
     quality_reviews = [
         {
@@ -807,6 +798,7 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
     parsed = None
     if log.raw_response:
         from app.services.ai_parser import parse_analysis_response
+
         parsed = parse_analysis_response(log.raw_response) or None
     detail["parsed_response"] = parsed
 
@@ -814,11 +806,7 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
     # ai_extracted_tags 快照时，从解析后的 raw_response 恢复（仅成功日志）；
     # 失败日志不猜标签，避免把历史失败误显示成有标签。
     extracted_tags = list(structured_tags)
-    if (
-        not extracted_tags
-        and not log.error
-        and (log.log_type or "analysis") == "analysis"
-    ):
+    if not extracted_tags and not log.error and (log.log_type or "analysis") == "analysis":
         parsed_tags: dict[str, dict] = {}
         for name, category, confidence in iter_extracted_tags(parsed or {}):
             if name not in parsed_tags:
@@ -849,15 +837,14 @@ async def delete_analysis_log(db: AsyncSession, log_id: int) -> bool:
     return True
 
 
-async def get_inspiration_preview_map(
-    db: AsyncSession, inspiration_ids: list[str]
-) -> dict[str, dict]:
+async def get_inspiration_preview_map(db: AsyncSession, inspiration_ids: list[str]) -> dict[str, dict]:
     """批量查询素材的缩略图/文件路径，返回 {素材 ID: {"thumbnail_path": ..., "file_path": ...}}。"""
     if not inspiration_ids:
         return {}
     result = await db.execute(
-        select(Inspiration.id, Inspiration.thumbnail_path, Inspiration.file_path)
-        .where(Inspiration.id.in_(inspiration_ids))
+        select(Inspiration.id, Inspiration.thumbnail_path, Inspiration.file_path).where(
+            Inspiration.id.in_(inspiration_ids)
+        )
     )
     return {r[0]: {"thumbnail_path": r[1], "file_path": r[2]} for r in result}
 
@@ -870,10 +857,7 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
     # 结构化快照优先（精确记录本次提取）；否则回退到实时解析
     tags = structured_tags
     if tags is None:
-        tags = sorted({
-            tag_name
-            for tag_name, _cat, _conf in iter_extracted_tags(parsed)
-        })
+        tags = sorted({tag_name for tag_name, _cat, _conf in iter_extracted_tags(parsed)})
     return {
         "id": log.id,
         "model_name": log.model_name,
@@ -943,9 +927,7 @@ async def get_analysis_comparison(db: AsyncSession, inspiration_id: str) -> dict
         for snap_log_id, tag_name in snap_result:
             snapshot_map.setdefault(snap_log_id, []).append(tag_name)
 
-    analyses = [
-        _build_analysis_item(log, snapshot_map.get(log.id)) for log in logs
-    ]
+    analyses = [_build_analysis_item(log, snapshot_map.get(log.id)) for log in logs]
 
     # 标签差异对比：只取**成功**日志（error 为空），且至少 2 条才计算。
     # 失败日志没有可信标签，混进 first/last 会把「历史失败」误算成标签差异。
@@ -998,10 +980,7 @@ async def get_history_prompt_versions(db: AsyncSession) -> list[dict]:
         .group_by(AIAnalysisLog.prompt_version)
         .order_by(func.max(AIAnalysisLog.id).desc())
     )
-    return [
-        {"prompt_version": row.prompt_version, "count": row.count}
-        for row in result.all()
-    ]
+    return [{"prompt_version": row.prompt_version, "count": row.count} for row in result.all()]
 
 
 async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
@@ -1077,40 +1056,35 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
             for name, category, conf in iter_extracted_tags(parsed):
                 if name not in seen:
                     seen.add(name)
-                    tags.append(
-                        {"name": name, "category": category, "confidence": round(conf, 2)}
-                    )
-        analyses.append({
-            "id": log.id,
-            "inspiration_id": log.inspiration_id,
-            "model_name": log.model_name,
-            "prompt_version": log.prompt_version,
-            "apply_tags": _normalize_apply_tags(log.apply_tags),
-            "processing_time_ms": log.processing_time_ms,
-            "error": log.error,
-            "status": _log_status(log.error),
-            "created_at": format_utc(log.created_at),
-            "tags": tags or [],
-        })
+                    tags.append({"name": name, "category": category, "confidence": round(conf, 2)})
+        analyses.append(
+            {
+                "id": log.id,
+                "inspiration_id": log.inspiration_id,
+                "model_name": log.model_name,
+                "prompt_version": log.prompt_version,
+                "apply_tags": _normalize_apply_tags(log.apply_tags),
+                "processing_time_ms": log.processing_time_ms,
+                "error": log.error,
+                "status": _log_status(log.error),
+                "created_at": format_utc(log.created_at),
+                "tags": tags or [],
+            }
+        )
 
     # 标签差异：common = 所有成功记录共有的标签；
     # differing = 只出现在部分记录中的标签（附出现该标签的记录 ID，供高亮）
     success_analyses = [a for a in analyses if a["status"] == "success"]
     tag_diff: dict | None = None
     if len(success_analyses) >= 2:
-        tag_sets = [
-            {t["name"] for t in a["tags"]} for a in success_analyses
-        ]
+        tag_sets = [{t["name"] for t in a["tags"]} for a in success_analyses]
         common = sorted(set.intersection(*tag_sets)) if tag_sets else []
         union = sorted(set.union(*tag_sets)) if tag_sets else []
         differing = []
         for name in union:
             if name in common:
                 continue
-            present_ids = [
-                a["id"] for a in success_analyses
-                if any(t["name"] == name for t in a["tags"])
-            ]
+            present_ids = [a["id"] for a in success_analyses if any(t["name"] == name for t in a["tags"])]
             differing.append({"name": name, "log_ids": present_ids})
         tag_diff = {
             "common": common,
@@ -1159,9 +1133,7 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
         ValueError: 记录不可应用（失败记录 / 无标签 / 素材已删除等）
     """
     apply_result = await db.execute(
-        select(AIAnalysisLog)
-        .options(undefer(AIAnalysisLog.raw_response))
-        .where(AIAnalysisLog.id == log_id)
+        select(AIAnalysisLog).options(undefer(AIAnalysisLog.raw_response)).where(AIAnalysisLog.id == log_id)
     )
     log = apply_result.scalar_one_or_none()
     if not log:
@@ -1195,9 +1167,7 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
         raw_names = list({name for name, _category, _confidence in raw_tags})
         existing_tags: dict[str, str] = {}
         if raw_names:
-            existing_result = await db.execute(
-                select(Tag.name, Tag.category).where(Tag.name.in_(raw_names))
-            )
+            existing_result = await db.execute(select(Tag.name, Tag.category).where(Tag.name.in_(raw_names)))
             existing_tags = {row.name: row.category for row in existing_result.all()}
         tags_to_apply = [
             (name, existing_tags[name], confidence)
@@ -1237,9 +1207,7 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
             async with db.begin_nested():
                 await _update_dominant_colors(db, log.inspiration_id, parsed)
         except Exception as color_err:
-            logger.warning(
-                f"应用分析记录 #{log_id} 恢复主色调失败（忽略，不影响标签应用）: {color_err}"
-            )
+            logger.warning(f"应用分析记录 #{log_id} 恢复主色调失败（忽略，不影响标签应用）: {color_err}")
 
     await db.commit()
 
@@ -1253,9 +1221,7 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
         # 未达攒批阈值时登记行不自动提交，此处补一次提交，保证登记持久化
         await db.commit()
     except Exception as vec_err:
-        logger.warning(
-            f"应用分析记录 #{log_id} 后登记向量重建失败（忽略，不影响标签应用）: {vec_err}"
-        )
+        logger.warning(f"应用分析记录 #{log_id} 后登记向量重建失败（忽略，不影响标签应用）: {vec_err}")
         try:
             await db.rollback()
         except Exception as rollback_err:
@@ -1263,15 +1229,11 @@ async def apply_analysis_to_material(db: AsyncSession, log_id: int) -> dict:
                 "apply_analysis_to_material 向量登记失败后回滚异常（预期降级）：%s",
                 rollback_err,
             )
-    logger.info(
-        f"已把分析记录 #{log_id} 的 {applied} 个标签应用到素材 {log.inspiration_id}"
-    )
+    logger.info(f"已把分析记录 #{log_id} 的 {applied} 个标签应用到素材 {log.inspiration_id}")
     return {"inspiration_id": log.inspiration_id, "applied": applied}
 
 
-async def snapshot_previous_ai_state(
-    db: AsyncSession, inspiration_id: str
-) -> dict | None:
+async def snapshot_previous_ai_state(db: AsyncSession, inspiration_id: str) -> dict | None:
     """记录素材当前的 AI 标签关联与主色调（批量应用前的回滚快照）。
 
     口径：
@@ -1431,9 +1393,7 @@ async def restore_previous_ai_state(
         # 未达攒批阈值时登记行不自动提交，此处补一次提交，保证登记持久化
         await db.commit()
     except Exception as vec_err:
-        logger.warning(
-            f"回滚素材 {inspiration_id} 后登记向量重建失败（忽略，不影响回滚结果）: {vec_err}"
-        )
+        logger.warning(f"回滚素材 {inspiration_id} 后登记向量重建失败（忽略，不影响回滚结果）: {vec_err}")
         try:
             await db.rollback()
         except Exception as rollback_err:

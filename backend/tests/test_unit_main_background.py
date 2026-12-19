@@ -11,6 +11,7 @@ import asyncio
 
 import pytest
 
+from app import background_tasks as background_module
 from app import main as main_module
 from app.database import async_session
 
@@ -64,7 +65,8 @@ def logs(monkeypatch):
             pass
 
     logger = _Logger()
-    monkeypatch.setattr(main_module, "logger", logger)
+    # 周期任务实现已下沉 background_tasks，日志替身需替换实际执行模块的 logger
+    monkeypatch.setattr(background_module, "logger", logger)
     return logger
 
 
@@ -161,9 +163,7 @@ class TestBackfillTaskResultSummaries:
                 )
             # 无 result 的行与已有摘要的行都不应被动
             await db.execute(
-                insert(TaskQueue).values(
-                    type="batch_analyze", status="success", total=0, done=0, result=None
-                )
+                insert(TaskQueue).values(type="batch_analyze", status="success", total=0, done=0, result=None)
             )
             await db.execute(
                 insert(TaskQueue).values(

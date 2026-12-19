@@ -11,7 +11,6 @@
 """
 
 import asyncio
-import hashlib
 import json
 import re
 import time
@@ -31,6 +30,7 @@ from app.services.ai_parser import (
     parse_analysis_response,
 )
 from app.services.ai_service.common import _read_image_base64, logger
+from app.services.model_prompt import prompt_version as _prompt_version
 from app.services.ai_tag_saver import (
     clear_ai_tags,
     color_prefixes_for_db,
@@ -45,9 +45,7 @@ from app.services.model_prompt import get_model_prompt
 from app.services.tag_service import get_or_create_tag
 
 
-_ANALYSIS_TASK_ID: ContextVar[int | None] = ContextVar(
-    "analysis_task_id", default=None
-)
+_ANALYSIS_TASK_ID: ContextVar[int | None] = ContextVar("analysis_task_id", default=None)
 
 
 def set_analysis_task_id(task_id: int | None) -> Token[int | None]:
@@ -145,17 +143,6 @@ async def write_unavailable_log(
         return False
 
 
-def _prompt_version(prompt: str) -> str:
-    """计算 Prompt 的内容版本（SHA-256 前 8 位），用于追溯分析所用 Prompt。
-
-    prompt 为空时返回空串，不能写 sha256("") 的假版本；否则质量看板会把
-    「还没拿到 prompt 就失败」的日志聚成一个独立版本。
-    """
-    if not prompt:
-        return ""
-    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:8]
-
-
 async def _call_ollama_vision(
     image_data: str,
     prompt: str,
@@ -228,9 +215,7 @@ async def _call_ollama_vision(
                     except Exception as exc:
                         logger.debug("_call_ollama_vision: 忽略异常（预期降级）：%s", exc)
                     # 400 + 上下文相关错误：图片 token 超过当前窗口，若还有更大窗口则继续重试
-                    if status == 400 and (
-                        "context" in detail.lower() or "window" in detail.lower()
-                    ):
+                    if status == 400 and ("context" in detail.lower() or "window" in detail.lower()):
                         ctx_too_small = True
                         logger.warning(
                             "图片超出上下文窗口 (num_ctx=%s)，加倍窗口重试: %s",
@@ -238,9 +223,7 @@ async def _call_ollama_vision(
                             inspiration_id,
                         )
                         break
-                    raise RuntimeError(
-                        _http_error_message(status, detail, file_size_mb, model_name)
-                    ) from e
+                    raise RuntimeError(_http_error_message(status, detail, file_size_mb, model_name)) from e
                 except httpx.TimeoutException:
                     raise RuntimeError(
                         f"AI 模型响应超时 ({model_cfg['timeout']} 秒，模型 {model_name})，"
@@ -332,9 +315,7 @@ async def _parse_and_save_tags(
         else:
             # 不应用模式：只确保标签在标签表中存在（快照按 tag_id 引用），
             # 不写入 inspiration_tags 关联，素材标签保持不变
-            name_categories = {
-                name: category for name, category, _conf in extracted_tags
-            }
+            name_categories = {name: category for name, category, _conf in extracted_tags}
             for name, category in name_categories.items():
                 await get_or_create_tag(db, name, category, "ai_generated")
             tag_count = len(name_categories)
@@ -409,9 +390,7 @@ def _aggregate_video_dominant_colors(frame_colors: list[list[str]]) -> list[str]
     return ranked[:3]
 
 
-async def _set_dominant_colors(
-    db: AsyncSession, inspiration_id: str, colors: list[str]
-) -> None:
+async def _set_dominant_colors(db: AsyncSession, inspiration_id: str, colors: list[str]) -> None:
     """把已清洗的主色（最多 3 个）写入素材字段；空列表跳过。"""
     if not colors:
         return
@@ -427,9 +406,7 @@ async def _set_dominant_colors(
     await db.flush()
 
 
-async def _update_dominant_colors(
-    db: AsyncSession, inspiration_id: str, tags_data: dict
-) -> None:
+async def _update_dominant_colors(db: AsyncSession, inspiration_id: str, tags_data: dict) -> None:
     """更新素材的主色调字段（只接受 #RRGGBB，清理注释与括号描述）。
 
     不能把模型输出的 "N/A"、"米白色" 等任意字符串写进 dominant_colors：
@@ -487,9 +464,7 @@ async def _write_analysis_log(
             model_version=used_model,
             raw_response=raw_response,
             frame_details=(
-                json.dumps(frame_details, ensure_ascii=False)
-                if frame_details is not None
-                else None
+                json.dumps(frame_details, ensure_ascii=False) if frame_details is not None else None
             ),
             processing_time_ms=processing_time,
             error=normalized_error,
@@ -511,9 +486,7 @@ async def _write_analysis_log(
                 actual_name = await normalize_tag_name_async(db, name)
                 name_map[name] = actual_name
                 conf_map[actual_name] = max(conf_map.get(actual_name, 0.0), conf)
-            tag_ids = await resolve_tag_ids(
-                db, list(dict.fromkeys(name_map.values()))
-            )
+            tag_ids = await resolve_tag_ids(db, list(dict.fromkeys(name_map.values())))
             for actual_name, tag_id in tag_ids.items():
                 db.add(
                     AIAnalysisTag(
@@ -558,9 +531,7 @@ async def _verify_frame_tags(
     try:
         from app.services.ai_service.sock_verify import maybe_verify_socks
 
-        tags_data = await maybe_verify_socks(
-            file_path, tags_data, model_cfg, used_model, inspiration_id
-        )
+        tags_data = await maybe_verify_socks(file_path, tags_data, model_cfg, used_model, inspiration_id)
     except Exception as verify_err:
         logger.exception(
             "袜类二次验证异常，沿用第一轮结果 %s: %s",
@@ -647,9 +618,7 @@ async def analyze_image_detail(
         # 「模型判定没有穿搭内容」，否则下游会物理删除图片。
         empty_payload = bool(tags_data) and is_empty_tag_payload(tags_data)
         if tags_data:
-            tags_data = await _verify_frame_tags(
-                file_path, tags_data, model_cfg, used_model, inspiration_id
-            )
+            tags_data = await _verify_frame_tags(file_path, tags_data, model_cfg, used_model, inspiration_id)
 
         # 解析分析结果并保存标签（tags_data 已预解析，二次验证结果在此生效）
         tags_data, extracted_tags, error_msg = await _parse_and_save_tags(
@@ -681,10 +650,7 @@ async def analyze_image_detail(
 
                 await rebuild_inspiration_vectors(db, inspiration_id)
             except Exception as vec_err:
-                logger.warning(
-                    f"分析完成后重建向量失败（忽略，不影响分析结果）"
-                    f"{inspiration_id}: {vec_err}"
-                )
+                logger.warning(f"分析完成后重建向量失败（忽略，不影响分析结果）{inspiration_id}: {vec_err}")
                 # 主事务已提交；此处回滚只清理向量重建留下的脏会话状态，
                 # 否则 finally 里写分析日志会撞 PendingRollbackError。
                 try:
@@ -836,9 +802,7 @@ def _merge_video_frame_tags(
             continue
         average_conf = sum(frame_conf.values()) / support
         support_ratio = support / ok_frames
-        factor = _VIDEO_SUPPORT_CONFIDENCE_FLOOR + (
-            1.0 - _VIDEO_SUPPORT_CONFIDENCE_FLOOR
-        ) * support_ratio
+        factor = _VIDEO_SUPPORT_CONFIDENCE_FLOOR + (1.0 - _VIDEO_SUPPORT_CONFIDENCE_FLOOR) * support_ratio
         confidence = round(max(0.0, min(1.0, average_conf * factor)), 4)
         category_scores: dict[str, float] = entry["categories"]
         category = max(category_scores.items(), key=lambda item: item[1])[0]
@@ -853,9 +817,7 @@ def _merge_video_frame_tags(
         }
         if len(category_scores) > 1:
             # 跨帧类别冲突：保留加权票数供排查（平票时 dict 顺序保留先出现类别）
-            detail["category_votes"] = {
-                key: round(value, 4) for key, value in category_scores.items()
-            }
+            detail["category_votes"] = {key: round(value, 4) for key, value in category_scores.items()}
             logger.info(
                 "视频标签类别冲突: 标签=%s 命中帧=%s 票数=%s → 采用=%s",
                 name,
@@ -887,11 +849,7 @@ def _derive_video_outfit_change(
     """
     raw_frames: list[tuple[int, set[str]]] = []
     for frame_idx, tags in frame_tags:
-        tokens = {
-            name
-            for name, category, _confidence in tags
-            if category == "item_type" and name
-        }
+        tokens = {name for name, category, _confidence in tags if category == "item_type" and name}
         if tokens:
             raw_frames.append((frame_idx, tokens))
     rich_frames = [entry for entry in raw_frames if len(entry[1]) >= 2]
@@ -1127,44 +1085,52 @@ async def analyze_video_detail(
             try:
                 image_data, file_size_mb = await _read_image_base64(frame_rel)
                 raw_response = await _call_ollama_vision(
-                    image_data, video_prompt, model_cfg, file_size_mb,
-                    f"{inspiration_id}#f{idx}", used_model,
+                    image_data,
+                    video_prompt,
+                    model_cfg,
+                    file_size_mb,
+                    f"{inspiration_id}#f{idx}",
+                    used_model,
                 )
                 tags_data = parse_analysis_response(raw_response)
                 if not tags_data:
                     frame_errors.append(f"第 {idx} 帧: AI 响应无法解析为 JSON")
-                    frame_entries.append({
-                        "frame_index": idx,
-                        "frame_path": frame_rel,
-                        "success": False,
-                        "error": "AI 响应无法解析为 JSON",
-                    })
+                    frame_entries.append(
+                        {
+                            "frame_index": idx,
+                            "frame_path": frame_rel,
+                            "success": False,
+                            "error": "AI 响应无法解析为 JSON",
+                        }
+                    )
                     logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧解析失败 {inspiration_id}")
                     continue
                 ok_frames += 1
                 raw_parts.append(f"[帧 {idx}] {raw_response}")
-                frame_entries.append({
-                    "frame_index": idx,
-                    "frame_path": frame_rel,
-                    "success": True,
-                    "error": None,
-                })
+                frame_entries.append(
+                    {
+                        "frame_index": idx,
+                        "frame_path": frame_rel,
+                        "success": True,
+                        "error": None,
+                    }
+                )
                 # 二次验证延后到全部帧解析完成：按风险分组只验证代表帧（避免逐帧调用
                 # 与帧间结论不一致），且 raw_parts 始终保留模型原始输出。
                 frame_records.append((idx, frame_rel, tags_data))
             except Exception as e:
                 frame_errors.append(f"第 {idx} 帧: {e}")
-                frame_entries.append({
-                    "frame_index": idx,
-                    "frame_path": frame_rel,
-                    "success": False,
-                    "error": str(e),
-                })
+                frame_entries.append(
+                    {
+                        "frame_index": idx,
+                        "frame_path": frame_rel,
+                        "success": False,
+                        "error": str(e),
+                    }
+                )
                 logger.warning(f"视频第 {idx}/{len(frame_paths)} 帧分析失败 {inspiration_id}: {e}")
 
-        verified_frames = await _verify_video_frame_tags(
-            frame_records, model_cfg, used_model, inspiration_id
-        )
+        verified_frames = await _verify_video_frame_tags(frame_records, model_cfg, used_model, inspiration_id)
         tags_data_list = [data for _idx, _path, data in verified_frames]
         frame_tag_batches = [
             (idx, list(iter_extracted_tags(data, color_prefixes=color_prefixes)))
@@ -1191,9 +1157,7 @@ async def analyze_video_detail(
             frame_tags: list[dict[str, Any]] = []
             if isinstance(data, dict):
                 deduped: dict[str, tuple[str, float]] = {}
-                for name, category, confidence in iter_extracted_tags(
-                    data, color_prefixes=color_prefixes
-                ):
+                for name, category, confidence in iter_extracted_tags(data, color_prefixes=color_prefixes):
                     previous = deduped.get(name)
                     if previous is None or confidence > previous[1]:
                         deduped[name] = (category, float(confidence))
@@ -1205,20 +1169,18 @@ async def analyze_video_detail(
                     }
                     for name, (category, confidence) in deduped.items()
                 ]
-            timestamp = (
-                frame_timestamps[idx - 1]
-                if 0 <= idx - 1 < len(frame_timestamps)
-                else None
+            timestamp = frame_timestamps[idx - 1] if 0 <= idx - 1 < len(frame_timestamps) else None
+            snapshot_frames.append(
+                {
+                    "frame_index": idx,
+                    "frame_path": entry["frame_path"],
+                    "frame_name": Path(entry["frame_path"]).name,
+                    "timestamp_seconds": timestamp,
+                    "success": bool(entry["success"] and isinstance(data, dict)),
+                    "error": entry["error"],
+                    "tags": frame_tags,
+                }
             )
-            snapshot_frames.append({
-                "frame_index": idx,
-                "frame_path": entry["frame_path"],
-                "frame_name": Path(entry["frame_path"]).name,
-                "timestamp_seconds": timestamp,
-                "success": bool(entry["success"] and isinstance(data, dict)),
-                "error": entry["error"],
-                "tags": frame_tags,
-            })
         video_frame_snapshot = {
             "version": 1,
             "duration_seconds": video_duration,
@@ -1256,9 +1218,7 @@ async def analyze_video_detail(
                 "outfit_change": outfit_change_label,
                 "tags": tag_merge_details,
             }
-            raw_parts.append(
-                "[融合摘要] " + json.dumps(merge_summary, ensure_ascii=False)
-            )
+            raw_parts.append("[融合摘要] " + json.dumps(merge_summary, ensure_ascii=False))
 
         # 判定整体成败：至少一帧解析出结果即视为成功。
         # 「帧都解析成功但一条标签都没有」= 模型判定没有穿搭内容（短视频的封面帧、
@@ -1389,9 +1349,7 @@ async def analyze_video(
     return bool(outcome)
 
 
-def _http_error_message(
-    status: int, detail: str, file_size_mb: float, model_name: str | None = None
-) -> str:
+def _http_error_message(status: int, detail: str, file_size_mb: float, model_name: str | None = None) -> str:
     """将 Ollama HTTP 错误转为人可读的中文消息。"""
     used_model = model_name or settings.ollama_vision_model
     if status == 400:

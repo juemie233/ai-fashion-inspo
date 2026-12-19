@@ -16,6 +16,15 @@ import time
 from urllib.parse import quote
 
 
+from .xhs_note_parsing import (
+    XHS_NOTE_PATH_HINTS as XHS_NOTE_PATH_HINTS,
+    _card_cover_url as _card_cover_url,
+    _read_video_state,
+    canonical_note_url,
+    extract_image_pairs_from_cards,
+    extract_note_refs_from_cards,
+    note_id_of,
+)
 from .scraper_common import (
     SORT_LABELS,
     _rdsleep,
@@ -30,7 +39,7 @@ from .scraper_common import (
 from .scraper_download import download_batch, download_videos, _HASHTAG_SAVED_COUNT
 from .scraper_xhs_api import (
     XhsApiScraper,
-    note_ref_of,
+    note_ref_of as note_ref_of,
     note_url_of,
     try_fetch_blogger_notes,
     xhs_api_available,
@@ -41,102 +50,10 @@ from .scraper_xhs_api import (
 #  小红书 URL 归一化（分页去重的基础）
 # ═══════════════════════════════════════════════════════════════
 
-"""笔记详情路径特征：只认这两类；用户主页 / 搜索词 / 话题页都不是笔记。
-
-对应 MediaCrawler 里按 model_type 过滤「相关搜索 / 热搜」卡片的做法：
-DOM 侧的等价物就是「链接不是笔记详情路径」一律不作为笔记处理。
-"""
-XHS_NOTE_PATH_HINTS = ("/explore/", "/discovery/item/")
-
-
-def canonical_note_url(href: str) -> str:
-    """卡片 href → 笔记详情 URL；非笔记链接返回空串。
-
-    保留 query：详情页必须带 xsec_token / xsec_source 才能打开，
-    因此这里只补全协议与域名，是否重复交给 :func:`note_id_of` 判定。
-
-    Args:
-        href: 卡片内 <a> 的 href（可能是相对路径）。
-
-    Returns:
-        绝对 URL；非笔记链接返回空串。
-    """
-    href = clean_media_url(href)
-    if not href:
-        return ""
-    url = (
-        href
-        if href.startswith("http")
-        else f"https://www.xiaohongshu.com{href}"
-    )
-    path = url.split("?", 1)[0]
-    if not any(hint in path for hint in XHS_NOTE_PATH_HINTS):
-        return ""
-    return url
-
-
-def note_id_of(note_url: str) -> str:
-    """从笔记 URL 取平台笔记 ID（去 query 后的末段）。
-
-    卡片 href 带 xsec_token，同一篇笔记在不同轮次 / 不同位置拿到的 token
-    可能不同——按原始 URL 串去重会把同一篇笔记重复采集、重复下载
-    （这正是 MediaCrawler 用 note_id + cursor 做分页幂等的理由）。
-
-    Args:
-        note_url: 笔记 URL（可带 query）。
-
-    Returns:
-        笔记 ID；无法解析时返回空串。
-    """
-    path = (note_url or "").split("?", 1)[0].rstrip("/")
-    return path.split("/")[-1] if path else ""
-
 
 # ═══════════════════════════════════════════════════════════════
 #  小红书详情页内容提取
 # ═══════════════════════════════════════════════════════════════
-
-
-def _read_video_state(page) -> dict:
-    """从详情页 window.__INITIAL_STATE__ 读取视频原片 key 与水印流地址。
-
-    DOM 里的 `<video src>` 是**带水印**的流；无水印原片的 key 只存在于页面
-    状态里。页面状态含 JS 字面量 undefined（不是合法 JSON），所以在页面上下文
-    内求值并只回传需要的字段——既避开「字符串替换 undefined 再 json.loads」
-    的脆弱做法，也不用把整个 state 序列化到 Python。
-
-    Args:
-        page: Playwright 页面对象。
-
-    Returns:
-        {"originKey": str, "masters": [str, ...]}；解析失败返回空字典。
-    """
-    try:
-        state = page.evaluate(
-            """() => {
-                try {
-                    const s = window.__INITIAL_STATE__;
-                    const noteNode = (s && s.note) || {};
-                    const map = noteNode.noteDetailMap || noteNode.note_detail_map || {};
-                    const first = Object.values(map)[0] || {};
-                    const note = first.note || first;
-                    const video = (note && note.video) || {};
-                    const consumer = video.consumer || {};
-                    const h264 = (((video.media || {}).stream) || {}).h264 || [];
-                    return {
-                        originKey: consumer.originVideoKey || consumer.origin_video_key || '',
-                        masters: Array.isArray(h264)
-                            ? h264.map(x => (x && (x.masterUrl || x.master_url)) || '').filter(Boolean)
-                            : [],
-                    };
-                } catch (e) {
-                    return null;
-                }
-            }"""
-        )
-    except Exception:
-        return {}
-    return state if isinstance(state, dict) else {}
 
 
 def extract_note_detail(page, note_url: str) -> dict:
@@ -193,9 +110,7 @@ def extract_note_detail(page, note_url: str) -> dict:
 
     seen_imgs: set[str] = set()
     for img in img_elements:
-        src = clean_media_url(
-            img.get_attribute("src") or img.get_attribute("data-src") or ""
-        )
+        src = clean_media_url(img.get_attribute("src") or img.get_attribute("data-src") or "")
         if not src or not is_content_image(src) or src in seen_imgs:
             continue
         seen_imgs.add(src)
@@ -282,9 +197,7 @@ def collect_blogger_note_urls(
     raise_if_xhs_blocked(page, profile_url)
 
     try:
-        page.wait_for_selector(
-            "section.note-item, a[href*='/explore/']", timeout=15000
-        )
+        page.wait_for_selector("section.note-item, a[href*='/explore/']", timeout=15000)
     except Exception:
         pass
 
@@ -324,101 +237,6 @@ def collect_blogger_note_urls(
 # ═══════════════════════════════════════════════════════════════
 #  小红书搜索模式
 # ═══════════════════════════════════════════════════════════════
-
-
-def extract_image_pairs_from_cards(
-    cards,
-    need_pairs: int,
-    seen_urls: set[str],
-    seen_note_ids: set[str],
-    counters: dict,
-) -> list[tuple[str, str]]:
-    """从笔记卡片提取 (笔记 URL, 图片 CDN URL)，带分页幂等与超额截断。
-
-    对齐 MediaCrawler 的分页状态机实践——分页/滚动过程中重叠部分必须对
-    「同一实体的不同表示」做归一化去重（其 API 侧是 note_id + cursor，
-    DOM 侧则是去 xsec_token 后的笔记 ID）：
-
-    - 非笔记卡片过滤：相关搜索 / 热搜 / 用户卡片没有笔记详情路径，直接跳过
-    - note_id 幂等：同一篇笔记不同 token 只处理一次（seen_note_ids）
-    - 图片 URL 幂等：滚动重叠区域的同图只取一次（seen_urls）
-    - 超额截断：够 need_pairs 张即停，不把整页图片全拉下来
-
-    counters 为调用方传入的计数器字典（原地累加，用于漏斗日志）：
-    non_note / dup_note / without_img / with_img / small / icon / dup_img。
-
-    Args:
-        cards: 卡片元素列表。
-        need_pairs: 需要的图片数量上限（超额截断）。
-        seen_urls: 已采集的图片 URL 集合（跨轮次复用）。
-        seen_note_ids: 已采集的笔记 ID 集合（跨轮次复用）。
-        counters: 漏斗计数器（原地修改）。
-
-    Returns:
-        (笔记 URL, 图片 URL) 列表。
-    """
-    pairs: list[tuple[str, str]] = []
-
-    def _bump(key: str) -> None:
-        counters[key] = counters.get(key, 0) + 1
-
-    for card in cards:
-        if len(pairs) >= need_pairs:
-            break
-        try:
-            link_el = card.query_selector("a")
-            href = (link_el.get_attribute("href") if link_el else "") or ""
-            note_url = canonical_note_url(href)
-            if not note_url:
-                _bump("non_note")
-                continue
-            note_id = note_id_of(note_url)
-            if note_id in seen_note_ids:
-                _bump("dup_note")
-                continue
-            # 立即登记已见（无图片的卡片同样登记）：滚动到新内容时会重扫整页
-            # 卡片，不立刻登记会让「无图卡片」在每轮被重复计数
-            seen_note_ids.add(note_id)
-
-            # 从每张卡片中提取所有图片（轮播帖含多图）
-            imgs = card.query_selector_all("img")
-            if not imgs:
-                _bump("without_img")
-                continue
-            _bump("with_img")
-
-            for img in imgs:
-                src = (
-                    img.get_attribute("src")
-                    or img.get_attribute("data-src")
-                    or ""
-                )
-                if not src or not src.startswith("http"):
-                    continue
-                # 过滤图标类 URL
-                if any(
-                    k in src.lower()
-                    for k in ("icon", "avatar", "logo", "favicon", "emoji")
-                ):
-                    _bump("icon")
-                    continue
-                # 过滤小尺寸（< 100px 任意边）
-                w = img.get_attribute("width") or ""
-                h = img.get_attribute("height") or ""
-                try:
-                    if w and h and (int(w) < 100 or int(h) < 100):
-                        _bump("small")
-                        continue
-                except ValueError:
-                    pass
-                if src in seen_urls:
-                    _bump("dup_img")
-                    continue
-                seen_urls.add(src)
-                pairs.append((note_url, src))
-        except Exception:
-            continue
-    return pairs
 
 
 def search_xiaohongshu(
@@ -525,16 +343,11 @@ def search_xiaohongshu(
         # 卡片数未增长（懒加载到底）→ 不再重复解析整页，直接收尾。
         # 判断前置到解析之前：否则每轮重扫都会把已处理的卡片再计一次数
         if no_new_count >= CONSECUTIVE_NO_NEW:
-            print(
-                f"  连续 {CONSECUTIVE_NO_NEW} 次无新内容，页面已到底"
-                f"（{cards_now} 卡片）"
-            )
+            print(f"  连续 {CONSECUTIVE_NO_NEW} 次无新内容，页面已到底（{cards_now} 卡片）")
             break
 
         # 本轮增量提取（只取尚未处理过的笔记/图片）
-        new_pairs = extract_image_pairs_from_cards(
-            cards, need_count * 2, seen, seen_note_ids, counters
-        )
+        new_pairs = extract_image_pairs_from_cards(cards, need_count * 2, seen, seen_note_ids, counters)
         if new_pairs:
             extracted_total += len(new_pairs)
             batch_count += 1
@@ -546,18 +359,12 @@ def search_xiaohongshu(
 
         # 回调模式：已入库足够即停，少滚少触风控
         if on_batch is not None and batch_added >= need_count:
-            print(
-                f"  滚动 {scroll_i + 1} 次后已入库 {batch_added} 张"
-                f"（目标 {need_count}），停止滚动"
-            )
+            print(f"  滚动 {scroll_i + 1} 次后已入库 {batch_added} 张（目标 {need_count}），停止滚动")
             break
 
         # 无回调模式沿用原策略：卡片够用即停
         if on_batch is None and cards_now >= target_cards:
-            print(
-                f"  滚动 {scroll_i + 1} 次后已获取 {cards_now} 个卡片"
-                f"（目标 {target_cards}），停止滚动"
-            )
+            print(f"  滚动 {scroll_i + 1} 次后已获取 {cards_now} 个卡片（目标 {target_cards}），停止滚动")
             break
 
     # ── 漏斗日志 ──
@@ -600,91 +407,6 @@ def search_xiaohongshu(
 # ═══════════════════════════════════════════════════════════════
 #  小红书搜索模式：卡片 → 笔记引用 → 站内接口详情
 # ═══════════════════════════════════════════════════════════════
-
-
-def _card_cover_url(card, counters: dict) -> str:
-    """取卡片首张可用内容图（封面），同时累计图标/小图过滤计数。"""
-    try:
-        imgs = card.query_selector_all("img")
-    except Exception:
-        return ""
-    for img in imgs:
-        try:
-            src = img.get_attribute("src") or img.get_attribute("data-src") or ""
-        except Exception:
-            continue
-        if not src or not src.startswith("http"):
-            continue
-        if any(k in src.lower() for k in ("icon", "avatar", "logo", "favicon", "emoji")):
-            counters["icon"] = counters.get("icon", 0) + 1
-            continue
-        w = img.get_attribute("width") or ""
-        h = img.get_attribute("height") or ""
-        try:
-            if w and h and (int(w) < 100 or int(h) < 100):
-                counters["small"] = counters.get("small", 0) + 1
-                continue
-        except ValueError:
-            pass
-        return src
-    return ""
-
-
-def extract_note_refs_from_cards(
-    cards,
-    max_notes: int,
-    seen_note_ids: set[str],
-    counters: dict,
-) -> list[dict]:
-    """从搜索卡片提取笔记引用（note_id / xsec_token / xsec_source / 封面）。
-
-    搜索卡片只渲染封面，详情页才有多图与视频；这里只负责拿到可用于
-    ``XhsApiScraper.note_detail`` 的引用，并把封面作为详情失败时的兜底。
-    按 note_id 去重，保留首次出现的 token。
-    """
-    refs: list[dict] = []
-
-    def _bump(key: str) -> None:
-        counters[key] = counters.get(key, 0) + 1
-
-    for card in cards:
-        if len(refs) >= max_notes:
-            break
-        try:
-            link_el = card.query_selector("a")
-            href = (link_el.get_attribute("href") if link_el else "") or ""
-            note_url = canonical_note_url(href)
-            if not note_url:
-                _bump("non_note")
-                continue
-            note_id = note_id_of(note_url)
-            if not note_id:
-                _bump("non_note")
-                continue
-            if note_id in seen_note_ids:
-                _bump("dup_note")
-                continue
-            seen_note_ids.add(note_id)
-
-            cover_url = _card_cover_url(card, counters)
-            if cover_url:
-                _bump("with_img")
-            else:
-                _bump("without_img")
-            _, xsec_token, xsec_source = note_ref_of(note_url)
-            refs.append(
-                {
-                    "note_url": note_url,
-                    "note_id": note_id,
-                    "xsec_token": xsec_token,
-                    "xsec_source": xsec_source,
-                    "cover_url": cover_url,
-                }
-            )
-        except Exception:
-            _bump("card_error")
-            continue
-    return refs
 
 
 def collect_xhs_search_note_refs(
@@ -898,10 +620,7 @@ def run_xhs_search_details(
                     api_failure_streak += 1
                     if api_failure_streak >= api_failure_threshold:
                         api_disabled = True
-                        print(
-                            f"  接口连续失败 {api_failure_streak} 篇，"
-                            "熔断为封面兜底，停止后续详情请求"
-                        )
+                        print(f"  接口连续失败 {api_failure_streak} 篇，熔断为封面兜底，停止后续详情请求")
 
             if not detail:
                 if cover_url:
@@ -1081,9 +800,7 @@ def run_blogger_mode(
         if puid:
             profile_url = f"https://www.xiaohongshu.com/user/profile/{puid}"
     if not profile_url:
-        raise RuntimeError(
-            "按博主采集缺少 profile_url / platform_user_id"
-        )
+        raise RuntimeError("按博主采集缺少 profile_url / platform_user_id")
 
     max_notes = int(config.get("max_notes", 50))
     # 全量历史模式：不按篇数截断，交给 blogger_notes 沿游标翻到底。
@@ -1127,9 +844,7 @@ def run_blogger_mode(
                 "小红书全量历史采集需要安装 xhshow 站内接口依赖，"
                 "当前只能回退到 Playwright（不支持无篇数上限的全历史拉取）"
             )
-        note_urls = collect_blogger_note_urls(
-            page, profile_url, max_notes, max_scrolls
-        )
+        note_urls = collect_blogger_note_urls(page, profile_url, max_notes, max_scrolls)
         print(f"  收集到 {len(note_urls)} 篇笔记")
 
     def _close_api() -> None:
@@ -1146,10 +861,7 @@ def run_blogger_mode(
     meta_map: dict[str, dict] = {}
 
     for i, note_url in enumerate(note_urls, 1):
-        source_url = (
-            note_url_of({"note_id": note_id_of(note_url)})
-            or note_url.split("?", 1)[0]
-        )
+        source_url = note_url_of({"note_id": note_id_of(note_url)}) or note_url.split("?", 1)[0]
         if source_url in existing_source_urls:
             notes_log.append(
                 {
@@ -1185,10 +897,7 @@ def run_blogger_mode(
             time.sleep(detail_delay)
             continue
         except Exception as e:
-            print(
-                f"  [{i}/{len(note_urls)}] 详情页提取失败:"
-                f" {str(e)[:80]}"
-            )
+            print(f"  [{i}/{len(note_urls)}] 详情页提取失败: {str(e)[:80]}")
             notes_log.append({"note": note_url, "error": str(e)[:200]})
             time.sleep(detail_delay)
             continue
@@ -1225,10 +934,7 @@ def run_blogger_mode(
                 content_hash_set,
                 meta_map,
             )
-            print(
-                f"    图片 +{added}（跳过 已存在{sk_ex} MD5{sk_dup}"
-                f" HTTP{sk_h} 网络{sk_n}）"
-            )
+            print(f"    图片 +{added}（跳过 已存在{sk_ex} MD5{sk_dup} HTTP{sk_h} 网络{sk_n}）")
         # 视频下载入库（mp4 + ffmpeg 缩略图 + caption + 博主关联）
         v_added = 0
         if video_pairs:
@@ -1263,16 +969,11 @@ def run_blogger_mode(
         )
 
         # 详情页访问间隔（防风控，默认 2~4s 随机）
-        time.sleep(
-            random.uniform(
-                max(1.0, detail_delay - 1.0), detail_delay + 1.0
-            )
-        )
+        time.sleep(random.uniform(max(1.0, detail_delay - 1.0), detail_delay + 1.0))
 
     if _HASHTAG_SAVED_COUNT[0] > 0:
         print(
-            f"本次采集命中话题 {_HASHTAG_SAVED_COUNT[0]} 个"
-            f"（已存档 scraper_hashtags，可用于定时采集关键词）"
+            f"本次采集命中话题 {_HASHTAG_SAVED_COUNT[0]} 个（已存档 scraper_hashtags，可用于定时采集关键词）"
         )
     _close_api()
     return items_found, items_added, notes_log

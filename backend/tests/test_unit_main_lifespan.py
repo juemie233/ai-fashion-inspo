@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
 from app import main as main_module
+from app import background_tasks as background_module
 from app.exceptions import (
     AppException,
     AuthenticationException,
@@ -94,9 +95,7 @@ def _request(headers: dict | None = None) -> Request:
             "raw_path": b"/api/x",
             "query_string": b"",
             "root_path": "",
-            "headers": [
-                (key.lower().encode(), value.encode()) for key, value in (headers or {}).items()
-            ],
+            "headers": [(key.lower().encode(), value.encode()) for key, value in (headers or {}).items()],
             "server": ("testserver", 80),
             "client": ("127.0.0.1", 1234),
         }
@@ -108,8 +107,10 @@ def _patch_lifespan_deps(monkeypatch, logs, calls: list[str], *, failures=frozen
 
     def _maybe(name):
         if name in failures:
+
             def _boom(*_a, **_k):
                 raise RuntimeError(f"{name} 失败")
+
             return _boom
         return None
 
@@ -140,17 +141,18 @@ def _patch_lifespan_deps(monkeypatch, logs, calls: list[str], *, failures=frozen
     if boom is not None:
         monkeypatch.setattr(ai_reset, "cleanup_expired_snapshots", boom)
     else:
-        monkeypatch.setattr(
-            ai_reset, "cleanup_expired_snapshots", lambda: calls.append("snapshot")
-        )
+        monkeypatch.setattr(ai_reset, "cleanup_expired_snapshots", lambda: calls.append("snapshot"))
 
     # 摘要回填
     boom = _maybe("backfill")
     if boom is not None:
+
         async def _backfill():
             raise RuntimeError("backfill 失败")
+
         monkeypatch.setattr(main_module, "_backfill_task_result_summaries", _backfill)
     else:
+
         async def _backfill():
             calls.append("backfill")
             return 5
@@ -161,9 +163,11 @@ def _patch_lifespan_deps(monkeypatch, logs, calls: list[str], *, failures=frozen
     import app.services.task_retention as retention
 
     if "prune" in failures:
+
         async def _prune():
             raise RuntimeError("prune 失败")
     else:
+
         async def _prune():
             calls.append("prune")
             return {"pruned": 2, "bytes": 3 * 1024 * 1024}
@@ -174,9 +178,11 @@ def _patch_lifespan_deps(monkeypatch, logs, calls: list[str], *, failures=frozen
     import app.services.generation_service as generation_service
 
     if "reconcile" in failures:
+
         async def _reconcile(_db):
             raise RuntimeError("reconcile 失败")
     else:
+
         async def _reconcile(_db):
             calls.append("reconcile")
             return {"reconciled": 1}
@@ -206,9 +212,11 @@ def _patch_lifespan_deps(monkeypatch, logs, calls: list[str], *, failures=frozen
     monkeypatch.setattr(collection_service, "ensure_root_collections", _ensure_roots)
 
     if "purge" in failures:
+
         async def _purge(_db, only_expired=True):
             raise RuntimeError("purge 失败")
     else:
+
         async def _purge(_db, only_expired=True):
             calls.append("purge")
             return {"deleted": 4}
@@ -290,7 +298,6 @@ class TestLifespan:
 
         assert any("安全警告" in line for line in logs.warnings)
 
-
     async def test_startup_runs_crop_temp_cleanup(self, monkeypatch):
         """lifespan 启动时调用裁剪临时文件兜底清理。"""
         logs = _FakeLogger()
@@ -328,7 +335,7 @@ class TestLifespan:
 class TestCropTempStartupHelper:
     async def test_helper_logs_removed_count(self, monkeypatch):
         logs = _FakeLogger()
-        monkeypatch.setattr(main_module, "logger", logs)
+        monkeypatch.setattr(background_module, "logger", logs)
         import app.services.image_cropping as crop
 
         monkeypatch.setattr(
@@ -348,7 +355,7 @@ class TestCropTempStartupHelper:
 
     async def test_helper_timeout_and_error_only_warn(self, monkeypatch):
         logs = _FakeLogger()
-        monkeypatch.setattr(main_module, "logger", logs)
+        monkeypatch.setattr(background_module, "logger", logs)
 
         async def _timeout_coro(*_args, **_kwargs):
             raise TimeoutError("模拟超时")
@@ -373,9 +380,7 @@ class TestRequestContextMiddleware:
         first = await main_module.request_context_middleware(_request(), _ok)
         assert len(first.headers["X-Request-ID"]) == 12
 
-        second = await main_module.request_context_middleware(
-            _request({"X-Request-ID": "abcdef123456"}), _ok
-        )
+        second = await main_module.request_context_middleware(_request({"X-Request-ID": "abcdef123456"}), _ok)
         assert second.headers["X-Request-ID"] == "abcdef123456"
 
     async def test_slow_request_warning_and_context_reset(self, monkeypatch):
@@ -406,21 +411,20 @@ class TestRequestContextMiddleware:
         response = await main_module.request_context_middleware(_request(), _boom)
 
         assert response.status_code == 500
-        assert response.body == b'{"detail":"\xe6\x9c\x8d\xe5\x8a\xa1\xe5\x99\xa8\xe5\x86\x85\xe9\x83\xa8\xe9\x94\x99\xe8\xaf\xaf"}'
+        assert (
+            response.body
+            == b'{"detail":"\xe6\x9c\x8d\xe5\x8a\xa1\xe5\x99\xa8\xe5\x86\x85\xe9\x83\xa8\xe9\x94\x99\xe8\xaf\xaf"}'
+        )
         assert response.headers["X-Request-ID"]
         assert any("未处理异常" in line for line in logs.errors)  # 堆栈日志带请求 ID
 
 
 class TestExceptionHandlers:
     async def test_business_exception_status_mapping(self):
-        mapped = await main_module.app_exception_handler(
-            None, NotFoundException("素材", "abc")
-        )
+        mapped = await main_module.app_exception_handler(None, NotFoundException("素材", "abc"))
         assert mapped.status_code == 404
 
-        validation = await main_module.app_exception_handler(
-            None, ValidationException("count", "参数错")
-        )
+        validation = await main_module.app_exception_handler(None, ValidationException("count", "参数错"))
         assert validation.status_code == 400
 
         auth = await main_module.app_exception_handler(None, AuthenticationException("未登录"))
@@ -439,7 +443,5 @@ class TestExceptionHandlers:
             await main_module._person_conflict_handler(None, PersonConflictError("dup"))
         ).status_code == 409
         assert (
-            await main_module._person_has_inspirations_handler(
-                None, PersonHasInspirationsError("has")
-            )
+            await main_module._person_has_inspirations_handler(None, PersonHasInspirationsError("has"))
         ).status_code == 400

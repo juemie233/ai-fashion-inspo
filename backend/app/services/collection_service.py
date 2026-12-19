@@ -28,12 +28,14 @@ from app.models.collection import (
     CollectionItem,
 )
 from app.models.inspiration import Inspiration, NOT_DELETED
-from app.models.tag import InspirationTag, Tag
 from app.services.inspiration_query import (
     build_filters_from_query_json,
     inspiration_load_options,
-    rating_sort_clauses,
-    rating_sort_filter,
+)
+from app.services.collection_content_query import (
+    COLLECTION_CONTENT_SORTS,
+    _apply_content_sort,
+    _content_filter_clauses,
 )
 import logging
 
@@ -52,10 +54,7 @@ def _load_query_json(collection: Collection) -> dict:
 
 def _is_manual_root(collection: Collection) -> bool:
     """是否「系统入库手动收藏」一级节点（只能自动同步，不能编辑/固化/删除）。"""
-    return (
-        collection.parent_id is None
-        and collection.name == MANUAL_ROOT_COLLECTION_NAME
-    )
+    return collection.parent_id is None and collection.name == MANUAL_ROOT_COLLECTION_NAME
 
 
 def _guard_manual_root(collection: Collection, action: str) -> None:
@@ -63,10 +62,7 @@ def _guard_manual_root(collection: Collection, action: str) -> None:
     if _is_manual_root(collection):
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"「{MANUAL_ROOT_COLLECTION_NAME}」是系统收藏根，"
-                f"会随收藏按钮自动同步，不允许{action}"
-            ),
+            detail=(f"「{MANUAL_ROOT_COLLECTION_NAME}」是系统收藏根，会随收藏按钮自动同步，不允许{action}"),
         )
 
 
@@ -83,9 +79,7 @@ def _smart_content_conditions(collection: Collection) -> list[ColumnElement[bool
     filters = build_filters_from_query_json(_load_query_json(collection))
     if not collection.semi_manual:
         return filters
-    member_ids = select(CollectionItem.inspiration_id).where(
-        CollectionItem.collection_id == collection.id
-    )
+    member_ids = select(CollectionItem.inspiration_id).where(CollectionItem.collection_id == collection.id)
     return [NOT_DELETED, or_(and_(*filters), Inspiration.id.in_(member_ids))]
 
 
@@ -135,17 +129,9 @@ async def evaluate_smart_collection(
     若静默按空条件求值，会把**全库素材**当成该合集内容返回（固化时尤其危险）。
     """
     if collection.query_json is None:
-        raise HTTPException(
-            status_code=400, detail="该合集是手动合集，不支持按条件求值"
-        )
-    query = _smart_base_query(collection).order_by(
-        Inspiration.created_at.desc(), Inspiration.id.desc()
-    )
-    total = (
-        await db.execute(
-            select(func.count()).select_from(query.subquery())
-        )
-    ).scalar() or 0
+        raise HTTPException(status_code=400, detail="该合集是手动合集，不支持按条件求值")
+    query = _smart_base_query(collection).order_by(Inspiration.created_at.desc(), Inspiration.id.desc())
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar() or 0
     if size is not None:
         query = query.offset((page - 1) * size).limit(size)
     result = await db.execute(query)
@@ -207,9 +193,7 @@ async def _require_materializable(collection: Collection, action: str = "该操�
         )
 
 
-async def _require_transferable(
-    db: AsyncSession, collection: Collection, *, role: str
-) -> None:
+async def _require_transferable(db: AsyncSession, collection: Collection, *, role: str) -> None:
     """校验「可参与移动/复制/合并的普通手动合集」。
 
     P1 口径（2026-11-19）：只允许**用户自建手动合集**参与：
@@ -233,9 +217,7 @@ async def _child_count(db: AsyncSession, collection_id: int) -> int:
     return int(
         (
             await db.execute(
-                select(func.count())
-                .select_from(Collection)
-                .where(Collection.parent_id == collection_id)
+                select(func.count()).select_from(Collection).where(Collection.parent_id == collection_id)
             )
         ).scalar()
         or 0
@@ -267,10 +249,7 @@ async def _require_container(db: AsyncSession, collection: Collection) -> None:
     if await _child_count(db, collection.id) > 0:
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"「{collection.name}」下面已经有子收藏夹，它是分类节点，"
-                "素材请放进子收藏夹"
-            ),
+            detail=(f"「{collection.name}」下面已经有子收藏夹，它是分类节点，素材请放进子收藏夹"),
         )
 
 
@@ -308,7 +287,6 @@ async def _validate_parent(db: AsyncSession, parent_id: int | None) -> Collectio
     return parent
 
 
-
 # ── 序列化 ──
 
 
@@ -343,9 +321,7 @@ async def collection_to_dict(db: AsyncSession, collection: Collection) -> dict:
     cover_id, cover_thumbnail = await _resolve_cover(db, collection)
     child_count = (
         await db.execute(
-            select(func.count())
-            .select_from(Collection)
-            .where(Collection.parent_id == collection.id)
+            select(func.count()).select_from(Collection).where(Collection.parent_id == collection.id)
         )
     ).scalar() or 0
     return {
@@ -367,9 +343,7 @@ async def collection_to_dict(db: AsyncSession, collection: Collection) -> dict:
     }
 
 
-async def _resolve_cover(
-    db: AsyncSession, collection: Collection
-) -> tuple[str | None, str | None]:
+async def _resolve_cover(db: AsyncSession, collection: Collection) -> tuple[str | None, str | None]:
     """解析合集封面，返回（封面素材 ID, 封面缩略图路径）。"""
     if collection.cover_inspiration_id:
         cover = await db.get(Inspiration, collection.cover_inspiration_id)
@@ -379,26 +353,35 @@ async def _resolve_cover(
     if collection.query_json is None:
         # 手动合集：取「加入最早」的未删除成员
         row = (
-            await db.execute(
-                select(Inspiration)
-                .join(CollectionItem, CollectionItem.inspiration_id == Inspiration.id)
-                .where(
-                    CollectionItem.collection_id == collection.id,
-                    NOT_DELETED,
+            (
+                await db.execute(
+                    select(Inspiration)
+                    .join(CollectionItem, CollectionItem.inspiration_id == Inspiration.id)
+                    .where(
+                        CollectionItem.collection_id == collection.id,
+                        NOT_DELETED,
+                    )
+                    .order_by(CollectionItem.added_at.asc(), CollectionItem.position.asc())
+                    .limit(1)
                 )
-                .order_by(CollectionItem.added_at.asc(), CollectionItem.position.asc())
-                .limit(1)
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
     else:
         # 智能合集：取动态求值结果第一张（limit 1，不做全量求值）
         row = (
-            await db.execute(
-                _smart_base_query(collection)
-                .order_by(Inspiration.created_at.desc(), Inspiration.id.desc())
-                .limit(1)
+            (
+                await db.execute(
+                    _smart_base_query(collection)
+                    .order_by(Inspiration.created_at.desc(), Inspiration.id.desc())
+                    .limit(1)
+                )
             )
-        ).unique().scalars().first()
+            .unique()
+            .scalars()
+            .first()
+        )
     if row:
         return row.id, row.thumbnail_path
     return None, None
@@ -469,9 +452,7 @@ async def _batch_serialize(db: AsyncSession, collections: list[Collection]) -> l
             .subquery()
         )
         rows = await db.execute(select(ranked).where(ranked.c.rn == 1))
-        auto_covers = {
-            int(cid): (str(insp_id), thumb) for cid, insp_id, thumb, _rn in rows.all()
-        }
+        auto_covers = {int(cid): (str(insp_id), thumb) for cid, insp_id, thumb, _rn in rows.all()}
 
     # 4) 逐个组装（只有智能合集的动态封面仍需单独求值）
     # 子节点数先按 parent_id 聚合一次（O(n)）：原先在循环里
@@ -516,9 +497,7 @@ async def list_collections(db: AsyncSession) -> list[dict]:
     返回**扁平**列表（含 parent_id），排序已保证「父在前、子紧随」——前端只需按
     parent_id 分组即可渲染两级，无需自己排序。子合集不会单独出现在别处。
     """
-    result = await db.execute(
-        select(Collection).order_by(Collection.position.asc(), Collection.id.asc())
-    )
+    result = await db.execute(select(Collection).order_by(Collection.position.asc(), Collection.id.asc()))
     collections = list(result.scalars().all())
     roots = [c for c in collections if c.parent_id is None]
     children: dict[int, list[Collection]] = {}
@@ -592,9 +571,7 @@ async def _ensure_one(
     from sqlalchemy.exc import IntegrityError
 
     def _lookup():
-        return select(Collection.id).where(
-            Collection.name == name, Collection.parent_id.is_(None)
-        )
+        return select(Collection.id).where(Collection.name == name, Collection.parent_id.is_(None))
 
     existing = (await db.execute(_lookup())).scalar()
     if existing is not None:
@@ -605,9 +582,7 @@ async def _ensure_one(
         name=name,
         description=description,
         position=(max_position or 0) + 1,
-        query_json=(
-            json.dumps(query_json, ensure_ascii=False) if query_json is not None else None
-        ),
+        query_json=(json.dumps(query_json, ensure_ascii=False) if query_json is not None else None),
         parent_id=None,
         auto_source=auto_source,
     )
@@ -676,9 +651,7 @@ async def create_collection(
         name=name,
         description=description,
         position=(max_position or 0) + 1,
-        query_json=(
-            json.dumps(query_json, ensure_ascii=False) if query_json is not None else None
-        ),
+        query_json=(json.dumps(query_json, ensure_ascii=False) if query_json is not None else None),
         parent_id=parent_id,
         auto_source=auto_source,
     )
@@ -686,7 +659,6 @@ async def create_collection(
     await db.commit()
     await db.refresh(collection)
     return await collection_to_dict(db, collection)
-
 
 
 async def update_collection(
@@ -740,9 +712,7 @@ async def update_collection(
     # 这里由路由层约定：query_json 仅在显式提供时更新（见路由模块）
     if query_json is not None:
         if collection.query_json is None:
-            raise HTTPException(
-                status_code=400, detail="手动合集不支持更新筛选条件"
-            )
+            raise HTTPException(status_code=400, detail="手动合集不支持更新筛选条件")
         collection.query_json = json.dumps(query_json, ensure_ascii=False)
 
     await db.commit()
@@ -760,8 +730,8 @@ async def delete_collection(db: AsyncSession, collection_id: int) -> None:
     collection = await get_collection(db, collection_id)
     _guard_manual_root(collection, "删除")
     children = (
-        await db.execute(select(Collection).where(Collection.parent_id == collection_id))
-    ).scalars().all()
+        (await db.execute(select(Collection).where(Collection.parent_id == collection_id))).scalars().all()
+    )
     for child in children:
         await db.delete(child)
     await db.delete(collection)
@@ -807,12 +777,16 @@ async def add_inspirations(
     # （见 _manual_content_query），若把垃圾桶素材加进来，会产生「有成员行但
     # 合集里看不到、计数也是 0」的幽灵成员；恢复素材后它又会突然冒出来。
     existing = (
-        await db.execute(
-            select(Inspiration.id).where(
-                Inspiration.id.in_(ordered_ids), Inspiration.deleted_at.is_(None)
+        (
+            await db.execute(
+                select(Inspiration.id).where(
+                    Inspiration.id.in_(ordered_ids), Inspiration.deleted_at.is_(None)
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     not_found = len(ordered_ids) - len(existing)
 
     # 过滤已加入的成员
@@ -824,15 +798,15 @@ async def add_inspirations(
                     CollectionItem.inspiration_id.in_(existing),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     to_add = [i for i in existing if i not in existing_members]
 
     max_position = (
         await db.execute(
-            select(func.max(CollectionItem.position)).where(
-                CollectionItem.collection_id == collection.id
-            )
+            select(func.max(CollectionItem.position)).where(CollectionItem.collection_id == collection.id)
         )
     ).scalar() or 0
     for offset, insp_id in enumerate(to_add, start=1):
@@ -914,9 +888,7 @@ async def require_expandable(db: AsyncSession, collection_id: int) -> Collection
     return collection
 
 
-async def expand_collection(
-    db: AsyncSession, collection_id: int, inspiration_ids: list[str]
-) -> dict:
+async def expand_collection(db: AsyncSession, collection_id: int, inspiration_ids: list[str]) -> dict:
     """把人工勾选的候选素材按「扩充批次」写入手动合集。
 
     口径：
@@ -964,14 +936,18 @@ async def undo_expansion(db: AsyncSession, collection_id: int, batch_id: str) ->
     await _require_materializable(collection, "撤销扩充")
 
     rows = (
-        await db.execute(
-            select(CollectionItem.inspiration_id).where(
-                CollectionItem.collection_id == collection.id,
-                CollectionItem.added_batch == batch_id,
-                CollectionItem.added_by == "ai_suggest",
+        (
+            await db.execute(
+                select(CollectionItem.inspiration_id).where(
+                    CollectionItem.collection_id == collection.id,
+                    CollectionItem.added_batch == batch_id,
+                    CollectionItem.added_by == "ai_suggest",
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if not rows:
         raise HTTPException(status_code=404, detail="没有可撤销的扩充记录")
 
@@ -995,9 +971,7 @@ async def undo_expansion(db: AsyncSession, collection_id: int, batch_id: str) ->
     return {"removed": len(rows), "batch_id": batch_id}
 
 
-async def remove_inspirations(
-    db: AsyncSession, collection_id: int, inspiration_ids: list[str]
-) -> dict:
+async def remove_inspirations(db: AsyncSession, collection_id: int, inspiration_ids: list[str]) -> dict:
     """批量移出素材（不在合集内的 ID 静默跳过）。
 
     手动与半智能合集可用；纯智能合集返回 400。半智能里由规则命中的素材
@@ -1015,7 +989,9 @@ async def remove_inspirations(
                     CollectionItem.inspiration_id.in_(unique_ids),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     if member_ids:
         await db.execute(
@@ -1075,15 +1051,16 @@ async def transfer_inspirations(
                     Inspiration.deleted_at.is_(None),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     missing = [insp_id for insp_id in unique_ids if insp_id not in source_members]
     if missing:
         preview = "、".join(missing[:5])
         raise HTTPException(
             status_code=400,
-            detail=f"以下素材不属于源合集，不能移动/复制：{preview}"
-            + ("…" if len(missing) > 5 else ""),
+            detail=f"以下素材不属于源合集，不能移动/复制：{preview}" + ("…" if len(missing) > 5 else ""),
         )
 
     # 目标先全部校验通过（不写库），保证整单原子
@@ -1104,16 +1081,16 @@ async def transfer_inspirations(
                         CollectionItem.inspiration_id.in_(unique_ids),
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         to_add = [insp_id for insp_id in unique_ids if insp_id not in existing]
         skipped += len(existing)
         if to_add:
             max_position = (
                 await db.execute(
-                    select(func.max(CollectionItem.position)).where(
-                        CollectionItem.collection_id == target.id
-                    )
+                    select(func.max(CollectionItem.position)).where(CollectionItem.collection_id == target.id)
                 )
             ).scalar() or 0
             for offset, insp_id in enumerate(to_add, start=1):
@@ -1147,9 +1124,7 @@ async def transfer_inspirations(
     }
 
 
-async def merge_collections(
-    db: AsyncSession, target_id: int, source_ids: list[int]
-) -> dict:
+async def merge_collections(db: AsyncSession, target_id: int, source_ids: list[int]) -> dict:
     """把多个源合集合并进目标合集，成功后**删除源合集**（P1，2026-11-19）。
 
     规则：
@@ -1187,13 +1162,13 @@ async def merge_collections(
                     Inspiration.deleted_at.is_(None),
                 )
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     position = (
         await db.execute(
-            select(func.max(CollectionItem.position)).where(
-                CollectionItem.collection_id == target.id
-            )
+            select(func.max(CollectionItem.position)).where(CollectionItem.collection_id == target.id)
         )
     ).scalar() or 0
 
@@ -1203,18 +1178,20 @@ async def merge_collections(
         # 只搬未删除素材：垃圾桶素材的成员行留在源合集里随合集一起删掉，
         # 否则目标会多出「指向已删除素材」的幽灵成员（计数虚增、恢复后凭空出现）
         member_ids = (
-            await db.execute(
-                select(CollectionItem.inspiration_id)
-                .join(Inspiration, Inspiration.id == CollectionItem.inspiration_id)
-                .where(
-                    CollectionItem.collection_id == source.id,
-                    Inspiration.deleted_at.is_(None),
-                )
-                .order_by(
-                    CollectionItem.position.asc(), CollectionItem.added_at.asc()
+            (
+                await db.execute(
+                    select(CollectionItem.inspiration_id)
+                    .join(Inspiration, Inspiration.id == CollectionItem.inspiration_id)
+                    .where(
+                        CollectionItem.collection_id == source.id,
+                        Inspiration.deleted_at.is_(None),
+                    )
+                    .order_by(CollectionItem.position.asc(), CollectionItem.added_at.asc())
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         to_add = [insp_id for insp_id in member_ids if insp_id not in existing]
         skipped += len(member_ids) - len(to_add)
         for insp_id in to_add:
@@ -1231,9 +1208,7 @@ async def merge_collections(
 
     # 删除源合集（显式删成员行，避免依赖 PRAGMA foreign_keys 的级联行为）
     for source in sources:
-        await db.execute(
-            delete(CollectionItem).where(CollectionItem.collection_id == source.id)
-        )
+        await db.execute(delete(CollectionItem).where(CollectionItem.collection_id == source.id))
         await db.delete(source)
 
     await db.commit()
@@ -1249,9 +1224,7 @@ async def merge_collections(
 # ── 排序 ──
 
 
-async def reorder_collection_items(
-    db: AsyncSession, collection_id: int, ordered_ids: list[str]
-) -> dict:
+async def reorder_collection_items(db: AsyncSession, collection_id: int, ordered_ids: list[str]) -> dict:
     """提交合集内成员展示顺序（拖拽编排）。
 
     ordered_ids 按新顺序重排 position（0 起连续编号）；集合内已去重；
@@ -1260,9 +1233,7 @@ async def reorder_collection_items(
     collection = await get_collection(db, collection_id)
     await _require_manual(collection)
 
-    result = await db.execute(
-        select(CollectionItem).where(CollectionItem.collection_id == collection.id)
-    )
+    result = await db.execute(select(CollectionItem).where(CollectionItem.collection_id == collection.id))
     items = result.scalars().all()
     member_map = {item.inspiration_id: item for item in items}
 
@@ -1273,20 +1244,13 @@ async def reorder_collection_items(
         if insp_id in seen:
             continue
         if insp_id not in member_map:
-            raise HTTPException(
-                status_code=400, detail="排序列表包含不属于该合集的素材"
-            )
+            raise HTTPException(status_code=400, detail="排序列表包含不属于该合集的素材")
         seen.add(insp_id)
         unique_ids.append(insp_id)
 
     # 未提交的成员按当前 position 追加到末尾
-    rest = [
-        item for item in sorted(items, key=lambda i: i.position)
-        if item.inspiration_id not in seen
-    ]
-    for position, insp_id in enumerate(
-        unique_ids + [item.inspiration_id for item in rest]
-    ):
+    rest = [item for item in sorted(items, key=lambda i: i.position) if item.inspiration_id not in seen]
+    for position, insp_id in enumerate(unique_ids + [item.inspiration_id for item in rest]):
         member_map[insp_id].position = position
     await db.commit()
     return {"updated": len(unique_ids) + len(rest)}
@@ -1298,9 +1262,7 @@ async def reorder_collections(db: AsyncSession, ordered_ids: list[int]) -> dict:
     未出现在 ordered_ids 中的合集保持原有相对顺序追加到末尾；
     包含不存在的合集 ID 时返回 404。
     """
-    collections = (
-        (await db.execute(select(Collection))).scalars().all()
-    )
+    collections = (await db.execute(select(Collection))).scalars().all()
     collection_map = {c.id: c for c in collections}
 
     unique_ids: list[int] = []
@@ -1313,10 +1275,7 @@ async def reorder_collections(db: AsyncSession, ordered_ids: list[int]) -> dict:
         seen.add(cid)
         unique_ids.append(cid)
 
-    rest = [
-        c for c in sorted(collections, key=lambda c: (c.position, c.id))
-        if c.id not in seen
-    ]
+    rest = [c for c in sorted(collections, key=lambda c: (c.position, c.id)) if c.id not in seen]
     ordered = unique_ids + [c.id for c in rest]
     for position, cid in enumerate(ordered):
         collection_map[cid].position = position
@@ -1326,65 +1285,8 @@ async def reorder_collections(db: AsyncSession, ordered_ids: list[int]) -> dict:
 
 # ── 合集内容查询 ──
 
+
 # 合集内容支持的排序：manual（手动合集按 position；智能合集不允许）/ newest / oldest /
-# rating / rating_asc
-COLLECTION_CONTENT_SORTS = ("manual", "newest", "oldest", "rating", "rating_asc")
-
-
-def _content_keyword_clause(keyword: str) -> ColumnElement[bool]:
-    """合集内容关键词模糊：作者名 / 正文 caption / 标签名（与素材库搜索同风格）。"""
-    kw = keyword.strip()
-    matching_tag_ids = (
-        select(InspirationTag.inspiration_id)
-        .join(Tag, InspirationTag.tag_id == Tag.id)
-        .where(Tag.name.contains(kw))
-    )
-    return or_(
-        Inspiration.source_author.contains(kw),
-        Inspiration.caption.contains(kw),
-        Inspiration.id.in_(matching_tag_ids),
-    )
-
-
-def _content_filter_clauses(
-    *,
-    q: str | None,
-    media_type: str | None,
-    quality_status: str | None,
-    rating_min: int | None,
-    is_favorite: bool | None,
-) -> list[ColumnElement[bool]]:
-    """合集内容的附加筛选条件（手动/智能两条路径共用，口径与素材库列表一致）。"""
-    clauses = []
-    if q and q.strip():
-        clauses.append(_content_keyword_clause(q))
-    if media_type:
-        clauses.append(Inspiration.media_type == media_type)
-    if quality_status:
-        clauses.append(
-            func.coalesce(Inspiration.quality_status, "pending") == quality_status
-        )
-    if rating_min is not None:
-        clauses.append(Inspiration.rating >= rating_min)
-    if is_favorite is not None:
-        clauses.append(Inspiration.is_favorite == is_favorite)
-    return clauses
-
-
-def _apply_content_sort(query: Select, sort: str) -> Select:
-    """应用合集内容排序（只在非 manual 时调用；manual 由 base 查询自带 position 顺序）。"""
-    if sort == "newest":
-        return query.order_by(Inspiration.created_at.desc(), Inspiration.id.desc())
-    if sort == "oldest":
-        return query.order_by(Inspiration.created_at.asc(), Inspiration.id.asc())
-    if sort in ("rating", "rating_asc"):
-        rated_filter = rating_sort_filter(sort)  # rating_asc 只排已评分（同素材库口径）
-        if rated_filter is not None:
-            query = query.where(rated_filter)
-        return query.order_by(*rating_sort_clauses(sort))
-    return query
-
-
 async def list_collection_inspirations(
     db: AsyncSession,
     collection_id: int,
@@ -1441,9 +1343,7 @@ async def list_collection_inspirations(
             query = query.order_by(None)  # 去掉 base 的 position 排序再按新排序
             query = _apply_content_sort(query, effective_sort)
 
-    total = (
-        await db.execute(select(func.count()).select_from(query.subquery()))
-    ).scalar() or 0
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar() or 0
     result = await db.execute(query.offset((page - 1) * size).limit(size))
     return result.unique().scalars().all(), total
 
@@ -1469,17 +1369,15 @@ async def solidify_collection(db: AsyncSession, collection_id: int) -> dict:
         existing_members = set(
             (
                 await db.execute(
-                    select(CollectionItem.inspiration_id).where(
-                        CollectionItem.collection_id == collection.id
-                    )
+                    select(CollectionItem.inspiration_id).where(CollectionItem.collection_id == collection.id)
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         max_position = (
             await db.execute(
-                select(func.max(CollectionItem.position)).where(
-                    CollectionItem.collection_id == collection.id
-                )
+                select(func.max(CollectionItem.position)).where(CollectionItem.collection_id == collection.id)
             )
         ).scalar() or 0
         offset = 0
@@ -1496,9 +1394,7 @@ async def solidify_collection(db: AsyncSession, collection_id: int) -> dict:
             )
     else:
         # 覆盖式写入：清掉历史成员行（正常为空），按动态求值顺序连续编号
-        await db.execute(
-            delete(CollectionItem).where(CollectionItem.collection_id == collection.id)
-        )
+        await db.execute(delete(CollectionItem).where(CollectionItem.collection_id == collection.id))
         for position, inspiration in enumerate(inspirations):
             db.add(
                 CollectionItem(
