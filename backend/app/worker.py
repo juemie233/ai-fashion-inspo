@@ -21,9 +21,7 @@ Python 线程模型限制，不是任务状态机可以完全消除的竞态。
 import asyncio
 import logging
 import os
-import sqlite3
 import subprocess
-import threading
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -57,6 +55,12 @@ from app.services.task_runner import (
     _schedule_retry,
 )
 from app.utils.daily_log import DailyFileHandler
+from app.worker_heartbeat import (
+    _HEARTBEAT_INTERVAL as _HEARTBEAT_INTERVAL,
+    _heartbeat_loop as _heartbeat_loop,
+    _heartbeat_thread_worker as _heartbeat_thread_worker,
+    _write_heartbeat_sync as _write_heartbeat_sync,
+)
 from app.utils.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -64,15 +68,9 @@ logger = logging.getLogger(__name__)
 # 轮询间隔（秒）：无任务时多久检查一次
 _POLL_INTERVAL = 1.0
 
-# 心跳间隔（秒）：worker 定期写入服务心跳并刷新 running 任务的心跳时间。
-# 可由 WORKER_HEARTBEAT_INTERVAL_SECONDS 覆盖（默认 10s；系统测试会调小以加快验证）。
-_HEARTBEAT_INTERVAL = float(getattr(settings, "worker_heartbeat_interval_seconds", 10.0))
-
 # 心跳超时阈值（秒）：running 任务心跳超过该时长未更新，视为「认领它的 worker 已死」。
 # 可由 WORKER_STALE_HEARTBEAT_THRESHOLD_SECONDS 覆盖（默认 90s）。
-_STALE_HEARTBEAT_THRESHOLD = float(
-    getattr(settings, "worker_stale_heartbeat_threshold_seconds", 90.0)
-)
+_STALE_HEARTBEAT_THRESHOLD = float(getattr(settings, "worker_stale_heartbeat_threshold_seconds", 90.0))
 
 # 任务看门狗检查间隔（秒）：低频扫「本 worker 认领的 running 任务是否长时间没进度」
 _STALL_CHECK_INTERVAL = 30.0
@@ -105,6 +103,7 @@ _STALE_SWEEP_INTERVAL = 30.0
 # Ollama 恢复重试检查间隔（秒）：向量回填因 Ollama 未启动而失败后，周期探测
 # Ollama 是否已上线；上线即把待回填素材重新建成批量任务。低频探测避免占主循环。
 _OLLAMA_RETRY_INTERVAL = 60.0
+
 
 # 重负载任务互斥组由 app.services.task_runner.TASK_REGISTRY 的
 # gpu_exclusive 标记派生，worker 不再维护第二份名单；新增任务类型只在
@@ -265,7 +264,7 @@ async def _commit_with_retry(
             if "database is locked" not in str(exc).lower() or attempt == attempts - 1:
                 raise
             last_exc = exc
-            await asyncio.sleep(base_delay * (2 ** attempt))
+            await asyncio.sleep(base_delay * (2**attempt))
     if last_exc is not None:  # pragma: no cover - 循环逻辑保证到达时已抛出
         raise last_exc
 
@@ -354,9 +353,7 @@ async def _finish_run_log(
         return False
 
 
-async def _reload_for_failure(
-    db: AsyncSession, task_id: int
-) -> TaskQueue | None:
+async def _reload_for_failure(db: AsyncSession, task_id: int) -> TaskQueue | None:
     """失败处理前先回滚 handler 的未提交写入，再重新取任务行。
 
     为什么必须先 rollback（2026-10-20 审查发现的通用缺陷）：各执行器常在中途
@@ -409,9 +406,7 @@ async def _finish_foreign_run_log(
         logger.exception("旧协程台账收尾失败（忽略）")
 
 
-async def _ack_foreign_task_state(
-    db: AsyncSession, task: TaskQueue, worker_id: str | None
-) -> None:
+async def _ack_foreign_task_state(db: AsyncSession, task: TaskQueue, worker_id: str | None) -> None:
     """旧执行器发现任务被外部暂停/取消后，清掉自己的认领信息（暂停确认信号）。
 
     只在任务仍为 paused/cancelled 且 claimed_by 归本 worker 时清理：这是 GPU 互斥
@@ -495,8 +490,7 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
             await db.refresh(task)
             if task.status != "running" or (worker_id and task.claimed_by != worker_id):
                 logger.info(
-                    "任务状态/归属在执行期间被外部变更（status=%s, claimed_by=%s），"
-                    "跳过 success 覆盖: #%s",
+                    "任务状态/归属在执行期间被外部变更（status=%s, claimed_by=%s），跳过 success 覆盖: #%s",
                     task.status,
                     task.claimed_by,
                     task.id,
@@ -507,9 +501,7 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
                 # paused/cancelled 的旧执行器在批次边界返回后，清掉认领信息：
                 # 这是「暂停已确认」的信号；恢复/删除 API 只接受已确认的 paused。
                 await _ack_foreign_task_state(db, task, worker_id)
-                await _finish_foreign_run_log(
-                    db, run_log_id, task, error="任务执行期间被外部取消/暂停/接管"
-                )
+                await _finish_foreign_run_log(db, run_log_id, task, error="任务执行期间被外部取消/暂停/接管")
                 return
             # 成功终态用带条件的 SQL 更新：refresh 与 commit 之间仍可能被
             # 取消/暂停/新 worker 接管；OR 更新不能把外部状态覆盖成 success。
@@ -519,9 +511,7 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
                 TaskQueue.status == "running",
             )
             if worker_id:
-                success_stmt = success_stmt.where(
-                    TaskQueue.claimed_by == worker_id
-                )
+                success_stmt = success_stmt.where(TaskQueue.claimed_by == worker_id)
             success_result = await db.execute(
                 success_stmt.values(
                     status="success",
@@ -533,13 +523,9 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
             )
             if success_result.rowcount == 0:
                 await db.rollback()
-                current = await db.get(
-                    TaskQueue, task.id, populate_existing=True
-                )
+                current = await db.get(TaskQueue, task.id, populate_existing=True)
                 if current and current.status == "cancelled":
-                    await _broadcast_task_event(
-                        current, "cancelled", error=current.error
-                    )
+                    await _broadcast_task_event(current, "cancelled", error=current.error)
                 if current is not None:
                     # 条件 UPDATE 落空说明状态被外部改走（暂停/取消/接管）：
                     # 同样补一次认领清理，避免旧协程退出后仍占着 GPU 互斥/暂停收尾。
@@ -556,9 +542,7 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
             task.progress = 100
             task.error = None
             task.next_retry_at = None
-            await _finish_run_log(
-                db, run_log_id, status="success", item_count=task.done
-            )
+            await _finish_run_log(db, run_log_id, status="success", item_count=task.done)
             await _broadcast_task_event(task, "success")
             logger.info(f"任务完成: #{task.id} ({task.type})")
         except asyncio.CancelledError:
@@ -584,9 +568,7 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
                     task_id,
                 )
                 await _ack_foreign_task_state(db, task, worker_id)
-                await _finish_foreign_run_log(
-                    db, run_log_id, task, error="执行失败但任务已被外部接管"
-                )
+                await _finish_foreign_run_log(db, run_log_id, task, error="执行失败但任务已被外部接管")
                 return
             await _schedule_retry_or_fail(db, task, run_log_id, str(e))
         except PermanentTaskError as e:
@@ -599,18 +581,14 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
                     task_id,
                 )
                 await _ack_foreign_task_state(db, task, worker_id)
-                await _finish_foreign_run_log(
-                    db, run_log_id, task, error="执行失败但任务已被外部接管"
-                )
+                await _finish_foreign_run_log(db, run_log_id, task, error="执行失败但任务已被外部接管")
                 return
             task.status = "failed"
             task.error = str(e)
             task.next_retry_at = None
             logger.exception(f"任务失败（永久错误，不重试）: #{task.id} ({task.type}): {e}")
             await _commit_with_retry(db)
-            await _finish_run_log(
-                db, run_log_id, status="failed", item_count=task.done, error=str(e)
-            )
+            await _finish_run_log(db, run_log_id, status="failed", item_count=task.done, error=str(e))
             await _broadcast_task_event(task, "failed", error=str(e))
         except Exception as e:
             task = await _reload_for_failure(db, task_id)
@@ -622,9 +600,7 @@ async def _run_task(task_id: int, worker_id: str | None = None) -> None:
                     task_id,
                 )
                 await _ack_foreign_task_state(db, task, worker_id)
-                await _finish_foreign_run_log(
-                    db, run_log_id, task, error="执行失败但任务已被外部接管"
-                )
+                await _finish_foreign_run_log(db, run_log_id, task, error="执行失败但任务已被外部接管")
                 return
             msg = str(e) or e.__class__.__name__
             if _is_recoverable_error(msg):
@@ -722,9 +698,7 @@ async def _stalled_task_ids(worker_id: str, stall_seconds: int) -> list[int]:
     """
     now = utcnow()
     default_cutoff = now - timedelta(seconds=stall_seconds)
-    relaxed_cutoff = now - timedelta(
-        seconds=_stall_threshold_for("batch_analyze", stall_seconds)
-    )
+    relaxed_cutoff = now - timedelta(seconds=_stall_threshold_for("batch_analyze", stall_seconds))
     stalled_updated = or_(
         TaskQueue.updated_at.is_(None),
         TaskQueue.updated_at < default_cutoff,
@@ -735,23 +709,27 @@ async def _stalled_task_ids(worker_id: str, stall_seconds: int) -> list[int]:
     )
     async with async_session() as db:
         rows = (
-            await db.execute(
-                select(TaskQueue.id).where(
-                    TaskQueue.status == "running",
-                    TaskQueue.claimed_by == worker_id,
-                    or_(
-                        and_(
-                            TaskQueue.type.in_(_STALL_RELAXED_TASK_TYPES),
-                            relaxed_updated,
+            (
+                await db.execute(
+                    select(TaskQueue.id).where(
+                        TaskQueue.status == "running",
+                        TaskQueue.claimed_by == worker_id,
+                        or_(
+                            and_(
+                                TaskQueue.type.in_(_STALL_RELAXED_TASK_TYPES),
+                                relaxed_updated,
+                            ),
+                            and_(
+                                TaskQueue.type.not_in(_STALL_RELAXED_TASK_TYPES),
+                                stalled_updated,
+                            ),
                         ),
-                        and_(
-                            TaskQueue.type.not_in(_STALL_RELAXED_TASK_TYPES),
-                            stalled_updated,
-                        ),
-                    ),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     return list(rows)
 
 
@@ -765,13 +743,9 @@ async def _fail_stalled_task(task_id: int, reason: str | None = None) -> bool:
         task = await db.get(TaskQueue, task_id)
         if task is None:
             return True
-        threshold = _stall_threshold_for(
-            task.type, int(settings.task_stall_timeout_seconds or 0)
-        )
+        threshold = _stall_threshold_for(task.type, int(settings.task_stall_timeout_seconds or 0))
         if reason:
-            message = (
-                f"{reason}，已由 worker 强制收尾（释放并发槽位；可重新提交，已产生的数据保留）"
-            )
+            message = f"{reason}，已由 worker 强制收尾（释放并发槽位；可重新提交，已产生的数据保留）"
         else:
             minutes = max(1, threshold // 60)
             message = (
@@ -871,12 +845,8 @@ async def _reset_stale_tasks(exclude_worker: str | None = None) -> None:
         )
     async with async_session() as db:
         # 先记下本次要回收的任务 id：任务更新后状态/认领信息会变，台账收尾需要原始集合
-        stale_running_ids = (
-            await db.execute(select(TaskQueue.id).where(stale_cond))
-        ).scalars().all()
-        zombie_ack_ids = (
-            await db.execute(select(TaskQueue.id).where(zombie_ack_cond))
-        ).scalars().all()
+        stale_running_ids = (await db.execute(select(TaskQueue.id).where(stale_cond))).scalars().all()
+        zombie_ack_ids = (await db.execute(select(TaskQueue.id).where(zombie_ack_cond))).scalars().all()
         # 1) 重试次数已用尽：崩溃也算一次失败，直接判失败（否则无限重启循环）
         exhausted = await db.execute(
             update(TaskQueue)
@@ -931,13 +901,9 @@ async def _reset_stale_tasks(exclude_worker: str | None = None) -> None:
             )
         await db.commit()
         if exhausted.rowcount:
-            logger.error(
-                f"已把 {exhausted.rowcount} 个心跳超时且重试耗尽的遗留任务标记为 failed"
-            )
+            logger.error(f"已把 {exhausted.rowcount} 个心跳超时且重试耗尽的遗留任务标记为 failed")
         if result.rowcount:
-            logger.warning(
-                f"已重置 {result.rowcount} 个心跳超时的遗留 running 任务为 pending（重试次数 +1）"
-            )
+            logger.warning(f"已重置 {result.rowcount} 个心跳超时的遗留 running 任务为 pending（重试次数 +1）")
         if ack_recovered.rowcount:
             logger.warning(
                 "已回收 %s 个暂停/取消后认领信息未清的僵尸任务（心跳超时）："
@@ -953,80 +919,6 @@ async def _reset_stale_tasks(exclude_worker: str | None = None) -> None:
             )
         )
         await db.commit()
-
-
-def _write_heartbeat_sync(worker_id: str, conn: sqlite3.Connection) -> None:
-    """同步写一次服务心跳与已认领任务心跳。
-
-    由独立线程调用；不回滚/提交错误由线程循环处理。``updated_at`` 显式保留原值，
-    避免心跳掩盖执行器进度（看门狗依赖它判断卡死）。
-
-    心跳覆盖 ``running`` 以及 **paused/cancelled 但 claimed_by 未清** 的任务：
-    暂停/取消接口只改状态，旧执行协程可能还在当前 chunk 里跑 Ollama；继续续租
-    才能让「心跳未过期 = 执行者仍存活」成立（GPU 互斥与僵尸回收都依赖它）。
-    旧协程退出并清掉 claimed_by 后不再命中；worker 崩溃后心跳停止、过期回收。
-    """
-    now = utcnow()
-    stamp = now.strftime("%Y-%m-%d %H:%M:%S.%f")
-    conn.execute(
-        """
-        INSERT INTO service_heartbeats
-            (service_id, service_type, pid, started_at, last_heartbeat_at)
-        VALUES (?, 'worker', ?, ?, ?)
-        ON CONFLICT(service_id) DO UPDATE SET
-            last_heartbeat_at = excluded.last_heartbeat_at,
-            pid = excluded.pid
-        """,
-        (worker_id, os.getpid(), stamp, stamp),
-    )
-    conn.execute(
-        "UPDATE task_queue SET heartbeat_at = ?, updated_at = updated_at "
-        "WHERE status IN ('running', 'paused', 'cancelled') AND claimed_by = ?",
-        (stamp, worker_id),
-    )
-    conn.commit()
-
-
-def _heartbeat_thread_worker(worker_id: str, stop_event: threading.Event) -> None:
-    """独立线程的心跳循环：不依赖 worker 主事件循环是否被 GPU 任务阻塞。"""
-    conn: sqlite3.Connection | None = None
-    try:
-        conn = sqlite3.connect(str(settings.db_file_path), timeout=30)
-        conn.execute("PRAGMA busy_timeout=30000")
-        while not stop_event.is_set():
-            try:
-                _write_heartbeat_sync(worker_id, conn)
-            except Exception as exc:  # noqa: BLE001 —— 单次失败不能杀死心跳线程
-                logger.warning("worker 心跳写入失败: %s", exc)
-                try:
-                    conn.rollback()
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("心跳写失败后 rollback 也失败（忽略）：%s", exc)
-            if stop_event.wait(_HEARTBEAT_INTERVAL):
-                break
-    except Exception:  # noqa: BLE001 —— 线程退出只记录，不影响主进程
-        logger.exception("worker 心跳线程异常退出")
-    finally:
-        if conn is not None:
-            conn.close()
-
-
-async def _heartbeat_loop(worker_id: str) -> None:
-    """心跳生命周期协程：启动独立线程，取消时停止并回收线程。"""
-    stop_event = threading.Event()
-    thread = threading.Thread(
-        target=_heartbeat_thread_worker,
-        args=(worker_id, stop_event),
-        name=f"worker-heartbeat-{worker_id}",
-        daemon=True,
-    )
-    thread.start()
-    try:
-        while True:
-            await asyncio.sleep(3600)
-    finally:
-        stop_event.set()
-        await asyncio.to_thread(thread.join, 5.0)
 
 
 async def _shutdown_release_tasks(worker_id: str) -> None:
@@ -1067,11 +959,7 @@ async def _shutdown_release_tasks(worker_id: str) -> None:
                     updated_at=utcnow(),
                 )
             )
-            await db.execute(
-                delete(ServiceHeartbeat).where(
-                    ServiceHeartbeat.service_id == worker_id
-                )
-            )
+            await db.execute(delete(ServiceHeartbeat).where(ServiceHeartbeat.service_id == worker_id))
             await _commit_with_retry(db)
             if result.rowcount:
                 logger.warning(
@@ -1126,16 +1014,11 @@ async def _worker_loop(worker_id: str) -> None:
             # 低频（30s）执行，查询只涉及本 worker 的少数 running 行。
             # 批量/组合分析按视频帧数放宽阈值（见 _stall_threshold_for），不关闭看门狗。
             stall_seconds = int(settings.task_stall_timeout_seconds or 0)
-            if (
-                stall_seconds > 0
-                and time.monotonic() - last_stall_check >= _STALL_CHECK_INTERVAL
-            ):
+            if stall_seconds > 0 and time.monotonic() - last_stall_check >= _STALL_CHECK_INTERVAL:
                 last_stall_check = time.monotonic()
                 stalled = set(await _stalled_task_ids(worker_id, stall_seconds))
                 if stalled:
-                    batch_stall_seconds = _stall_threshold_for(
-                        "batch_analyze", stall_seconds
-                    )
+                    batch_stall_seconds = _stall_threshold_for("batch_analyze", stall_seconds)
                     for task, task_id in list(running.items()):
                         if task_id in stalled and not task.done():
                             logger.error(
@@ -1148,9 +1031,7 @@ async def _worker_loop(worker_id: str) -> None:
                             _WATCHDOG_CANCELLED.add(task_id)
                             task.cancel()
             # 回收已完成的执行协程（异常已在 _run_task_safe 内记录，不会丢失槽位）
-            running = {
-                task: task_id for task, task_id in running.items() if not task.done()
-            }
+            running = {task: task_id for task, task_id in running.items() if not task.done()}
             for task in list(_ACTIVE_TASKS):
                 if task.done():
                     _ACTIVE_TASKS.pop(task, None)
@@ -1189,15 +1070,19 @@ async def _retry_ollama_vector_backfills() -> None:
 
     async with async_session() as db:
         rows = (
-            await db.execute(
-                select(TaskQueue)
-                .where(
-                    TaskQueue.type == "vector_backfill",
-                    TaskQueue.status == "failed",
+            (
+                await db.execute(
+                    select(TaskQueue)
+                    .where(
+                        TaskQueue.type == "vector_backfill",
+                        TaskQueue.status == "failed",
+                    )
+                    .order_by(TaskQueue.id.desc())
                 )
-                .order_by(TaskQueue.id.desc())
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         candidates = [
             row
             for row in rows
@@ -1207,11 +1092,7 @@ async def _retry_ollama_vector_backfills() -> None:
         ]
         if not candidates:
             return
-        pending = (
-            await db.execute(
-                select(PendingVectorBackfill.inspiration_id).limit(1)
-            )
-        ).first()
+        pending = (await db.execute(select(PendingVectorBackfill.inspiration_id).limit(1))).first()
         if pending is None:
             return
         if not await is_ollama_running():
@@ -1230,8 +1111,7 @@ async def _retry_ollama_vector_backfills() -> None:
                 "ollama_retry_task_id": task.id,
             }
             old.error = (
-                f"{old.error or 'Ollama 未启动，已登记待回填'}；"
-                f"Ollama 已上线，已自动创建重试任务 #{task.id}"
+                f"{old.error or 'Ollama 未启动，已登记待回填'}；Ollama 已上线，已自动创建重试任务 #{task.id}"
             )
             old.updated_at = utcnow()
         await db.commit()
@@ -1259,9 +1139,7 @@ async def _flush_pending_backfills_on_startup() -> None:
             await purge_small_backfill_tasks(db)
             task = await flush_pending_vector_backfills(db, force=True)
             if task is not None:
-                logger.info(
-                    f"启动时已把遗留待回填素材入队: #{task.id}，共 {task.total} 个"
-                )
+                logger.info(f"启动时已把遗留待回填素材入队: #{task.id}，共 {task.total} 个")
         except Exception as e:
             logger.warning(f"启动时清理/回填遗留任务失败（忽略，不影响 worker 启动）: {e}")
 
@@ -1405,9 +1283,7 @@ def _setup_logging() -> None:
         logging.getLevelName(root.level),
     )
     # P1-5：启动时打印生效的看门狗参数，排障时不用反查 .env
-    batch_stall = _stall_threshold_for(
-        "batch_analyze", int(settings.task_stall_timeout_seconds or 0)
-    )
+    batch_stall = _stall_threshold_for("batch_analyze", int(settings.task_stall_timeout_seconds or 0))
     logger.info(
         "[worker] 看门狗阈值=%ss（批量/组合分析放宽到 %ss），心跳间隔=%.0fs，"
         "并发槽位=%s（TASK_STALL_TIMEOUT_SECONDS / "
