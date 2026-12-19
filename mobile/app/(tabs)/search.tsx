@@ -691,6 +691,7 @@ const makeStyles = (t: Theme) =>
     modeRow: { paddingHorizontal: t.space.md, paddingTop: t.space.md },
     condRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: t.space.sm,
       paddingHorizontal: t.space.md,
