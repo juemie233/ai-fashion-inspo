@@ -10,11 +10,19 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { Alert, Linking } from 'react-native'
 
 // 通知模块只用到开关读写（AsyncStorage）；mock 掉 expo-notifications 避免 Expo Go 警告噪音
-jest.mock('expo-notifications', () => ({ AndroidImportance: { DEFAULT: 3 } }))
+jest.mock('expo-notifications', () => ({
+  AndroidImportance: { DEFAULT: 3 },
+  // C 项权限引导会读 getPermissionsAsync：默认已授权，否则副标题会变成引导文案
+  getPermissionsAsync: jest.fn(async () => ({ granted: true, canAskAgain: true })),
+}))
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
   useLocalSearchParams: () => ({}),
+  useFocusEffect: (cb: () => void) => {
+    const { useEffect } = require('react')
+    useEffect(cb, [cb])
+  },
 }))
 
 jest.mock('../services/api', () => ({

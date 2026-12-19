@@ -16,7 +16,7 @@
  * - **缓存清理**：清离线缓存 + 图片内存/磁盘缓存（清完图片会重新下载）。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert,
   KeyboardAvoidingView,
@@ -30,7 +30,7 @@ import {
   View,
 } from 'react-native'
 import { Image } from 'expo-image'
-import { useRouter } from 'expo-router'
+import { useFocusEffect, useRouter } from 'expo-router'
 import ScreenHeader from '../../components/ui/ScreenHeader'
 import ListRow from '../../components/ui/ListRow'
 import Button from '../../components/ui/Button'
@@ -61,7 +61,12 @@ import {
   isNewerVersion,
   resolveDownloadUrl,
 } from '../../utils/appUpdate'
-import { notificationsEnabled, setNotificationsEnabled } from '../../utils/notify'
+import {
+  getNotificationPermission,
+  notificationsEnabled,
+  setNotificationsEnabled,
+  type NotificationPermission,
+} from '../../utils/notify'
 import { currentVersionCode } from '../../components/UpdateChecker'
 import appConfig from '../../app.json'
 import type { Theme } from '../../constants/theme'
@@ -111,6 +116,8 @@ export default function SettingsScreen() {
   const [notifyOn, setNotifyOn] = useState(true)
   /** 用户是否已手动切过开关：异步回读的旧值回来时不能覆盖用户刚做的选择 */
   const notifyTouchedRef = useRef(false)
+  /** 系统通知权限（未授予时引导去系统设置；华为不弹权限框，见问题台账 Q-12） */
+  const [notifyPerm, setNotifyPerm] = useState<NotificationPermission | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -121,6 +128,24 @@ export default function SettingsScreen() {
       alive = false
     }
   }, [])
+
+  /** 重新读系统通知权限（进入页面 / 从系统设置返回时刷新） */
+  const refreshNotifyPerm = useCallback(async () => {
+    const perm = await getNotificationPermission()
+    setNotifyPerm(perm)
+    return perm
+  }, [])
+
+  useEffect(() => {
+    void refreshNotifyPerm()
+  }, [refreshNotifyPerm])
+
+  // 从系统设置返回时刷新权限状态（用户可能刚在系统里打开了通知）
+  useFocusEffect(
+    useCallback(() => {
+      void refreshNotifyPerm()
+    }, [refreshNotifyPerm]),
+  )
 
   /** 刷新缓存概况（进入页面、清理后都调） */
   const refreshCacheInfo = async () => {
@@ -427,15 +452,47 @@ export default function SettingsScreen() {
             <ListRow
               icon="notifications-outline"
               title="任务完成提醒"
-              subtitle="上传、出图完成时发一条本地通知"
-              showChevron={false}
+              subtitle={
+                notifyPerm && !notifyPerm.granted
+                  ? '系统里关闭了通知，点这里去开启'
+                  : '上传、出图完成时发一条本地通知'
+              }
+              showChevron={Boolean(notifyPerm && !notifyPerm.granted)}
+              onPress={
+                notifyPerm && !notifyPerm.granted
+                  ? () => {
+                      void Linking.openSettings().catch(() => {})
+                    }
+                  : undefined
+              }
               right={
                 <Switch
+                  testID="notify-switch"
                   value={notifyOn}
                   onValueChange={(next) => {
                     notifyTouchedRef.current = true
                     setNotifyOn(next)
                     void setNotificationsEnabled(next)
+                    if (!next) return
+                    // 打开开关时若系统权限被关（华为不弹权限框），提示去系统设置
+                    void (async () => {
+                      const perm = await refreshNotifyPerm()
+                      if (!perm.granted) {
+                        Alert.alert(
+                          '通知权限未开启',
+                          '系统里关闭了「穿搭素材库」的通知权限，点「去设置」打开后回来即可。',
+                          [
+                            { text: '稍后', style: 'cancel' },
+                            {
+                              text: '去设置',
+                              onPress: () => {
+                                void Linking.openSettings().catch(() => {})
+                              },
+                            },
+                          ],
+                        )
+                      }
+                    })()
                   }}
                 />
               }

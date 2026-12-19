@@ -17,6 +17,7 @@ jest.mock('expo-notifications', () => ({
 
 import {
   ensureNotificationPermission,
+  getNotificationPermission,
   notificationsEnabled,
   notifyTaskDone,
   setNotificationsEnabled,
@@ -95,5 +96,24 @@ describe('notifyTaskDone', () => {
     mockSchedule.mockRejectedValue(new Error('boom'))
 
     expect(await notifyTaskDone('上传完成', '5 张已入库')).toBe(false)
+  })
+})
+
+describe('getNotificationPermission（设置页引导用，不弹框）', () => {
+  it('已授权 → granted=true, canAskAgain=true', async () => {
+    mockGetPermissions.mockResolvedValue({ granted: true, canAskAgain: true })
+    expect(await getNotificationPermission()).toEqual({ granted: true, canAskAgain: true })
+    expect(mockRequestPermissions).not.toHaveBeenCalled()
+  })
+
+  it('用户拒绝且不再询问 → granted=false, canAskAgain=false（设置页显示去系统设置引导）', async () => {
+    mockGetPermissions.mockResolvedValue({ granted: false, canAskAgain: false })
+    expect(await getNotificationPermission()).toEqual({ granted: false, canAskAgain: false })
+    expect(mockRequestPermissions).not.toHaveBeenCalled()
+  })
+
+  it('读权限抛异常 → 按未授权处理且不崩溃', async () => {
+    mockGetPermissions.mockRejectedValue(new Error('boom'))
+    expect(await getNotificationPermission()).toEqual({ granted: false, canAskAgain: true })
   })
 })

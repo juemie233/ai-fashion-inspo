@@ -6,6 +6,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
   useLocalSearchParams: () => ({}),
+  useFocusEffect: (cb: () => void) => {
+    const { useEffect } = require('react')
+    useEffect(cb, [cb])
+  },
 }))
 
 jest.mock('../services/api', () => ({
