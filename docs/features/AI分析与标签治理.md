@@ -1,6 +1,6 @@
 # AI 分析与标签治理说明
 
-> **状态**：现行（2026-12-18 帧级分析快照与可解释性、视频专用 Prompt 与支持率加权融合；2026-12-16 标签体系迁移：item_feature / 颜色拆分）｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
+> **状态**：现行（2026-12-19 袜类/丝袜与鞋靴最终 item_type 恢复「颜色+单品」完整名；2026-12-18 帧级分析快照与可解释性、视频专用 Prompt 与支持率加权融合；2026-12-16 标签体系迁移：item_feature / 颜色拆分）｜编写日期 2026-11-01｜依据 `backend/app/services/ai_service/`、`ai_tag_saver.py`、`quality_*.py`、`tag_*.py`
 > **一句话**：素材入库后由本地 Ollama 视觉模型提取标签并落库；标签通过别名 / 合并 / 批量编辑 / 健康扫描 / 聚类治理；质量审核与负样本初筛器形成「判定 → 纠错 → 学习」闭环。
 > **前提**：所有推理在本机完成，素材不出内网；模型与提示词均按模型隔离配置。
 
@@ -61,7 +61,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 
 - **容错解析**（`ai_parser.py`）：兼容模型常见的畸形输出——注释、Python set、裸词数组、单引号、截断 JSON；
 - **标签标准化**（`ai_tag_saver.py`）：名称归一化（全角→半角、去空白/标点、小写比较）、颜色词映射、裸单品词过滤、按名称查找或创建；
-- **类别映射（2026-12-16）**：`items.features` → `item_feature`（其中 `格纹/条纹/碎花` → `material`）；`body_part` 保留给真正的身体部位/穿着方式（人工维护）；`item_type` 颜色前缀拆成独立的 `color` 关联（有数据库颜色词表时用最长前缀优先匹配，无数据库时用内置常用色兜底）；历史 `wear_style` 兼容归入 `item_feature`；
+- **类别映射（2026-12-16，2026-12-19 修订）**：`items.features` → `item_feature`（其中 `格纹/条纹/碎花` → `material`）；`body_part` 保留给真正的身体部位/穿着方式（人工维护）；**袜类/丝袜与鞋靴**（`tag_compliance.is_color_carry_item_type`：袜类后缀/黑丝白丝肉丝/光腿神器，或鞋/靴/靴子/拖结尾）的 `item_type` 保留「颜色+单品」完整名——原 type 已带颜色前缀直接保留（如 `白色连裤袜`、`红色细跟高跟鞋`），原 type 只有基础名（如 `连裤袜`、`细跟高跟鞋`）时用 `items.color` 合成（→ `白色连裤袜`、`红色细跟高跟鞋`），原 type 自带颜色单字（`小白鞋`/`黑丝`）不重复叠色；这两类也照常产出独立 `color` 关联；**其它品类**仍将 `item_type` 颜色前缀拆成独立的 `color` 关联（有数据库颜色词表时用最长前缀优先匹配，无数据库时用内置常用色兜底）；裸词/缺长度丝袜过滤不变（如 `丝袜`、`黑色丝袜` 仍丢弃 type、保留 color）；历史 `wear_style` 兼容归入 `item_feature`；
 - **关联去重**：同一素材同一标签只保留一条，竞态用 SQLite `INSERT ... ON CONFLICT` 处理；
 - **主色**：模型返回的 `dominant_colors` 清洗后写回 `inspirations.dominant_colors`（JSON 数组字符串）；
 - **日志**：每次分析写 `ai_analysis_log`（`log_type=analysis`），含 `raw_response`、`prompt_version`、`model_version`、`processing_time_ms`、`error`；关联 `ai_extracted_tags` 快照（历史代码/文档中的 `ai_analysis_tag` 为旧称，表名以 ORM `AIAnalysisTag.__tablename__` 为准）。
@@ -147,7 +147,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | 类别 | 中文名 | 说明 |
 | --- | --- | --- |
 | `style` | 风格 | 风格体系 |
-| `item_type` | 单品 | 基础单品名（不再带颜色前缀，颜色走 `color` 关联） |
+| `item_type` | 单品 | 基础单品名；袜类/丝袜与鞋靴保留「颜色+单品」完整名（如 `白色连裤袜`、`红色细跟高跟鞋`），其它品类颜色走 `color` 关联 |
 | `color` | 颜色 | 颜色/复合颜色词 |
 | `item_feature` | 单品特征 | `items.features` 的规范类别（2026-12-16 新增） |
 | `design_detail` | 款式细节 | 袖型/领型/腰位/口袋等整体设计细节 |
@@ -179,7 +179,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | 自动聚类 | `tag_cluster.py`、`POST /clusters/scan`、`/clusters/apply` | 名称相似优先 + 共现辅助；只产建议，人工确认后应用 |
 | 网络分析 | `tag_graph.py`、`POST /network/analyze` | 标签传播社区发现、度/介数中心度、桥接节点；支持暂停续算 |
 | 效果分析 | `tag_effect.py`、`/effect/*` | 热度升降、组合排行、覆盖度、来源分布 |
-| 颜色剥离 | `tag_color_strip.py`、`/color-strip/*` | `item_type` 中的颜色前缀剥离 + 撞名合并 + 补建独立 `color` 关联 |
+| 颜色剥离 | `tag_color_strip.py`、`/color-strip/*` | `item_type` 中的颜色前缀剥离 + 撞名合并 + 补建独立 `color` 关联；跳过袜类/丝袜与鞋靴（保留颜色完整名） |
 | 纠错反馈 | `tag_correction_service.py` | 详情页「标错了 / 漏标了」落库，供质量看板统计 |
 | 标签体系迁移 | `tag_taxonomy_migration.py`、`backend/scripts/migrate_tag_taxonomy.py` | `body_part` 清理（features→item_feature、图案→material、基础单品→item_type）+ 颜色剥离；支持 dry-run |
 
@@ -263,6 +263,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **第二轮继续拆分剩余 11 个颜色前缀 item_type**（`白色短袖`、`深蓝色水手领`、`白色荷叶边裙摆`、`深蓝色泡泡袖`、`黑色短袖`、`白色水手领`、`黑色长袖`、`迷彩短袖`、`浅蓝色汉服`、`紫色水手领`、`米白色毛绒领`）：允许跨类别合并但**保留基础标签原类别**（短袖/水手领/荷叶边裙摆/泡泡袖/长袖/毛绒领仍为 design_detail，汉服仍为 style），源 item_type 合并进基础标签并补建独立 color 关联；合并 11 个、重指向 22 条关联、补建颜色关联 29 条。当前库 `item_type` 已无颜色前缀标签。
 - **第一轮迁移后类别分布**：item_feature 9,760、item_type 5,948、design_detail 1,150、material 384、color 339、outfit 67、fit 66、leg_posture 44、style 40、attribute 34、atmosphere 26、expression 18；标签总数 25,181 → 17,876（颜色合并删除 7,305 个源标签）；第二轮再合并 11 个源 item_type。
 - **低使用标签不自动删除**：保持原标签不变；已用现有聚类算法（`threshold=0.75`、关闭共现加成）生成合并建议：共 1,652 组，其中 1,405 组含使用 ≤1 次标签，结果在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/low_usage_cluster_suggestions.json`，由人工确认后再应用。
-- **健康度扫描口径**：颜色拆分后，存量 `noncompliant` 只检查缺长度丝袜/无长度袜类泛称；`item_type` 的裸鞋/裸裙基础名不再因“没有颜色”被误报（颜色由独立 `color` 关联表达），验证仍按模型原始 type 执行。
+- **健康度扫描口径**：颜色拆分后，存量 `noncompliant` 只检查缺长度丝袜/无长度袜类泛称；`item_type` 的裸鞋/裸裙基础名不再因“没有颜色”被误报（颜色由独立 `color` 关联表达）。
+- **2026-12-19 口径修订（袜类/鞋靴恢复颜色完整名）**：`ai_tag_saver.iter_extracted_tags` 对袜类/丝袜与鞋靴输出 `白色连裤袜`、`红色细跟高跟鞋` 等「颜色+单品」完整 `item_type`（同时保留独立 `color` 标签）；`tag_color_strip` 治理跳过这两类标签；视频换装推断先用 `base_item_type_for_compare` 剥掉这两类颜色前缀，避免同款不同色误判换装；裸词与缺长度丝袜（如 `丝袜`、`黑色丝袜`）仍按原规则丢弃 `item_type`。
 - **备份与恢复**：首次迁移前备份 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/migration-run/pre_live_migration.db`，第二轮拆分前备份 `pre_remaining_split.db`；回滚时恢复对应备份并重启后端/worker。
 - **后续动作**：本次迁移后必须重启后端与 worker，避免旧进程继续按旧类别写入；低使用聚类建议由人工复核。迁移脚本/执行记录/审计导出都在 `G:/fashion-inspo-storage/audit/tag-taxonomy-20261216/`（本地数据，不入库）。

@@ -8,9 +8,7 @@ from app.database import async_session
 from app.services.ai_tag_saver import iter_extracted_tags
 from app.services.tag_color_strip import (
     _strip_color_prefix,
-    apply_color_strip,
     build_color_prefixes,
-    dry_run_color_strip,
 )
 from app.services.tag_health import scan_tag_health
 
@@ -64,7 +62,7 @@ def test_legacy_keys_keep_backward_compat():
 
 
 def test_features_map_to_item_feature_and_item_color_split():
-    """features→item_feature；图案三词→material；item_type 颜色前缀拆成 color。"""
+    """features→item_feature；图案三词→material；袜类保留颜色完整名，其它拆 color。"""
     data = {
         "items": [
             {
@@ -77,7 +75,7 @@ def test_features_map_to_item_feature_and_item_color_split():
         "wear_style": ["高腰"],
     }
     by_cat = _names_by_category(data)
-    assert by_cat.get("item_type") == ["过膝袜", "百褶短裙"]
+    assert by_cat.get("item_type") == ["黑色过膝袜", "百褶短裙"]
     assert by_cat.get("color") == ["黑色", "白色"]
     assert by_cat.get("item_feature") == ["高腰", "纯色"]
     assert by_cat.get("material") == ["格纹", "条纹", "碎花"]
@@ -174,9 +172,9 @@ def _link(client, insp_id: str, names: list[str]) -> None:
 async def test_color_strip_dry_run_and_apply(client, upload):
     """dry-run 只统计不写库；apply 合并撞名标签、重指向关联并补建颜色关联。"""
     # 目标标签（无颜色前缀）+ 两个带颜色前缀的标签 + 颜色标签
-    target = _create_tag(client, "衬衫", "item_type")
-    white = _create_tag(client, "白色衬衫", "item_type")
-    black = _create_tag(client, "黑色衬衫", "item_type")
+    _create_tag(client, "衬衫", "item_type")
+    _create_tag(client, "白色衬衫", "item_type")
+    _create_tag(client, "黑色衬衫", "item_type")
     _create_tag(client, "白色", "color")
     _create_tag(client, "黑色", "color")
     # 无颜色前缀的其它类别标签（不参与 item_type 治理）
@@ -260,7 +258,7 @@ async def test_color_strip_dry_run_and_apply(client, upload):
 def test_color_strip_rename_and_skip(client, upload):
     """无撞名时走改名路径；跨类别撞名跳过。"""
     _create_tag(client, "白色", "color")
-    _create_tag(client, "白色尖头细跟高跟鞋", "item_type")  # → 改名
+    _create_tag(client, "白色针织开衫", "item_type")  # → 改名
     _create_tag(client, "衬衫", "body_part")  # 跨类别占用名
     _create_tag(client, "白色衬衫", "item_type")  # 目标被跨类别占用 → 跳过
 
@@ -277,12 +275,39 @@ def test_color_strip_rename_and_skip(client, upload):
 
     groups = client.get("/api/tags").json()
     names = {t["name"] for g in groups for t in g["tags"]}
-    assert "尖头细跟高跟鞋" in names and "白色尖头细跟高跟鞋" not in names
-    # item_type 里的「尖头细跟高跟鞋」保留，颜色类别里的同名颜色词不受影响
+    assert "针织开衫" in names and "白色针织开衫" not in names
+    # item_type 里的「针织开衫」保留，颜色类别里的同名颜色词不受影响
     cats = {
         t["name"]: g["category"] for g in groups for t in g["tags"]
     }
-    assert cats["尖头细跟高跟鞋"] == "item_type"
+    assert cats["针织开衫"] == "item_type"
+
+
+async def test_color_strip_keeps_hosiery_and_shoe_colors(client):
+    """袜类/丝袜与鞋靴保留颜色完整名：颜色剥离治理跳过，不重命名/合并。"""
+    _create_tag(client, "白色", "color")
+    _create_tag(client, "红色", "color")
+    _create_tag(client, "白色连裤袜", "item_type")
+    _create_tag(client, "红色细跟高跟鞋", "item_type")
+    _create_tag(client, "黑色乐福鞋", "item_type")
+
+    r = client.post("/api/tags/color-strip/dry-run", json={"category": "item_type"})
+    assert r.status_code == 200, r.text
+    dry = r.json()
+    assert dry["renamed"] == 0
+    assert dry["merged"] == 0
+    assert dry["skipped"] == 3
+    assert dry["samples"] == []
+
+    r = client.post("/api/tags/color-strip/apply", json={"category": "item_type"})
+    assert r.status_code == 200, r.text
+    applied = r.json()
+    assert applied["renamed"] == 0
+    assert applied["merged"] == 0
+
+    groups = client.get("/api/tags").json()
+    names = {t["name"] for g in groups for t in g["tags"]}
+    assert {"白色连裤袜", "红色细跟高跟鞋", "黑色乐福鞋"} <= names
 
 
 async def test_build_color_prefixes_longest_first(client):

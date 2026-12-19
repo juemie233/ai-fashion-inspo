@@ -12,6 +12,9 @@
 
 颜色前缀词表来自 color 类别标签名（长词优先匹配，如「米白色」先于「白色」），
 与 AI 打标保存器（ai_tag_saver）把 items[].color 归入 color 类别的口径一致。
+
+2026-12-19 起袜类/丝袜与鞋靴的最终 item_type 保留「颜色+单品」完整名
+（如「白色连裤袜」「红色细跟高跟鞋」），本治理会跳过这两类标签。
 """
 
 import logging
@@ -27,8 +30,13 @@ from app.services.tag_history_service import (
     record_history,
     snapshot_tags,
 )
+from app.utils.tag_compliance import is_color_carry_item_type
 
 logger = logging.getLogger(__name__)
+
+# 2026-12-19 起袜类/丝袜与鞋靴的最终 item_type 保留「颜色+单品」完整名，
+# 颜色剥离治理必须跳过这两类标签，避免把已恢复的颜色再次剥掉。
+_COLOR_CARRY_SKIP_CATEGORY = "item_type"
 
 # 补建颜色关联使用的来源与置信度（与 ai_tag_saver 的颜色落库口径一致）
 _COLOR_LINK_SOURCE = "ai_generated"
@@ -110,6 +118,22 @@ async def _build_plans(
     alias_skipped = 0
     cross_category_skipped = 0
     for tag in tags:
+        if (
+            category == _COLOR_CARRY_SKIP_CATEGORY
+            and is_color_carry_item_type(tag.name)
+        ):
+            # 袜类/丝袜与鞋靴按新口径保留颜色完整名，不参与剥离
+            plans.append(
+                {
+                    "tag": tag,
+                    "old": tag.name,
+                    "new": None,
+                    "color": None,
+                    "action": "skip",
+                    "target_id": None,
+                }
+            )
+            continue
         new_name, color = _strip_color_prefix(tag.name, prefixes)
         if color is None or not new_name.strip():
             plans.append(

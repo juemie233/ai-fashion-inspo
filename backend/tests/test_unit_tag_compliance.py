@@ -14,7 +14,10 @@ from app.utils.tag_compliance import (
     is_bare_hosiery_word,
     is_bare_shoe_word,
     is_bare_skirt_word,
+    is_color_carry_item_type,
+    is_hosiery_item_name,
     is_lengthless_silk_word,
+    is_shoe_item_name,
 )
 
 
@@ -122,3 +125,33 @@ def test_classify_noncompliant_none(name: str) -> None:
 def test_is_bare_garment_word_union(name: str) -> None:
     """组合判定：四类任一命中即为需丢弃的裸词。"""
     assert is_bare_garment_word(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["连裤袜", "白色过膝袜", "黑丝", "白丝", "肉丝", "光腿神器", "堆堆袜"]
+)
+def test_is_hosiery_item_name(name: str) -> None:
+    """袜类/丝袜单品名（含简称、光腿神器）识别为保留颜色品类。"""
+    assert is_hosiery_item_name(name)
+
+
+@pytest.mark.parametrize("name", ["高跟鞋", "红色细跟高跟鞋", "切尔西短靴", "凉拖", "靴子"])
+def test_is_shoe_item_name(name: str) -> None:
+    """以鞋/靴/靴子/拖结尾的鞋靴单品识别为保留颜色品类。"""
+    assert is_shoe_item_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["白色连裤袜", "红色细跟高跟鞋", "黑色乐福鞋", "小白鞋", "黑丝"]
+)
+def test_is_color_carry_item_type(name: str) -> None:
+    """袜类/鞋靴属于最终 item_type 保留「颜色+单品」完整名的品类。"""
+    assert is_color_carry_item_type(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["黑色百褶短裙", "白色针织开衫", "连衣裙", "丝巾", "皮革"]
+)
+def test_is_color_carry_item_type_miss(name: str) -> None:
+    """裙装/上衣/配饰等其它品类不保留颜色前缀，仍拆成独立 color 关联。"""
+    assert not is_color_carry_item_type(name)

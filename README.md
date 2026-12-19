@@ -973,15 +973,15 @@ fashion-inspo/
 
 ### 标签类别体系
 
-> 类别为检索分组维度（与表结构正交）；AI 打标按提示词结构产出：type→`item_type`（解析时拆分颜色前缀，颜色→`color`）、features→`item_feature`（格纹/条纹/碎花→`material`）、design_detail→`design_detail`、material→`material`、fit→`fit`、style→`style`、attributes→`attribute`、atmosphere→`atmosphere`、expression→`expression`、leg_posture→`leg_posture`（新键均为 snake_case，旧 PascalCase 输出自动归一）。
+> 类别为检索分组维度（与表结构正交）；AI 打标按提示词结构产出：type→`item_type`（袜类/丝袜与鞋靴保留「颜色+单品」完整名，如 `白色连裤袜`/`红色细跟高跟鞋`；其它品类解析时拆分颜色前缀，颜色→`color`）、features→`item_feature`（格纹/条纹/碎花→`material`）、design_detail→`design_detail`、material→`material`、fit→`fit`、style→`style`、attributes→`attribute`、atmosphere→`atmosphere`、expression→`expression`、leg_posture→`leg_posture`（新键均为 snake_case，旧 PascalCase 输出自动归一）。
 
 | 类别            | 示例                                         | 说明                                                                        |
 | --------------- | -------------------------------------------- | --------------------------------------------------------------------------- |
 | `style`         | JK制服, 汉服, Y2K, 法式, 新中式, 御姐风      | 风格体系（JK 需成套制式信号，单件不判）                                     |
-| `item_type`     | 过膝袜, 百褶短裙, 尖头细跟高跟鞋             | 单品类型（基础单品名；颜色拆成独立 `color` 关联，长度/款式仍写在单品名）    |
+| `item_type`     | 白色连裤袜, 红色细跟高跟鞋, 百褶短裙, 黑色百褶短裙 | 单品类型（袜类/丝袜与鞋靴保留颜色完整名，其它品类为基础单品名、颜色拆成独立 `color` 关联；长度/款式仍写在单品名） |
 | `design_detail` | 泡泡袖, V领, 高腰, 百褶, 开衩                | 款式细节（袖型/领型/腰位/口袋/系带等）                                      |
 | `material`      | 针织, 牛仔, 蕾丝, 丝绒, 漆皮, 格纹, 条纹, 碎花 | 面料/材质/质感                                                            |
-| `color`         | 白色, 海军蓝, 酒红, 黑色                     | 颜色（AI 打标 `items.color` 与 item_type 颜色前缀拆出的独立关联）           |
+| `color`         | 白色, 海军蓝, 酒红, 黑色                     | 颜色（AI 打标 `items.color` 与其它品类 item_type 颜色前缀拆出的独立关联；袜类/鞋靴也会同时保留独立 color 标签） |
 | `item_feature`  | 纯色, 细跟, 无花纹, 金属装饰                 | 单品级补充特征（`items.features` 的规范类别，2026-12-16 新增）              |
 | `body_part`     | 身体部位 / 穿着方式                          | 保留给真正的身体部位/穿着方式；人工维护，AI 不输出                          |
 | `fit`           | 宽松, 修身, Oversized, 直筒                  | 版型                                                                        |
@@ -991,7 +991,7 @@ fashion-inspo/
 | `leg_posture`   | 二郎腿, 双腿交叉, 脚踝交叉, 单腿抬起, 双腿分开, 踮脚, 屈膝 | 腿部姿态（仅保留可检索关系词；`双腿并拢` 仅人工维护，不参与 AI 自动打标） |
 | `outfit`        | 御姐长腿高跟鞋穿搭, 白色系穿搭, 网球穿搭     | 穿搭大标签（精选层：手动 + AI 总结，宁缺毋滥）                              |
 
-> **存量治理**：AI 打标类别曾经历一轮「颜色剥离」——`item_type` 里剥离出的纯颜色词改归 `color` 并补建关联（撞名自动合并），`body_part` 的历史产物按语义重分类到 `material`/`design_detail`/`fit`，类别命名统一为 snake_case。2026-12-16 进一步落地：`items.features` 迁入 `item_feature`（`格纹/条纹/碎花` 归 `material`），`item_type` 颜色前缀拆成独立 `color` 关联，`body_part` 保留给真正的身体部位/穿着方式；低使用标签不自动删除，由聚类合并建议处理。标签健康度扫描按类别输出统计（长尾率/最高频占比）。
+> **存量治理**：AI 打标类别曾经历一轮「颜色剥离」——`item_type` 里剥离出的纯颜色词改归 `color` 并补建关联（撞名自动合并），`body_part` 的历史产物按语义重分类到 `material`/`design_detail`/`fit`，类别命名统一为 snake_case。2026-12-16 进一步落地：`items.features` 迁入 `item_feature`（`格纹/条纹/碎花` 归 `material`），`item_type` 颜色前缀拆成独立 `color` 关联，`body_part` 保留给真正的身体部位/穿着方式；低使用标签不自动删除，由聚类合并建议处理。标签健康度扫描按类别输出统计（长尾率/最高频占比）。2026-12-19 起袜类/丝袜与鞋靴最终 `item_type` 恢复「颜色+单品」完整名（如 `白色连裤袜`、`红色细跟高跟鞋`），颜色剥离治理跳过这两类标签。
 >
 > **命名合规**：打标命名口径（袜/鞋/裙裸词、丝袜缺长度）统一收敛在 `app/utils/tag_compliance.py`，**打标落库过滤与健康度「不合规命名」扫描共用同一份规则**——新分析不产生裸词，存量裸词可在「标签高级管理 → 健康度」勾选合并到规范标签或删除。
 

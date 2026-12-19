@@ -281,9 +281,10 @@ class Settings(BaseSettings):
     quality_classifier_threshold: float = 0.9  # 自动拒绝的置信度阈值（宁缺毋滥，低置信度仍走 VLM 复审）
 
     # AI 分析 Prompt（运行时可变，前端可编辑）
-    # 核心治理原则：单品名只含品类+关键款式特征（不含颜色、≤12 字，与
-    # TAG_NAME_MAX_LENGTH 一致），颜色一律写入 items[].color；原 wear_style
-    # 维度拆分为 design_detail（款式细节）与 material（面料材质）。
+    # 核心治理原则：单品 type 以颜色开头、≤12 字（与 TAG_NAME_MAX_LENGTH 一致）；
+    # 袜类/丝袜与鞋靴的最终 item_type 保留「颜色+单品」完整名（如白色连裤袜、
+    # 红色细跟高跟鞋），其它品类颜色拆成独立 color 关联；原 wear_style 维度
+    # 拆分为 design_detail（款式细节）与 material（面料材质）。
     ai_analysis_prompt: str = _DEFAULT_AI_ANALYSIS_PROMPT
 
     # 采集引擎

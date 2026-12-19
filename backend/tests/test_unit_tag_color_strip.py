@@ -6,10 +6,9 @@
 1. 剥离规则：长词优先（「米白色」不能剥成「米」+「白色」）、纯颜色名不剥空；
 2. dry-run 的预计数必须与 apply 的实际结果一致（否则用户按预览决定，落地却不同）；
 3. 撞名合并：关联重指向 + 同素材双关联去重 + 别名搬迁 + 跨类别不合并；
-4. apply 写操作历史，可用于回滚。
+4. apply 写操作历史，可用于回滚；
+5. 袜类/丝袜与鞋靴保留「颜色+单品」完整名，治理跳过（见 test_tag_category）。
 """
-
-import pytest
 
 from sqlalchemy import select
 
@@ -103,8 +102,8 @@ async def _prepare_scene() -> dict:
     ids = {
         "white": await _tag("白色", "color"),
         "blue": await _tag("蓝色", "color"),
-        "strip_a": await _tag("白色尖头高跟鞋", "item_type"),
-        "strip_b": await _tag("蓝色尖头高跟鞋", "item_type"),
+        "strip_a": await _tag("白色针织开衫", "item_type"),
+        "strip_b": await _tag("蓝色针织开衫", "item_type"),
         "other": await _tag("通勤", "style"),
     }
     await _insp("ci1")
@@ -115,7 +114,7 @@ async def _prepare_scene() -> dict:
 
 
 async def test_dry_run_reports_merge_and_repoint(client):
-    """两个颜色前缀标签剥完都叫「尖头高跟鞋」：先 rename、后到的 merge 到它。"""
+    """两个颜色前缀标签剥完都叫「针织开衫」：先 rename、后到的 merge 到它。"""
     ids = await _prepare_scene()
 
     async with async_session() as db:
@@ -132,7 +131,7 @@ async def test_dry_run_reports_merge_and_repoint(client):
 
 async def test_apply_matches_dry_run_and_mutates(client):
     """apply 的实际数字必须与 dry-run 一致（用户是按预览决定要不要执行的）。"""
-    ids = await _prepare_scene()
+    await _prepare_scene()
 
     async with async_session() as db:
         preview = await dry_run_color_strip(db, category="item_type")
@@ -146,10 +145,10 @@ async def test_apply_matches_dry_run_and_mutates(client):
 
     async with async_session() as db:
         tags = {t.name for t in (await db.execute(select(Tag))).scalars()}
-    # 「白色尖头高跟鞋」被改名合并掉；只剩不带颜色的单品名
-    assert "白色尖头高跟鞋" not in tags
-    assert "蓝色尖头高跟鞋" not in tags
-    assert "尖头高跟鞋" in tags
+    # 「白色针织开衫」被改名合并掉；只剩不带颜色的单品名
+    assert "白色针织开衫" not in tags
+    assert "蓝色针织开衫" not in tags
+    assert "针织开衫" in tags
     assert "综合" not in tags
 
 
@@ -204,8 +203,8 @@ async def test_apply_skips_when_alias_collision(client):
 async def test_apply_skips_cross_category_merge(client):
     """新名被其它类别标签占用时跳过，避免把 item_type 融进 body_part。"""
     await _tag("白色", "color")
-    await _tag("白色尖头高跟鞋", "item_type")
-    await _tag("尖头高跟鞋", "body_part")  # 跨类别占位（标签名全局唯一）
+    await _tag("白色针织开衫", "item_type")
+    await _tag("针织开衫", "body_part")  # 跨类别占位（标签名全局唯一）
 
     async with async_session() as db:
         preview = await dry_run_color_strip(db, category="item_type")
@@ -259,7 +258,7 @@ async def test_apply_preserves_ai_extracted_snapshots_on_merge(client):
             inspiration_id="ci2",
             model_name="m",
             log_type="analysis",
-            raw_response='{"items": [{"type": "蓝色尖头高跟鞋", "color": "蓝色"}]}',
+            raw_response='{"items": [{"type": "蓝色针织开衫", "color": "蓝色"}]}',
         )
         db.add(log)
         await db.flush()
@@ -286,7 +285,7 @@ async def test_apply_preserves_ai_extracted_snapshots_on_merge(client):
             await db.execute(select(Tag.id).where(Tag.id == ids["strip_b"]))
         ).scalar_one_or_none()
     names = {name for name, _category in rows}
-    assert "尖头高跟鞋" in names
+    assert "针织开衫" in names
     assert "蓝色" in names
     assert source_exists is None
 

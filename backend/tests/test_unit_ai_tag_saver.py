@@ -59,7 +59,7 @@ def test_no_atmosphere_key_is_safe():
 
 
 def test_bare_hosiery_type_dropped():
-    """袜类 type 无颜色前缀（裸词「丝袜」「过膝袜」）时丢弃 type。"""
+    """袜类 type 无颜色时丢弃；带颜色/长度或公认简称的保留颜色完整名。"""
     data = {
         "items": [
             {"type": "丝袜", "color": ""},
@@ -70,9 +70,9 @@ def test_bare_hosiery_type_dropped():
         ]
     }
     by_cat = _names_by_category(data)
-    # 裸词与缺长度丝袜泛称（黑色丝袜）被丢弃；带长度/公认简称的保留。
-    # 黑色过膝袜拆分：item_type=过膝袜、color=黑色
-    assert by_cat.get("item_type") == ["过膝袜", "白丝"]
+    # 裸词与缺长度丝袜泛称（黑色丝袜）被丢弃；带长度/公认简称的保留，
+    # 袜类 item_type 恢复「颜色+单品」完整名（同时产出独立 color 标签）
+    assert by_cat.get("item_type") == ["黑色过膝袜", "白丝"]
     assert by_cat.get("color") == ["黑色"]
 
 
@@ -90,25 +90,30 @@ def test_lengthless_silk_stocking_dropped():
         ]
     }
     by_cat = _names_by_category(data)
-    # 无长度丝袜泛称全部丢弃；连裤袜等写明长度的保留（颜色拆成独立 color）
-    assert by_cat.get("item_type") == ["连裤丝袜", "透肉连裤袜", "黑丝连裤袜"]
+    # 无长度丝袜泛称全部丢弃；连裤袜等写明长度的保留颜色完整名
+    assert by_cat.get("item_type") == [
+        "黑色连裤丝袜",
+        "黑色透肉连裤袜",
+        "黑丝连裤袜",
+    ]
     # 被丢弃 type 的 color 字段照常产出
     assert "黑色" in by_cat.get("color", [])
     assert "肉色" in by_cat.get("color", [])
 
 
-def test_hosiery_color_still_kept_when_type_dropped():
-    """type 为裸袜词被丢弃时，同单品的 color 字段仍正常产出 color 标签。"""
+def test_hosiery_color_combined_from_color_field():
+    """袜类 type 未带颜色时用 items.color 合成完整名；缺长度泛称仍丢弃。"""
     data = {
         "items": [
-            {"type": "丝袜", "color": "黑色"},
+            {"type": "连裤袜", "color": "白色"},
             {"type": "过膝袜", "color": "白色"},
+            {"type": "丝袜", "color": "黑色"},
         ]
     }
     by_cat = _names_by_category(data)
-    # type 仍是裸袜词（没有颜色前缀），按原合规规则丢弃；color 字段照常产出
-    assert by_cat.get("item_type") is None
-    assert by_cat.get("color") == ["黑色", "白色"]
+    # 连裤袜/过膝袜补色后合规；「丝袜」补色后仍是缺长度泛称，丢弃 type
+    assert by_cat.get("item_type") == ["白色连裤袜", "白色过膝袜"]
+    assert by_cat.get("color") == ["白色", "黑色"]
 
 
 def test_non_hosiery_item_types_unaffected():
@@ -133,7 +138,7 @@ def test_bare_hosiery_dropped_from_material_key():
     by_cat = _names_by_category(data)
     # 丝袜裸词不产出 material 标签；皮革等正常保留
     assert by_cat.get("material") == ["皮革"]
-    assert by_cat.get("item_type") == ["过膝袜"]
+    assert by_cat.get("item_type") == ["黑色过膝袜"]
     assert by_cat.get("color") == ["黑色"]
 
 
@@ -146,7 +151,7 @@ def test_bare_hosiery_dropped_from_features():
         ]
     }
     by_cat = _names_by_category(data)
-    assert by_cat.get("item_type") == ["长筒袜"]
+    assert by_cat.get("item_type") == ["白色长筒袜"]
     assert by_cat.get("color") == ["白色"]
     # 「丝袜」裸词不产出 item_feature；其它 feature 词保留
     assert by_cat.get("item_feature") == ["长筒", "纯色"]
@@ -192,27 +197,33 @@ def test_bare_shoe_word_dropped_from_features():
         ]
     }
     by_cat = _names_by_category(data)
-    # 合规 type 保留；裸「高跟鞋」不产出 item_feature 标签，细跟等细节保留
-    assert by_cat.get("item_type") == ["尖头细跟高跟鞋"]
+    # 合规 type 保留颜色完整名；裸「高跟鞋」不产出 item_feature 标签，细跟等细节保留
+    assert by_cat.get("item_type") == ["黑色尖头细跟高跟鞋"]
     assert by_cat.get("color") == ["黑色"]
     assert by_cat.get("item_feature") == ["细跟"]
 
 
 def test_bare_shoe_word_dropped_from_type():
-    """type 为裸鞋词（无颜色，如「凉鞋」「乐福鞋」）时不落为 item_type。"""
+    """裸鞋词无颜色时丢弃；有颜色（type 或 color 字段）时保留颜色完整名。"""
     data = {
         "items": [
             {"type": "凉鞋", "color": ""},
             {"type": "乐福鞋", "color": "黑色"},
             {"type": "黑色乐福鞋", "color": "黑色"},
             {"type": "尖头细跟高跟凉鞋", "color": ""},
+            {"type": "细跟高跟鞋", "color": "红色"},
         ]
     }
     by_cat = _names_by_category(data)
-    # 无颜色且无款式的裸鞋丢弃；乐福鞋/凉鞋可拆成基础单品+独立颜色
-    assert by_cat.get("item_type") == ["乐福鞋", "尖头细跟高跟凉鞋"]
+    # 无颜色的裸鞋丢弃；乐福鞋从 color 字段补全为「黑色乐福鞋」，
+    # 细跟高跟鞋补全为「红色细跟高跟鞋」，无颜色但有款式修饰的保留
+    assert by_cat.get("item_type") == [
+        "黑色乐福鞋",
+        "尖头细跟高跟凉鞋",
+        "红色细跟高跟鞋",
+    ]
     # 同一颜色被两个单品重复输出时只保留一次（snapshot 唯一约束需要）
-    assert by_cat.get("color") == ["黑色"]
+    assert by_cat.get("color") == ["黑色", "红色"]
 
 
 def test_bare_shoe_word_dropped_from_design_detail_and_material():
@@ -225,7 +236,7 @@ def test_bare_shoe_word_dropped_from_design_detail_and_material():
     by_cat = _names_by_category(data)
     assert by_cat.get("design_detail") == ["尖头"]
     assert by_cat.get("material") == ["皮革"]
-    assert by_cat.get("item_type") == ["高跟鞋"]
+    assert by_cat.get("item_type") == ["黑色高跟鞋"]
     assert by_cat.get("color") == ["黑色"]
 
 
@@ -239,15 +250,21 @@ def test_null_type_and_features_do_not_crash_or_emit_none():
     }
     by_cat = _names_by_category(data)
     assert "None" not in by_cat.get("item_type", [])
-    assert by_cat.get("item_type") == ["过膝袜"]
+    assert by_cat.get("item_type") == ["黑色过膝袜"]
     assert by_cat.get("color") == ["黑色"]
     assert by_cat.get("item_feature") == ["纯色", "长筒"]
 
 
 def test_items_string_list_treated_as_item_type():
-    data = {"items": ["针织开衫", "半身裙"]}
+    data = {"items": ["针织开衫", "半身裙", "白色连裤袜", "红色细跟高跟鞋"]}
     by_cat = _names_by_category(data)
-    assert by_cat.get("item_type") == ["针织开衫", "半身裙"]
+    assert by_cat.get("item_type") == [
+        "针织开衫",
+        "半身裙",
+        "白色连裤袜",
+        "红色细跟高跟鞋",
+    ]
+    assert by_cat.get("color") == ["白色", "红色"]
 
 
 def test_duplicate_tags_are_deduped_across_items():
@@ -258,7 +275,7 @@ def test_duplicate_tags_are_deduped_across_items():
         ]
     }
     by_cat = _names_by_category(data)
-    assert by_cat.get("item_type") == ["乐福鞋"]
+    assert by_cat.get("item_type") == ["黑色乐福鞋"]
     assert by_cat.get("color") == ["黑色"]
 
 
@@ -343,8 +360,22 @@ def test_bare_hosiery_kept_when_has_color():
         ]
     }
     by_cat = _names_by_category(data)
-    assert by_cat.get("item_type") == ["吊带袜", "黑丝"]
+    assert by_cat.get("item_type") == ["黑色吊带袜", "黑丝"]
     assert by_cat.get("color") == ["黑色"]
+
+
+def test_color_not_duplicated_when_type_already_has_color_word():
+    """「小白鞋」「黑丝」自带颜色语义，不再叠加 color 字段里的颜色词。"""
+    data = {
+        "items": [
+            {"type": "小白鞋", "color": "白色", "features": []},
+            {"type": "黑丝", "color": "黑色", "features": []},
+            {"type": "白色连裤袜", "color": "白色", "features": []},
+        ]
+    }
+    by_cat = _names_by_category(data)
+    assert by_cat.get("item_type") == ["小白鞋", "黑丝", "白色连裤袜"]
+    assert by_cat.get("color") == ["白色", "黑色"]
 
 
 def test_multiple_leading_color_prefixes_are_split():

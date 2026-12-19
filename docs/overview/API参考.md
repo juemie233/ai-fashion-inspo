@@ -602,7 +602,7 @@
 | `POST` | `/api/tags/clusters/apply` | `tag_clusters_apply` | 应用选中的候选组：组内合并（可选保留源名为别名），全部写操作历史。 |
 | `POST` | `/api/tags/network/analyze` | `tag_network_analyze` | 提交网络图分析任务（异步执行，返回 task_id 供轮询进度）。 |
 | `POST` | `/api/tags/batch-edit` | `tag_batch_edit` | 批量高级编辑：正则查找替换 / 前后缀增删 / 格式归一化 / 正则批量合并。 |
-| `POST` | `/api/tags/color-strip/dry-run` | `tag_color_strip_dry_run` | 单品标签颜色剥离 dry-run：返回统计与样例，不写库。 |
+| `POST` | `/api/tags/color-strip/dry-run` | `tag_color_strip_dry_run` | 单品标签颜色剥离 dry-run：返回统计与样例，不写库（袜类/丝袜与鞋靴保留颜色完整名，跳过）。 |
 | `POST` | `/api/tags/color-strip/apply` | `tag_color_strip_apply` | 单品标签颜色剥离执行：剥离颜色前缀重命名/合并并补建颜色关联（单事务）。 |
 | `GET` | `/api/tags/tree` | `tag_tree` | 获取层级树某一层的节点（懒加载）；parent_id 缺省/null 表示根节点。 |
 | `POST` | `/api/tags/move` | `tag_move` | 批量移动标签层级。请求体: {"moves": [{"tag_id": 5, "parent_id": 12}, |

@@ -15,6 +15,7 @@ import json
 import re
 import time
 
+from collections.abc import Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ from app.services.ai_parser import (
 from app.services.ai_service.common import _read_image_base64, logger
 from app.services.model_prompt import prompt_version as _prompt_version
 from app.services.ai_tag_saver import (
+    base_item_type_for_compare,
     clear_ai_tags,
     color_prefixes_for_db,
     iter_extracted_tags,
@@ -834,12 +836,14 @@ def _derive_video_outfit_change(
     *,
     ok_frames: int,
     min_frame_support: int = 1,
+    color_prefixes: Sequence[str] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """按帧单品集合差异推断视频是否换装。
 
     单帧模型无法知道跨帧是否换装，因此在融合阶段做确定性判断：
-    - 只使用 ``item_type`` 标签名作为「穿搭签名」（不含 color：光线/近景导致
-      白色/米白等颜色词不一致时不至于误判换装）；
+    - 只使用 ``item_type`` 标签的基础单品名作为「穿搭签名」（不含颜色：袜类/
+      鞋靴 item_type 带颜色前缀时先剥离，光线/近景导致白色/米白等颜色词不一致
+      时不至于误判换装）；
     - 若存在包含 >=2 个单品的帧，则只用这些信息完整帧比较，忽略只检出 1 个单品
       的近景/局部帧；只有全部帧都只检出一个单品（如连衣裙单穿）时才使用全部帧；
     - 至少 2 个有效帧才判断；任意两帧 Jaccard 相似度最低值 < 0.5 判为换装，
@@ -849,7 +853,11 @@ def _derive_video_outfit_change(
     """
     raw_frames: list[tuple[int, set[str]]] = []
     for frame_idx, tags in frame_tags:
-        tokens = {name for name, category, _confidence in tags if category == "item_type" and name}
+        tokens = {
+            base_item_type_for_compare(name, color_prefixes)
+            for name, category, _confidence in tags
+            if category == "item_type" and name
+        }
         if tokens:
             raw_frames.append((frame_idx, tokens))
     rich_frames = [entry for entry in raw_frames if len(entry[1]) >= 2]
@@ -1199,6 +1207,7 @@ async def analyze_video_detail(
             frame_tag_batches,
             ok_frames=ok_frames,
             min_frame_support=getattr(settings, "video_tag_min_frame_support", 1),
+            color_prefixes=color_prefixes,
         )
         if outfit_change_label and outfit_change_detail:
             fused[outfit_change_label] = (

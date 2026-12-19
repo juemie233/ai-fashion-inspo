@@ -453,7 +453,8 @@ async def tag_health_issues(
 
     issue_type: orphan | low_frequency | low_quality_name | duplicate | noncompliant
     （noncompliant = 不符合存量打标命名口径：缺长度丝袜/无长度袜类泛称；
-    颜色已拆成独立 color 关联，裸鞋/裸裙不再按无颜色误报）
+    袜类/鞋靴最终 item_type 可带颜色完整名，其它品类颜色拆成独立 color 关联，
+    裸鞋/裸裙不再按无颜色误报）
     """
     from sqlalchemy import select
 
@@ -622,7 +623,7 @@ async def tag_color_strip_dry_run(
     payload: dict | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """单品标签颜色剥离 dry-run：返回统计与样例，不写库。
+    """单品标签颜色剥离 dry-run：返回统计与样例，不写库（袜类/丝袜与鞋靴保留颜色完整名，跳过）。
 
     请求体可选: {"category": "item_type", "limit": 0}
     （category 参与治理的标签类别；limit 只处理前 N 个，0 表示全部）
@@ -642,6 +643,7 @@ async def tag_color_strip_apply(
 ) -> dict:
     """单品标签颜色剥离执行：剥离颜色前缀重命名/合并并补建颜色关联（单事务）。
 
+    袜类/丝袜与鞋靴保留「颜色+单品」完整名，自动跳过不参与剥离。
     请求体可选: {"category": "item_type", "limit": 0}
     建议先调用 dry-run 预览统计与样例后再执行。
     """

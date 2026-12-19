@@ -970,8 +970,9 @@ async def test_video_frames_run_same_second_verification(_fake_http, monkeypatch
                 .where(AIAnalysisTag.log_id == log_id)
             )
         ).scalars().all()
-    # 判定“连裤袜”已应用到两帧，融合后标签为连裤袜而不是高风险过膝袜
-    assert "连裤袜" in tags_rows
+    # 判定“连裤袜”已应用到两帧，融合后为带颜色完整名「黑色连裤袜」而不是过膝袜
+    assert "黑色连裤袜" in tags_rows
+    assert "连裤袜" not in tags_rows
     assert "过膝袜" not in tags_rows
     assert "双腿并拢" in tags_rows  # 腿部验证保留高置信度并拢
     async with async_session() as db:
@@ -1054,8 +1055,8 @@ async def test_video_verification_exception_keeps_first_round_result(_fake_http,
                 .where(AIAnalysisTag.log_id == logs[0].id)
             )
         ).scalars().all()
-    # 验证器异常时保留第一轮结果（不改写过膝袜、不删除双腿并拢）
-    assert "过膝袜" in tags_rows
+    # 验证器异常时保留第一轮结果（保留带颜色过膝袜、不删除双腿并拢）
+    assert "黑色过膝袜" in tags_rows
     assert "双腿并拢" in tags_rows
 
 
@@ -1322,3 +1323,47 @@ def test_derive_outfit_change_ignores_partial_frames_and_color_synonyms():
     _, low_support = az._derive_video_outfit_change(changed2, ok_frames=4)
     assert full_support is not None and low_support is not None
     assert full_support["confidence"] > low_support["confidence"]
+
+
+def test_derive_outfit_change_strips_hosiery_and_shoe_colors():
+    """袜类/鞋靴 item_type 带颜色完整名时，对比仍忽略颜色避免误判换装。"""
+    same = [
+        (
+            1,
+            [
+                ("黑色百褶短裙", "item_type", 0.8),
+                ("白色连裤袜", "item_type", 0.8),
+                ("黑色细跟高跟鞋", "item_type", 0.8),
+            ],
+        ),
+        (
+            2,
+            [
+                ("黑色百褶短裙", "item_type", 0.8),
+                ("米白色连裤袜", "item_type", 0.8),
+                ("红色细跟高跟鞋", "item_type", 0.8),
+            ],
+        ),
+    ]
+    label, detail = az._derive_video_outfit_change(same, ok_frames=2)
+    assert label == "同套穿搭"
+    assert detail is not None and detail["outfit_similarity"] == 1.0
+
+    changed = [
+        (
+            1,
+            [
+                ("白色连裤袜", "item_type", 0.8),
+                ("红色细跟高跟鞋", "item_type", 0.8),
+            ],
+        ),
+        (
+            2,
+            [
+                ("黑色长筒袜", "item_type", 0.8),
+                ("棕色切尔西短靴", "item_type", 0.8),
+            ],
+        ),
+    ]
+    label2, _ = az._derive_video_outfit_change(changed, ok_frames=2)
+    assert label2 == "换装"
