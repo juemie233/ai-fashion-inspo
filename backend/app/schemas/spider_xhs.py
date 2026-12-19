@@ -28,9 +28,7 @@ class SpiderXhsFetchRequest(BaseModel):
     sort_type: int = Field(
         default=0, ge=0, le=4, description="搜索排序：0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏"
     )
-    note_type: int = Field(
-        default=0, ge=0, le=2, description="搜索类型：0 不限 1 视频 2 图文"
-    )
+    note_type: int = Field(default=0, ge=0, le=2, description="搜索类型：0 不限 1 视频 2 图文")
 
     @model_validator(mode="after")
     def _validate_target(self) -> "SpiderXhsFetchRequest":
@@ -43,3 +41,12 @@ class SpiderXhsFetchRequest(BaseModel):
         if self.mode in ("note", "user", "likes", "collects", "comments") and not self.url:
             raise ValueError(f"{self.mode} 模式必须提供 url")
         return self
+
+
+class SpiderXhsTaskActionRequest(BaseModel):
+    """Spider_XHS 采集历史批次动作（质量审核 / 提交 AI 标签分析）。"""
+
+    ids: list[str] | None = Field(
+        default=None,
+        description="可选的素材 ID 列表；省略表示整批（仍会按质量状态过滤）",
+    )

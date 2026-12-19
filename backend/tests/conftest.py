@@ -29,6 +29,8 @@ for _sub in (
 # 否则测试会读写/清空真实 backend/storage/lancedb（历史事故：向量「几乎全部缺失」）
 os.environ["LANCEDB_DIR"] = f"{_TMP}/storage/lancedb"
 os.environ["API_KEY"] = ""  # 显式空值覆盖本机 backend/.env 的真实密钥；认证测试自行设置
+# 本机调高文本嵌入并发不能污染测试默认值（测试固定断言默认顺序执行）
+os.environ["VECTOR_EMBED_CONCURRENCY"] = "1"
 # 外部若设置了 ALEMBIC_DB_URL（如本地排查/临时库验证），alembic 会优先用它而不是
 # 测试临时库，导致测试库走 create_all、缺迁移里的 server_default 并污染真实排查库；
 # 测试一律以 DATABASE_URL 指向的临时库为准。
@@ -188,6 +190,9 @@ def clean_state(client):
         settings.storage_root / "garments",
         # 合集导出产物（2026-11-20 P2）：token 目录按用例隔离，避免跨用例残留
         settings.storage_root / "exports",
+        # 采集批次清单（f2 / Spider_XHS 历史结果）：临时库清表后 id 会复用，
+        # 不清理会让上一个用例的批次文件挂到下一个用例同 id 的任务上
+        settings.storage_root / "import_batches",
         settings.lancedb_dir,  # 向量库（LanceDB 落盘目录，含 .text-formula-version 标记）
     ]:
         if dir_path.exists():
@@ -246,7 +251,8 @@ def guard_f2_merge_off_real_roots(tmp_path, monkeypatch):
 
     def guarded(roots=None):
         requested = (
-            list(roots) if roots is not None
+            list(roots)
+            if roots is not None
             else [f2_common.DEFAULT_F2_LIKE_ROOT, f2_common.DEFAULT_F2_COLLECT_ROOT]
         )
         for root in requested:

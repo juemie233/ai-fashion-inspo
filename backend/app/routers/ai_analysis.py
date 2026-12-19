@@ -8,7 +8,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -20,6 +20,10 @@ from app.services import ai_analysis_review as review_svc
 from app.services.model_prompt import prompt_version as _prompt_version
 from app.services.model_prompt import get_model_prompt, get_prompt_versions
 from app.services.ollama_utils import is_ollama_running, start_ollama
+from app.services.spider_xhs.identity import (
+    SPIDER_XHS_QUALITY_GATE_DETAIL,
+    is_spider_xhs_source,
+)
 from app.services.task_runner import (
     MAX_MULTI_COMBINATIONS,
     create_batch_analyze_task,
@@ -91,6 +95,23 @@ async def _exclude_inflight_ids(db: AsyncSession, inspiration_ids: list[str]) ->
     return kept, set(inspiration_ids) - set(kept)
 
 
+async def _spider_xhs_quality_blocked_ids(db: AsyncSession, inspiration_ids: list[str]) -> set[str]:
+    """找出「Spider_XHS 来源且尚未通过质量审查」的素材 ID（禁止提交 AI 分析）。"""
+    blocked: set[str] = set()
+    for chunk in _chunked(inspiration_ids):
+        rows = await db.execute(
+            select(
+                Inspiration.id,
+                Inspiration.quality_status,
+                Inspiration.source_platform_id,
+            ).where(Inspiration.id.in_(chunk))
+        )
+        for iid, quality, source_platform_id in rows.all():
+            if is_spider_xhs_source(source_platform_id) and (quality or "pending") != "approved":
+                blocked.add(iid)
+    return blocked
+
+
 # ============ AI 分析 ============
 
 
@@ -122,6 +143,8 @@ async def analyze_inspiration(
         raise HTTPException(status_code=404, detail="灵感素材未找到")
     if inspiration.media_type not in ("image", "video"):
         raise HTTPException(status_code=400, detail="仅支持分析图片/视频素材")
+    if await _spider_xhs_quality_blocked_ids(db, [inspiration_id]):
+        raise HTTPException(status_code=400, detail=SPIDER_XHS_QUALITY_GATE_DETAIL)
 
     # 进行中幂等：已进入未完成 batch/multi 任务（含刚创建的单图任务）则不重复调度，
     # 避免连点/与批量任务并发重复分析堆显存。
@@ -458,22 +481,28 @@ async def batch_analyze(
             )
         )
         found_ids.update(r[0] for r in result.all())
-    valid_ids = [iid for iid in inspiration_ids if iid in found_ids]
+    quality_blocked_ids = await _spider_xhs_quality_blocked_ids(db, inspiration_ids)
+    valid_ids = [iid for iid in inspiration_ids if iid in found_ids and iid not in quality_blocked_ids]
     # 排除已在「进行中/排队中」的素材（内存队列 + 数据库任务队列），避免重复分析
     valid_ids, inflight = await _exclude_inflight_ids(db, valid_ids)
     skipped = len(inspiration_ids) - len(valid_ids)
+    quality_blocked = len(quality_blocked_ids)
     skipped_by_inflight = len(inflight)
     # skipped 同时包含「不存在/类型不支持」和「已在队列中」两类，消息必须分开说明，
     # 不能把已在队列中的素材误报成不存在。
-    skipped_invalid = max(0, skipped - skipped_by_inflight)
+    skipped_invalid = max(0, skipped - skipped_by_inflight - quality_blocked)
     skip_parts: list[str] = []
     if skipped_invalid > 0:
         skip_parts.append(f"跳过 {skipped_invalid} 个素材（不存在或类型不支持）")
+    if quality_blocked > 0:
+        skip_parts.append(f"跳过 {quality_blocked} 个 Spider_XHS 未通过质量审查的素材")
     if skipped_by_inflight > 0:
         skip_parts.append(f"跳过 {skipped_by_inflight} 个素材（已在分析队列中）")
     skip_suffix = ("，" + "；".join(skip_parts)) if skip_parts else ""
 
     if not valid_ids:
+        if quality_blocked > 0:
+            raise HTTPException(status_code=400, detail=SPIDER_XHS_QUALITY_GATE_DETAIL)
         if inflight and len(inspiration_ids) == len(inflight):
             raise HTTPException(
                 status_code=400,
@@ -690,6 +719,8 @@ async def retry_analysis(
         raise HTTPException(status_code=404, detail="灵感素材未找到")
     if inspiration.media_type not in ("image", "video"):
         raise HTTPException(status_code=400, detail="暂不支持分析该素材类型")
+    if await _spider_xhs_quality_blocked_ids(db, [inspiration_id]):
+        raise HTTPException(status_code=400, detail=SPIDER_XHS_QUALITY_GATE_DETAIL)
 
     # 已在「进行中/排队中」则不重复调度（避免与批量任务并发重复分析）
     kept, _inflight = await _exclude_inflight_ids(db, [inspiration_id])
@@ -769,6 +800,15 @@ async def retry_all_failed(
 
     if not failed:
         return {"message": "没有失败的记录", "count": 0}
+
+    blocked_ids = await _spider_xhs_quality_blocked_ids(db, [target.inspiration_id for target in failed])
+    quality_blocked = len(blocked_ids)
+    failed = [target for target in failed if target.inspiration_id not in blocked_ids]
+    if not failed:
+        return {
+            "message": f"{quality_blocked} 个 Spider_XHS 素材未通过质量审查，未加入分析队列",
+            "count": 0,
+        }
 
     # 排除已在「进行中/排队中」的素材，避免与其它任务重复分析
     kept_ids, _inflight = await _exclude_inflight_ids(db, [t.inspiration_id for t in failed])
@@ -927,6 +967,11 @@ async def retag_analysis_by_tag(
             InspirationTag.source == "ai_generated",
             Inspiration.deleted_at.is_(None),
             Inspiration.media_type.in_(("image", "video")),
+            or_(
+                Inspiration.source_platform_id.is_(None),
+                ~Inspiration.source_platform_id.like("spider_xhs:%"),
+                Inspiration.quality_status == "approved",
+            ),
         )
     )
     inspiration_ids = sorted({r[0] for r in rows.all()})

@@ -1,6 +1,6 @@
 # Spider_XHS 接入实现说明（方案 A）
 
-> **状态**：方案 A 已接入（2026-12-19，实验性）。外部 Spider_XHS 通过独立虚拟环境 + 桥接脚本 + 子进程调用；前端入口位于「采集管理 → 采集任务 → 小红书 · Spider_XHS」通道（`SpiderXhsCard`），也可直接使用 API。
+> **状态**：方案 A 已接入（2026-12-19，实验性）。外部 Spider_XHS 通过独立虚拟环境 + 桥接脚本 + 子进程调用；前端入口位于「采集管理 → 采集任务 → 小红书 · Spider_XHS」通道（`SpiderXhsCard` + `SpiderXhsTaskHistory`），也可直接使用 API。
 > 真源：`backend/app/services/spider_xhs/bridge.py`、`backend/app/services/spider_xhs/importer.py`、`backend/app/services/task_runners/spider_xhs_fetch.py`、`backend/app/routers/spider_xhs.py`、`backend/scripts/spider_xhs_bridge.py`。
 
 ## 1. 为什么选方案 A
@@ -81,6 +81,10 @@
   `imported` / `skipped_duplicate` / `skipped_seen` / `failed` / `errors` / `bridge_errors` /
   `comments_count` / `comments`（前 50 条预览）/ `comments_truncated` / `manifest_path` / `log_path`；
   任务中心任务类型显示「小红书 Spider_XHS 采集」。
+- 采集历史 / 结果与质量门禁接口：
+  - `GET /api/spider-xhs/tasks/{task_id}/results`：分页浏览本批素材（`state=all/pending/approved/rejected/trash/gone`，可按 `author` 筛选），返回本批质量状态计数、作者分布与素材当前库内状态；
+  - `POST /api/spider-xhs/tasks/{task_id}/quality-check`：为批次内待审核素材创建 `quality_check` 任务（可传 `ids` 限定选中项）；
+  - `POST /api/spider-xhs/tasks/{task_id}/analyze`：只把本批**已通过质量审查**（`quality_status=approved`）的素材提交 `batch_analyze`；待审核/已拒绝素材自动跳过，全部不满足时返回 400。
 
 示例：
 
@@ -148,7 +152,16 @@ manifest 结构（`storage/spider_xhs/task_{id}/manifest.json`）：
 - 图片/视频缩略图复用 `file_service.generate_thumbnail`（视频 ffmpeg 首帧）；
 - 本地 `bloggers` 表已有同 `platform_user_id`/主页的小红书博主时自动建立博主关联；
 - 登记向量回填任务；不自动触发 AI 打标；源媒体保留在任务输出目录以便失败重试/追溯；
+- Spider_XHS 素材的 `source_platform_id` 写入 `spider_xhs:{note_id}#{媒体序号}`，作为「必须通过质量审查才能提交 AI 标签分析」的来源判定依据；通用 AI 分析入口（单图分析 / 批量与组合分析 / 失败重试 / 按标签重打）同样会拒绝或过滤未通过的 Spider_XHS 素材；
+- 导入成功后任务执行器把完整导入 ID 合并写入 `storage/import_batches/spider-xhs-{task_id}.json`（跨重试合并，避免桥接输出目录清空丢失历史），采集历史据此浏览本批结果；
 - 单条媒体失败只回滚当前条并清理已复制文件，不影响同批其它素材。
+
+## 5.1 采集历史与质量审查门禁
+
+- 前端通道 B 在 `SpiderXhsCard` 下方新增「小红书采集历史（Spider_XHS）」卡片：沿用公共 `TaskHistoryCard` + `TaskList`（与抖音 f2 历史共用），任务创建后立即刷新，列表支持查看结果、暂停/恢复/取消/删除；
+- 结果面板 `SpiderXhsResultsPanel` 复用 `DensityImageGrid` / `ThumbCard` / `LoadMoreBar` / `AsyncState` 公共组件：按质量状态筛选、查看详情、移入垃圾桶；
+- 质量门禁流程：入库默认 `quality_status=pending` → 结果面板「质量审核」提交 `quality_check` → 审核通过（`approved`）后「提交 AI 标签分析」才可用；待审核/已拒绝/垃圾桶素材不会进入 AI 分析请求；后端接口再次按质量状态过滤，防止绕过前端。
+- 前端公共抽取：`web/src/composables/useTaskTypeHistory.ts`（按任务类型拉历史 + 轮询 + WS 刷新 + 任务操作）、`web/src/components/scraper/TaskHistoryCard.vue`（历史卡片壳与结果插槽）；抖音 f2 与 Spider_XHS 共用，避免复制两套逻辑。
 
 ## 6. 限制与风险
 
@@ -170,4 +183,9 @@ manifest 结构（`storage/spider_xhs/task_{id}/manifest.json`）：
 - `backend/tests/test_unit_spider_xhs.py`：桥接脚本 Cookie 解析/笔记归一化/note+search 流程、空结果写
   manifest、致命风控终止、评论非列表报错、分页级 `limit` 截断；外部环境探测/命令构造/输出目录清理；
   manifest 入库/去重/越界拒绝/博主关联/失败不登记笔记 URL；任务执行器（含评论预览）与 409 互斥。
+- `backend/tests/test_unit_spider_xhs_results.py`：批次清单跨重试合并、结果分页/质量计数/筛选/已删除占位、
+  质量审核只提交待审核项、AI 分析只提交已通过项与通用 AI 入口的二次质量门禁。
+- 前端：`web/src/composables/__tests__/useSpiderXhsResults.test.ts`（筛选/质量审核/AI 门禁/移入垃圾桶）、
+  `web/src/components/scraper/__tests__/SpiderXhsResultsPanel.test.ts`（公共网格复用与门禁按钮状态）、
+  `web/src/components/scraper/__tests__/TaskHistoryCard.test.ts`（公共历史卡片）。
 - 相关既有模块：`[采集与f2通道](采集与f2通道.md)`、`[异步任务体系](异步任务体系.md)`、`[配置项参考](../overview/配置项参考.md)`。

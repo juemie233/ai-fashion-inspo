@@ -32,6 +32,7 @@ from app.models.person import Blogger, InspirationBlogger
 from app.models.scraper import ScraperSeenURL
 from app.services import file_service
 from app.services.inspiration_dedupe import find_duplicate_by_hash
+from app.services.spider_xhs.identity import spider_xhs_platform_id
 from app.utils.file_hash import file_sha256
 from app.utils.time import utcnow
 
@@ -59,18 +60,12 @@ async def _load_seen_urls(db: AsyncSession, urls: set[str]) -> set[str]:
     seen: set[str] = set()
     for start in range(0, len(unique), 500):
         chunk = unique[start : start + 500]
-        rows = await db.execute(
-            select(ScraperSeenURL.source_url).where(
-                ScraperSeenURL.source_url.in_(chunk)
-            )
-        )
+        rows = await db.execute(select(ScraperSeenURL.source_url).where(ScraperSeenURL.source_url.in_(chunk)))
         seen.update(str(row[0]) for row in rows.all() if row[0])
     return seen
 
 
-async def _find_blogger_id(
-    db: AsyncSession, user_id: str, home_url: str
-) -> int | None:
+async def _find_blogger_id(db: AsyncSession, user_id: str, home_url: str) -> int | None:
     """按小红书 platform_user_id / 主页链接匹配本地已登记博主。"""
     conditions = []
     if user_id:
@@ -80,9 +75,7 @@ async def _find_blogger_id(
     if not conditions:
         return None
     result = await db.execute(
-        select(Blogger.id)
-        .where(Blogger.platform == "xiaohongshu", or_(*conditions))
-        .limit(1)
+        select(Blogger.id).where(Blogger.platform == "xiaohongshu", or_(*conditions)).limit(1)
     )
     return result.scalar_one_or_none()
 
@@ -130,9 +123,7 @@ async def import_spider_xhs_manifest(
     today = utcnow().strftime("%Y-%m")
 
     total_media = sum(
-        len(note.get("media_files") or [])
-        for note in notes
-        if isinstance(note.get("media_files"), list)
+        len(note.get("media_files") or []) for note in notes if isinstance(note.get("media_files"), list)
     )
     stats: dict[str, Any] = {
         "notes_found": len(notes),
@@ -142,9 +133,7 @@ async def import_spider_xhs_manifest(
         "skipped_seen": 0,
         "failed": 0,
         "errors": [],
-        "bridge_errors": manifest.get("errors")
-        if isinstance(manifest.get("errors"), list)
-        else [],
+        "bridge_errors": manifest.get("errors") if isinstance(manifest.get("errors"), list) else [],
         "comments_count": len(manifest.get("comments") or [])
         if isinstance(manifest.get("comments"), list)
         else 0,
@@ -180,10 +169,12 @@ async def import_spider_xhs_manifest(
             media_files = []
         if not note_id or not note_url:
             stats["failed"] += len(media_files) or 1
-            stats["errors"].append({
-                "note_id": note_id,
-                "error": "笔记记录缺少 note_id 或 note_url",
-            })
+            stats["errors"].append(
+                {
+                    "note_id": note_id,
+                    "error": "笔记记录缺少 note_id 或 note_url",
+                }
+            )
             for _ in media_files:
                 _advance()
             continue
@@ -200,14 +191,10 @@ async def import_spider_xhs_manifest(
             blogger_cache[cache_key] = await _find_blogger_id(db, user_id, home_url)
         blogger_id = blogger_cache[cache_key]
         nickname = str(note.get("nickname") or "").strip()[:128] or None
-        caption = (
-            str(note.get("desc") or "").strip()
-            or str(note.get("title") or "").strip()
-            or None
-        )
+        caption = str(note.get("desc") or "").strip() or str(note.get("title") or "").strip() or None
 
         note_failed = False
-        for media in media_files:
+        for media_index, media in enumerate(media_files):
             _advance()
             if not isinstance(media, dict):
                 note_failed = True
@@ -228,18 +215,22 @@ async def import_spider_xhs_manifest(
             if not source_path.is_relative_to(output_root):
                 note_failed = True
                 stats["failed"] += 1
-                stats["errors"].append({
-                    "note_id": note_id,
-                    "error": f"媒体路径越界：{rel_media}",
-                })
+                stats["errors"].append(
+                    {
+                        "note_id": note_id,
+                        "error": f"媒体路径越界：{rel_media}",
+                    }
+                )
                 continue
             if not source_path.is_file():
                 note_failed = True
                 stats["failed"] += 1
-                stats["errors"].append({
-                    "note_id": note_id,
-                    "error": f"媒体文件不存在：{rel_media}",
-                })
+                stats["errors"].append(
+                    {
+                        "note_id": note_id,
+                        "error": f"媒体文件不存在：{rel_media}",
+                    }
+                )
                 continue
 
             media_type = _resolve_media_type(str(media.get("type") or ""), source_path)
@@ -255,9 +246,7 @@ async def import_spider_xhs_manifest(
                     else int(settings.max_image_upload_mb)
                 )
                 if limit_mb > 0 and size > limit_mb * 1024 * 1024:
-                    raise ValueError(
-                        f"媒体超过大小上限（{limit_mb}MB）：{size / 1024 / 1024:.1f}MB"
-                    )
+                    raise ValueError(f"媒体超过大小上限（{limit_mb}MB）：{size / 1024 / 1024:.1f}MB")
                 await asyncio.to_thread(file_service.validate_media, source_path, None)
                 content_hash = await asyncio.to_thread(file_sha256, source_path)
                 if content_hash and await find_duplicate_by_hash(db, content_hash):
@@ -273,16 +262,14 @@ async def import_spider_xhs_manifest(
                 rel_path = f"{subdir}/{today}/{dest_name}"
                 await asyncio.to_thread(shutil.copy2, source_path, dest)
                 await asyncio.to_thread(os.utime, dest, None)
-                thumb = await file_service.generate_thumbnail(
-                    dest, settings.thumbnails_dir
-                )
+                thumb = await file_service.generate_thumbnail(dest, settings.thumbnails_dir)
                 rel_thumb = thumb
 
                 insp = Inspiration(
                     source_type="scraper",
                     source_url=note_url,
                     source_author=nickname,
-                    source_platform_id=None,
+                    source_platform_id=spider_xhs_platform_id(note_id, media_index),
                     file_path=rel_path,
                     file_size=size,
                     thumbnail_path=thumb,
@@ -327,11 +314,13 @@ async def import_spider_xhs_manifest(
                 if dest is not None and rel_path is not None:
                     file_service.delete_files(rel_path, rel_thumb)
                 stats["failed"] += 1
-                stats["errors"].append({
-                    "note_id": note_id,
-                    "path": rel_media,
-                    "error": f"{type(exc).__name__}: {str(exc)[:200]}",
-                })
+                stats["errors"].append(
+                    {
+                        "note_id": note_id,
+                        "path": rel_media,
+                        "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                    }
+                )
                 logger.warning(
                     "Spider_XHS 媒体入库失败（跳过）task=%s note=%s path=%s: %s",
                     task_id,
@@ -355,5 +344,6 @@ async def import_spider_xhs_manifest(
                     exc,
                 )
 
-    stats["imported_ids"] = stats["imported_ids"][:200]
+    # 完整保留本次导入 ID：任务执行器据此写入持久化批次清单，供采集历史
+    # 查看本批结果/质量审查/提交 AI 分析；截断到 200 会让大批次历史缺素材。
     return stats

@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-19，共 29 个模块 / 401 个端点）。
+> **状态**：自动生成（2026-12-19，共 29 个模块 / 404 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -34,7 +34,7 @@
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
 | [scraper](#scraper) | `/api/scraper` | 62 |
 | [search](#search) | `/api/search` | 6 |
-| [spider_xhs](#spider_xhs) | `/api/spider-xhs` | 2 |
+| [spider_xhs](#spider_xhs) | `/api/spider-xhs` | 5 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
 | [ws](#ws) | `/ws` | 1 |
@@ -567,6 +567,9 @@
 | --- | --- | --- | --- |
 | `GET` | `/api/spider-xhs/status` | `spider_xhs_status` | 返回 Spider_XHS 外部环境就绪状态与不可用原因。 |
 | `POST` | `/api/spider-xhs/fetch` | `create_spider_xhs_fetch` | 创建 Spider_XHS 采集任务（异步入队，由 worker 执行）。 |
+| `GET` | `/api/spider-xhs/tasks/{task_id}/results` | `spider_xhs_task_results` | 浏览某次 Spider_XHS 采集任务导入的素材与质量审核状态。 |
+| `POST` | `/api/spider-xhs/tasks/{task_id}/quality-check` | `spider_xhs_task_quality_check` | 为本次采集任务中仍未通过质量审核的素材创建质量审核任务。 |
+| `POST` | `/api/spider-xhs/tasks/{task_id}/analyze` | `spider_xhs_task_analyze` | 只把本批已通过质量审查的素材提交 AI 标签分析。 |
 
 ## tags
 

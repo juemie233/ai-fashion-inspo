@@ -89,6 +89,9 @@ PRIORITY_KEYS = frozenset(
         "prompt_label",
         "mode",
         "failed_truncated",
+        # Spider_XHS 采集历史：结果面板入口依赖批次清单标记，摘要裁剪时保留导入数
+        "imported",
+        "batch_file",
     }
 )
 
@@ -113,9 +116,7 @@ def _serialized_len(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False))
 
 
-def summarize_result(
-    result: dict[str, Any] | None, *, limit: int = SUMMARY_LIMIT
-) -> dict[str, Any] | None:
+def summarize_result(result: dict[str, Any] | None, *, limit: int = SUMMARY_LIMIT) -> dict[str, Any] | None:
     """生成列表用 result 摘要；空结果返回 None。"""
     if not isinstance(result, dict) or not result:
         return None

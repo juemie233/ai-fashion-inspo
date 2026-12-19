@@ -74,3 +74,36 @@ export async function startSpiderXhsFetch<T = unknown>(
   const { data } = await apiClient.post<T>('/spider-xhs/fetch', payload)
   return data
 }
+
+/** Spider_XHS 采集任务的历史结果（素材 + 质量状态）。 */
+export async function fetchSpiderXhsTaskResults<T = unknown>(
+  taskId: number,
+  params?: Record<string, unknown>,
+): Promise<T> {
+  const { data } = await apiClient.get<T>(`/spider-xhs/tasks/${taskId}/results`, { params })
+  return data
+}
+
+/** 为本批 Spider_XHS 素材提交质量审核（只处理待审核素材）。 */
+export async function startSpiderXhsTaskQualityCheck<T = unknown>(
+  taskId: number,
+  ids?: string[],
+): Promise<T> {
+  const { data } = await apiClient.post<T>(
+    `/spider-xhs/tasks/${taskId}/quality-check`,
+    ids ? { ids } : null,
+  )
+  return data
+}
+
+/** 把本批已通过质量审查的 Spider_XHS 素材提交 AI 标签分析。 */
+export async function startSpiderXhsTaskAnalyze<T = unknown>(
+  taskId: number,
+  ids?: string[],
+): Promise<T> {
+  const { data } = await apiClient.post<T>(
+    `/spider-xhs/tasks/${taskId}/analyze`,
+    ids ? { ids } : null,
+  )
+  return data
+}

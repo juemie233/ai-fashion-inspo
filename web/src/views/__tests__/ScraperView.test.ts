@@ -144,6 +144,7 @@ const STUBS = {
   F2LikeCard: true,
   F2TaskHistory: true,
   SpiderXhsCard: true,
+  SpiderXhsTaskHistory: true,
   ScraperTaskForm: true,
   ScraperTaskTable: true,
   ScraperLogViewer: true,

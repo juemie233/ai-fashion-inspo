@@ -26,6 +26,67 @@ export interface SpiderXhsFetchResponse {
   message: string
 }
 
+/** Spider_XHS 采集结果条目（GET /api/spider-xhs/tasks/{id}/results） */
+export interface SpiderXhsResultItem {
+  id: string
+  state: 'pending' | 'approved' | 'rejected' | 'trash' | 'gone'
+  quality_status: string | null
+  media_type: string
+  caption: string
+  author: string
+  file_path: string | null
+  thumbnail_path: string | null
+  is_favorite: boolean
+  trash_reason: string | null
+  source_url: string | null
+  created_at: string
+}
+
+/** Spider_XHS 批次质量状态计数 */
+export interface SpiderXhsResultCounts {
+  total: number
+  live: number
+  trash: number
+  gone: number
+  pending: number
+  approved: number
+  rejected: number
+}
+
+/** Spider_XHS 采集任务摘要 */
+export interface SpiderXhsResultTaskBrief {
+  id: number
+  status: string
+  created_at: string
+  updated_at: string
+  error: string | null
+  mode: string
+  notes_found: number
+  total_media: number
+  imported: number
+  failed: number
+}
+
+export interface SpiderXhsTaskResultsResponse {
+  task: SpiderXhsResultTaskBrief
+  batch_id: string
+  items: SpiderXhsResultItem[]
+  total: number
+  page: number
+  size: number
+  counts: SpiderXhsResultCounts
+  authors: { name: string; count: number }[]
+  has_batch: boolean
+}
+
+export interface SpiderXhsTaskActionResult {
+  task_id: number
+  count: number
+  message: string
+  skipped_not_approved?: number
+  skipped_inflight?: number
+}
+
 /** 采集任务 */
 export interface ScraperTask {
   id: number

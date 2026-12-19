@@ -891,6 +891,7 @@ class TestImporter:
             assert insp.source_type == "scraper"
             assert insp.source_url == note["note_url"]
             assert insp.source_author == "测试博主"
+            assert insp.source_platform_id == "spider_xhs:note-1#0"
             assert insp.caption == "正文"
             assert insp.content_hash
             assert insp.file_path.startswith("images/")
@@ -1190,6 +1191,8 @@ class TestTaskRunnerAndRouter:
         assert task.result["imported"] == 1
         assert task.result["notes_found"] == 1
         assert task.result["failed"] == 0
+        assert task.result["batch_id"] == f"spider-xhs-{task.id}"
+        assert Path(task.result["batch_file"]).is_file()
 
     async def test_execute_comments_task_returns_bounded_preview(
         self, client, monkeypatch

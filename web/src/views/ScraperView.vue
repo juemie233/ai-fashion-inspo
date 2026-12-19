@@ -23,6 +23,7 @@ import F2ImportCard from '@/components/scraper/F2ImportCard.vue'
 import F2LikeCard from '@/components/scraper/F2LikeCard.vue'
 import F2TaskHistory from '@/components/scraper/F2TaskHistory.vue'
 import SpiderXhsCard from '@/components/scraper/SpiderXhsCard.vue'
+import SpiderXhsTaskHistory from '@/components/scraper/SpiderXhsTaskHistory.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import type { ScraperTask } from '@/types/scraper'
 
@@ -75,6 +76,8 @@ usePageTitle(() => `采集管理-${TAB_LABELS[activeTab.value]}`)
 
 /** 抖音采集历史组件引用：两条 f2 入口提交任务后立刻刷新历史（否则要等 WS 首个事件） */
 const f2History = ref<InstanceType<typeof F2TaskHistory> | null>(null)
+/** 小红书 Spider_XHS 采集历史：提交任务后刷新，避免等 WS 首个事件 */
+const spiderHistory = ref<InstanceType<typeof SpiderXhsTaskHistory> | null>(null)
 
 // ===== 各业务域 composable =====
 const {
@@ -450,7 +453,8 @@ onUnmounted(() => {
             class="channel-pane"
             data-channel="spider"
           >
-            <SpiderXhsCard />
+            <SpiderXhsCard @submitted="spiderHistory?.reload()" />
+            <SpiderXhsTaskHistory ref="spiderHistory" />
           </div>
 
           <!-- 通道 C：CDP 浏览器通道（小红书 / 抖音搜索、博主页） -->

@@ -21,6 +21,7 @@ from app.models.scraper import ScraperTask
 from app.models.task import TaskQueue
 from app.services.spider_xhs import bridge
 from app.services.spider_xhs.importer import import_spider_xhs_manifest
+from app.services.spider_xhs.task_results import record_task_imported_ids
 from app.services.task_runners.common import (
     PermanentTaskError,
     RecoverableTaskError,
@@ -65,9 +66,7 @@ async def _ensure_xhs_idle(db: AsyncSession) -> None:
         )
     ).scalar_one_or_none()
     if scraper_id is not None:
-        raise SpiderXhsTaskConflict(
-            "已有小红书采集任务正在运行或排队，请等待完成或取消后再试"
-        )
+        raise SpiderXhsTaskConflict("已有小红书采集任务正在运行或排队，请等待完成或取消后再试")
     row = (
         await db.execute(
             select(TaskQueue.type, TaskQueue.id)
@@ -82,17 +81,11 @@ async def _ensure_xhs_idle(db: AsyncSession) -> None:
     if row is not None:
         task_type, task_id = row
         if task_type == "spider_xhs_fetch":
-            raise SpiderXhsTaskConflict(
-                f"已有进行中的 Spider_XHS 采集任务（#{task_id}），请等待完成后再试"
-            )
-        raise SpiderXhsTaskConflict(
-            f"已有进行中的小红书关注同步任务（#{task_id}），请等待完成后再试"
-        )
+            raise SpiderXhsTaskConflict(f"已有进行中的 Spider_XHS 采集任务（#{task_id}），请等待完成后再试")
+        raise SpiderXhsTaskConflict(f"已有进行中的小红书关注同步任务（#{task_id}），请等待完成后再试")
 
 
-async def create_spider_xhs_fetch_task(
-    db: AsyncSession, payload: dict[str, Any]
-) -> TaskQueue:
+async def create_spider_xhs_fetch_task(db: AsyncSession, payload: dict[str, Any]) -> TaskQueue:
     """创建 Spider_XHS 采集任务（载荷：mode/query/url/limit/sort_type/note_type）。
 
     Raises:
@@ -119,9 +112,7 @@ def _precheck() -> None:
     """执行前检查外部环境、桥接脚本与 Cookie 文件。"""
     status = bridge.spider_xhs_status()
     if not status["available"]:
-        raise PermanentTaskError(
-            "Spider_XHS 未就绪：" + "；".join(status.get("reasons") or ["未知原因"])
-        )
+        raise PermanentTaskError("Spider_XHS 未就绪：" + "；".join(status.get("reasons") or ["未知原因"]))
     cookie_file = bridge.cookie_file_path()
     if not cookie_file.is_file():
         raise PermanentTaskError(
@@ -187,9 +178,7 @@ async def execute_spider_xhs_fetch(db: AsyncSession, task: TaskQueue) -> None:
         raise
     except Exception as exc:  # noqa: BLE001 —— 入库异常转成永久任务错误便于展示
         logger.exception("Spider_XHS 入库异常 task=%s: %s", task.id, exc)
-        raise PermanentTaskError(
-            f"Spider_XHS 结果入库失败: {type(exc).__name__}: {exc}"
-        ) from exc
+        raise PermanentTaskError(f"Spider_XHS 结果入库失败: {type(exc).__name__}: {exc}") from exc
 
     task.done = stats["total_media"]
     task.progress = 100
@@ -210,6 +199,7 @@ async def execute_spider_xhs_fetch(db: AsyncSession, task: TaskQueue) -> None:
         "bridge_errors": stats["bridge_errors"][:50],
         "manifest_path": str(bridge_result.manifest_path),
         "log_path": str(bridge_result.log_path),
+        "batch_id": f"spider-xhs-{task.id}",
         "message": (
             f"Spider_XHS {mode} 完成：笔记 {stats['notes_found']} 篇，"
             f"媒体 {stats['total_media']} 个，入库 {stats['imported']}，"
@@ -217,6 +207,8 @@ async def execute_spider_xhs_fetch(db: AsyncSession, task: TaskQueue) -> None:
             f"失败 {stats['failed']}"
         ),
     }
+    batch_path = await asyncio.to_thread(record_task_imported_ids, task.id, stats.get("imported_ids") or [])
+    task.result["batch_file"] = str(batch_path)
     await db.commit()
     logger.info(
         "Spider_XHS 任务完成: #%s notes=%s media=%s imported=%s skipped=%s failed=%s",
@@ -235,6 +227,5 @@ async def execute_spider_xhs_fetch(db: AsyncSession, task: TaskQueue) -> None:
     ):
         detail = stats["bridge_errors"] or stats["errors"]
         raise PermanentTaskError(
-            "Spider_XHS 未获取到任何笔记："
-            + str(detail[0] if detail else "无有效结果")[:300]
+            "Spider_XHS 未获取到任何笔记：" + str(detail[0] if detail else "无有效结果")[:300]
         )

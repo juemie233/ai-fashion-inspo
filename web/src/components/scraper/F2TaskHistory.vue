@@ -9,7 +9,7 @@
  */
 
 import { onMounted, onUnmounted, ref } from 'vue'
-import TaskList from '@/components/task/TaskList.vue'
+import TaskHistoryCard from '@/components/scraper/TaskHistoryCard.vue'
 import F2ResultsPanel from '@/components/scraper/F2ResultsPanel.vue'
 import type { UnifiedTask } from '@/types/task'
 import { F2_HISTORY_PAGE_SIZE, useF2TaskHistory } from '@/composables/useF2TaskHistory'
@@ -19,7 +19,6 @@ const {
   loading,
   total,
   page,
-  pageCount,
   hasActive,
   resultTaskIds,
   loadTasks,
@@ -55,45 +54,32 @@ onUnmounted(stopPoll)
 </script>
 
 <template>
-  <a-card title="抖音采集历史（f2 增量下载）" size="small" style="margin-bottom: 16px">
-    <template #extra>
-      <a-space align="center" size="small">
-        <span style="font-size: 12px; color: var(--ink-2)">
-          共 <b>{{ total }}</b> 条{{ hasActive ? ' · 有任务进行中' : '' }}
-        </span>
-        <a-button size="mini" :loading="loading" @click="loadTasks()">刷新</a-button>
-      </a-space>
+  <TaskHistoryCard
+    title="抖音采集历史（f2 增量下载）"
+    :tasks="tasks"
+    :loading="loading"
+    :total="total"
+    :page="page"
+    :page-size="F2_HISTORY_PAGE_SIZE"
+    :has-active="hasActive"
+    empty-text="暂无抖音采集任务（点上方「一键获取素材」开始）"
+    :can-view-results="canViewResults"
+    @refresh="loadTasks()"
+    @cancel="cancelTask"
+    @delete="deleteTask"
+    @pause="pauseTask"
+    @resume="resumeTask"
+    @results="openResults"
+    @page-change="onPageChange"
+  >
+    <template #results>
+      <!-- 结果浏览与审查：key 绑任务 id，切换任务时重建面板状态（筛选/勾选不串味） -->
+      <F2ResultsPanel
+        v-if="resultsTaskId !== null"
+        :key="resultsTaskId"
+        :task-id="resultsTaskId"
+        @close="resultsTaskId = null"
+      />
     </template>
-
-    <TaskList
-      v-if="tasks.length"
-      :tasks="tasks"
-      :loading="loading"
-      :can-view-results="canViewResults"
-      @cancel="cancelTask"
-      @delete="deleteTask"
-      @pause="pauseTask"
-      @resume="resumeTask"
-      @results="openResults"
-    />
-
-    <a-empty v-else description="暂无抖音采集任务（点上方「一键获取素材」开始）" />
-
-    <!-- 结果浏览与审查：key 绑任务 id，切换任务时重建面板状态（筛选/勾选不串味） -->
-    <F2ResultsPanel
-      v-if="resultsTaskId !== null"
-      :key="resultsTaskId"
-      :task-id="resultsTaskId"
-      @close="resultsTaskId = null"
-    />
-
-    <a-pagination
-      v-if="pageCount > 1"
-      style="margin-top: 12px; justify-content: flex-end"
-      :current="page"
-      :page-size="F2_HISTORY_PAGE_SIZE"
-      :total="total"
-      @change="onPageChange"
-    />
-  </a-card>
+  </TaskHistoryCard>
 </template>
