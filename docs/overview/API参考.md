@@ -480,8 +480,8 @@
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/restore` | `f2_task_results_restore` | 还原本批已在垃圾桶的素材（逐条复用单条恢复逻辑，单条失败不影响其余）。 |
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/delete` | `f2_task_results_delete` | 彻底删除本批素材（不可恢复）：创建 batch_delete 任务，由 worker 执行。 |
 | `POST` | `/api/scraper/f2-tasks/{task_id}/results/register-bloggers` | `f2_task_results_register_bloggers` | 把本批未绑定博主的来源作者补登记为抖音博主并绑定素材（幂等，可重复点）。 |
-| `PUT` | `/api/scraper/f2-auto` | `set_f2_auto` | 开关 f2 每日自动获取素材（f2 增量下载 → 去重 → 入库）。 |
-| `POST` | `/api/scraper/f2-auto/repair` | `repair_f2_auto` | 检测并修复「每日自动获取」的配置漂移。 |
+| `PUT` | `/api/scraper/f2-auto` | `set_f2_auto` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
+| `POST` | `/api/scraper/f2-auto/repair` | `repair_f2_auto` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
 | `GET` | `/api/scraper/f2-schedules` | `list_f2_schedules` | 列出 f2 按博主独立排期（每个博主最多一条）。 |
 | `POST` | `/api/scraper/f2-schedules` | `create_f2_schedule` | 为一条已登记 f2 博主创建独立排期。 |
 | `PATCH` | `/api/scraper/f2-schedules/{schedule_id}` | `update_f2_schedule` | 更新 f2 博主排期的间隔/日期窗口/启用状态。 |
@@ -495,10 +495,10 @@
 | `DELETE` | `/api/scraper/xhs-author-schedules/{schedule_id}` | `delete_xhs_author_schedule` | 删除小红书博主自动采集排期（不影响博主与已入库素材）。 |
 | `POST` | `/api/scraper/xhs-author-schedules/{schedule_id}/run` | `run_xhs_author_schedule_now` | 立即为某个小红书博主创建一次按博主采集任务。 |
 | `POST` | `/api/scraper/xhs-author-schedules/fetch-all-history` | `fetch_all_xhs_author_history` | 为全部已登记小红书博主创建一个全量历史采集任务。 |
-| `POST` | `/api/scraper/xhs-follow-sync` | `create_xhs_follow_sync` | 提交「同步我的小红书关注列表」后台任务。 |
+| `POST` | `/api/scraper/xhs-follow-sync` | `create_xhs_follow_sync` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
 | `PUT` | `/api/scraper/f2-like-user` | `set_f2_like_user` | 保存「我的喜欢」用的主页链接。 |
 | `PUT` | `/api/scraper/f2-like-max-counts` | `set_f2_like_max_counts` | 保存「我的喜欢」每次最多翻多少条点赞作品。 |
-| `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 采集话题标签存档：详情页提取的 #话题 按平台隔离统计。 |
+| `GET` | `/api/scraper/hashtags` | `scraper_hashtags` | 路由入口：具体实现见 app.services.scraper_admin_service。 |
 | `GET` | `/api/scraper/stats` | `scraper_stats` | 采集任务统计看板：近 N 天的总量/成功率/按平台与按日分布。 |
 | `GET` | `/api/scraper/collection-roi` | `collection_roi` | 采集 ROI 漏斗：按关键词 / 博主拆解「采集量 → 入库量 → 质量合格率」。 |
 | `GET` | `/api/scraper/cdp-check/{port}` | `check_cdp_endpoint` | 检查指定端口的 Chrome 调试连接是否就绪。 |
