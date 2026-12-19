@@ -545,13 +545,19 @@ fi
 # 单开一步而不是塞进下面的 inline python：校验逻辑在 backend/scripts/verify_backup_sample.py，
 # 那边有单测覆盖（区分「真损坏」与「备份后源端又写」），这里只负责调用并把结果 JSON 交给 manifest。
 # 注意 `|| true`：校验失败不该中断备份流程，结果会由下面的 python 转成 errors 并决定退出码。
+SAMPLE_EXPECTED=0
+SAMPLE_RC=0
 if [ "$VERIFY_HASH" -eq 0 ] && [ "$VERIFY_SAMPLE" -gt 0 ] && [ -d "$DEST/storage" ]; then
+  SAMPLE_EXPECTED=1
   echo ">>> 抽样哈希校验（${VERIFY_SAMPLE} 个文件，抓「大小相同内容不同」）..."
   # --live-source：备份是时点快照，抽样时源端新增/备份后被改写的文件不算损坏
-  python backend/scripts/verify_backup_sample.py --src "$STORAGE_DIR" --dest "$DEST/storage" --sample "$VERIFY_SAMPLE" --seed 0 --live-source --json "$DEST/.hash_sample.json" || true
+  # 不再用 `|| true` 吞掉退出码：校验脚本崩溃/未产出 JSON 时下面会按校验失败处理
+  python backend/scripts/verify_backup_sample.py --src "$STORAGE_DIR" --dest "$DEST/storage" --sample "$VERIFY_SAMPLE" --seed 0 --live-source --json "$DEST/.hash_sample.json" || SAMPLE_RC=$?
 else
   echo ">>> 抽样哈希校验：跳过（已开全量哈希或抽样数为 0）"
 fi
+export BACKUP_SAMPLE_RC="$SAMPLE_RC"
+export BACKUP_SAMPLE_EXPECTED="$SAMPLE_EXPECTED"
 
 python - "$DEST" "$STORAGE_DIR" "$VERIFY_HASH" "$GIT_HEAD" "$STORAGE_DIR_SOURCE" "$FACE_DB_PATH" <<'PYEOF'
 import hashlib
@@ -867,6 +873,11 @@ if hash_sample:
         errors.append(f"抽样哈希不一致（大小相同内容不同，疑似静默损坏）：{rel}")
     for rel in hash_sample.get("missing", []):
         errors.append(f"抽样文件在备份端缺失：{rel}")
+elif os.environ.get("BACKUP_SAMPLE_EXPECTED") == "1":
+    errors.append(
+        "抽样哈希校验未产出报告（verify_backup_sample.py 退出码 "
+        f"{os.environ.get('BACKUP_SAMPLE_RC', '?')}），本次备份未完成抽样校验"
+    )
 
 # 5.6 写 manifest
 manifest = {

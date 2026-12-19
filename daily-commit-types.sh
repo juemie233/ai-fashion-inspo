@@ -13,7 +13,7 @@ if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
 fi
 
 # 定义已知提交类型（用空格分隔），已增加 test
-types_list="feat fix refactor style docs chore test"
+types_list="feat fix refactor style docs chore test ci perf revert"
 
 # 列宽定义
 date_width=12

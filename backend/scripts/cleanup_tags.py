@@ -176,35 +176,38 @@ async def cleanup(dry_run: bool = True):
             print(f"[{issue}] {bad_tag.name!r} (id={bad_tag.id}, category={bad_tag.category})"
                   f" -> {clean_names} ({len(links)} 关联)")
 
+            if clean_names:
+                # 有可提取的干净名称 → 迁移关联到正确标签
+                if dry_run:
+                    fixed_count += len(links) * len([n for n in clean_names if n])
+                else:
+                    for clean_name in clean_names:
+                        if not clean_name:
+                            continue
+                        correct_tag = await get_or_create_tag(
+                            db, clean_name, bad_tag.category
+                        )
+                        for link in links:
+                            # 关联迁移复用服务层公共函数（幂等：重复仅更新置信度）
+                            await link_tag(
+                                db, link.inspiration_id, correct_tag.id, link.confidence,
+                                source="manual",
+                            )
+                    fixed_count += len(links)
+            else:
+                garbaged_count += len(links)
+            deleted_count += 1
+
             if dry_run:
                 continue
 
             for link in links:
                 affected_inspirations.add(link.inspiration_id)
 
-            if clean_names:
-                # 有可提取的干净名称 → 迁移关联到正确标签
-                for clean_name in clean_names:
-                    if not clean_name:
-                        continue
-                    correct_tag = await get_or_create_tag(
-                        db, clean_name, bad_tag.category
-                    )
-                    for link in links:
-                        # 关联迁移复用服务层公共函数（幂等：重复仅更新置信度）
-                        await link_tag(
-                            db, link.inspiration_id, correct_tag.id, link.confidence,
-                            source="manual",
-                        )
-                fixed_count += len(links)
-            else:
-                garbaged_count += len(links)
-
             # 删除脏标签（先删关联，再删标签）
             for link in links:
                 await db.delete(link)
             await db.delete(bad_tag)
-            deleted_count += 1
 
         if dry_run:
             print(f"\n[DRY RUN] 将修复 {fixed_count} 个关联, "

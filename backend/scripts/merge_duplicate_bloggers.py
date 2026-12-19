@@ -96,6 +96,61 @@ def _find_groups(conn: sqlite3.Connection) -> list[list[sqlite3.Row]]:
     return result
 
 
+def _backup_row(row: sqlite3.Row) -> dict:
+    """把 sqlite Row 转成可 JSON 序列化的 dict（bytes 以 hex 保存）。"""
+    out: dict = {}
+    for key in row.keys():
+        value = row[key]
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            out[key] = {"hex": bytes(value).hex()}
+        else:
+            out[key] = value
+    return out
+
+
+def _donor_references(conn: sqlite3.Connection, donor_id: int) -> dict:
+    """收集删除 donor 前会被迁移/级联/置空的全部关联记录，供人工回滚。"""
+    return {
+        "works": [
+            _backup_row(r)
+            for r in conn.execute(
+                "select * from inspiration_bloggers where blogger_id=?", (donor_id,)
+            ).fetchall()
+        ],
+        "face_embeddings": [
+            _backup_row(r)
+            for r in conn.execute(
+                "select * from blogger_face_embeddings where blogger_id=?", (donor_id,)
+            ).fetchall()
+        ],
+        "enrichment_skips": [
+            _backup_row(r)
+            for r in conn.execute(
+                "select * from blogger_enrichment_skips where blogger_id=?", (donor_id,)
+            ).fetchall()
+        ],
+        "matched_face_detections": [
+            _backup_row(r)
+            for r in conn.execute(
+                "select * from inspiration_face_detections where matched_blogger_id=?",
+                (donor_id,),
+            ).fetchall()
+        ],
+        "person_groups_primary": [
+            _backup_row(r)
+            for r in conn.execute(
+                "select * from person_groups where primary_blogger_id=?", (donor_id,)
+            ).fetchall()
+        ],
+        "xhs_author_schedules": [
+            _backup_row(r)
+            for r in conn.execute(
+                "select * from xhs_author_schedules where blogger_id=?", (donor_id,)
+            ).fetchall()
+        ],
+    }
+
+
 def _build_backup(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict:
     backup: dict = {"generated_at": datetime.now().isoformat(timespec="seconds"), "groups": []}
     for group in rows:
@@ -103,16 +158,10 @@ def _build_backup(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict:
         donors = [r for r in group if r["id"] != canonical["id"]]
         backup["groups"].append(
             {
-                "canonical": dict(canonical),
-                "donors": [dict(d) for d in donors],
-                "donor_works": {
-                    str(d["id"]): [
-                        dict(r)
-                        for r in conn.execute(
-                            "select * from inspiration_bloggers where blogger_id=?", (d["id"],)
-                        ).fetchall()
-                    ]
-                    for d in donors
+                "canonical": _backup_row(canonical),
+                "donors": [_backup_row(d) for d in donors],
+                "donor_references": {
+                    str(d["id"]): _donor_references(conn, d["id"]) for d in donors
                 },
             }
         )
@@ -166,6 +215,38 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> tuple[int
                 conn.execute(
                     f"update {table} set blogger_id=? where blogger_id=?",
                     (canonical["id"], donor["id"]),
+                )
+
+        # 其他引用 bloggers.id 的表：迁移到 canonical，避免删除时 SET NULL / CASCADE 丢数据
+        conn.execute(
+            "update inspiration_face_detections set matched_blogger_id=? "
+            "where matched_blogger_id=?",
+            (canonical["id"], donor["id"]),
+        )
+        conn.execute(
+            "update person_groups set primary_blogger_id=? where primary_blogger_id=?",
+            (canonical["id"], donor["id"]),
+        )
+        canonical_schedule = conn.execute(
+            "select id from xhs_author_schedules where blogger_id=?", (canonical["id"],)
+        ).fetchone()
+        donor_schedule = conn.execute(
+            "select id from xhs_author_schedules where blogger_id=?", (donor["id"],)
+        ).fetchone()
+        if donor_schedule is not None:
+            if canonical_schedule is None:
+                conn.execute(
+                    "update xhs_author_schedules set blogger_id=? where id=?",
+                    (canonical["id"], donor_schedule["id"]),
+                )
+            else:
+                print(
+                    f"  注意：#{canonical['id']} 与 #{donor['id']} 均有自动采集排期；"
+                    f"保留 #{canonical_schedule['id']}，丢弃 #{donor_schedule['id']}"
+                    "（两份排期均已写入备份 JSON）"
+                )
+                conn.execute(
+                    "delete from xhs_author_schedules where id=?", (donor_schedule["id"],)
                 )
 
         conn.execute("delete from bloggers where id=?", (donor["id"],))

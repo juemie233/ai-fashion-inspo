@@ -79,22 +79,29 @@ def prune_backups(
     failed_entries.sort(key=lambda item: item[0], reverse=True)
 
     deleted: list[str] = []
+    failed: list[str] = []
+
+    def _remove(path: Path, label: str) -> None:
+        if dry_run:
+            deleted.append(label)
+            return
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            failed.append(f"{path.name}: {exc}")
+            return
+        deleted.append(label)
+
     for path in incomplete:
-        if not dry_run:
-            shutil.rmtree(path, ignore_errors=True)
-        deleted.append(f"{path.name} (中断)")
+        _remove(path, f"{path.name} (中断)")
 
     success_kept = success_entries[:keep_count]
     for _, name, path in success_entries[keep_count:]:
-        if not dry_run:
-            shutil.rmtree(path, ignore_errors=True)
-        deleted.append(name)
+        _remove(path, name)
 
     failed_kept = failed_entries[:failed_keep]
     for _, name, path in failed_entries[failed_keep:]:
-        if not dry_run:
-            shutil.rmtree(path, ignore_errors=True)
-        deleted.append(f"{name} (FAILED)")
+        _remove(path, f"{name} (FAILED)")
 
     kept = [name for _, name, _ in success_kept] + [
         f"{name} (FAILED)" for _, name, _ in failed_kept
@@ -102,6 +109,7 @@ def prune_backups(
     return {
         "kept": kept,
         "deleted": deleted,
+        "failed": failed,
         "success_kept": [name for _, name, _ in success_kept],
         "failed_kept": [name for _, name, _ in failed_kept],
     }
@@ -140,8 +148,12 @@ def main(argv: list[str] | None = None) -> int:
 
     deleted = result["deleted"]
     kept = result["kept"]
+    failed = result.get("failed") or []
     print(f"  删除 {len(deleted)} 份: {', '.join(deleted) if deleted else '无'}")
     print(f"  保留 {len(kept)} 份: {', '.join(kept) if kept else '无'}")
+    if failed:
+        print(f"  删除失败 {len(failed)} 份: {', '.join(failed)}")
+        return 1
     return 0
 
 

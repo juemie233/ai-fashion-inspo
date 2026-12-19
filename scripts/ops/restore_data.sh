@@ -267,14 +267,17 @@ if [ -n "$RUNNING_DESC" ]; then
 fi
 echo "  未检测到服务运行"
 
-# 1.4 目标已有数据？（所有 storage 子目录都要看，不只看 images/person_photos）
+# 1.4 目标已有数据？（DB / 人脸库 / 所有 storage 子目录都要看，不只看 images/person_photos）
 HAS_EXISTING=0
-if [ -f "$DB_PATH" ] || [ -d "$STORAGE_DIR" ] || [ -f "$FACE_DB_PATH" ]; then
+if [ -f "$DB_PATH" ] || [ -f "$FACE_DB_PATH" ]; then
+  HAS_EXISTING=1
+fi
+if [ "$HAS_EXISTING" -eq 0 ] && [ -d "$STORAGE_DIR" ]; then
   for d in images person_photos trash videos thumbnails person_thumbnails lancedb; do
     if [ -d "$STORAGE_DIR/$d" ]; then HAS_EXISTING=1; break; fi
   done
   # storage 根下已有任意内容也算（避免只存在 keyframes/ 等目录时跳过快照）
-  if [ "$HAS_EXISTING" -eq 0 ] && [ -d "$STORAGE_DIR" ] && [ -n "$(ls -A "$STORAGE_DIR" 2>/dev/null)" ]; then
+  if [ "$HAS_EXISTING" -eq 0 ] && [ -n "$(ls -A "$STORAGE_DIR" 2>/dev/null)" ]; then
     HAS_EXISTING=1
   fi
 fi
@@ -374,8 +377,9 @@ if [ "$HAS_EXISTING" -eq 1 ]; then
       fi
     fi
   done
-  # 人脸库同样进快照：选错备份时可手动回退（不移走，后面步骤 3.1 会覆盖）
-  if [ -f "$FACE_DB_PATH" ]; then
+  # 仅在本次确实要覆盖人脸库时，才把现有库移入快照；
+  # 旧备份不含人脸库（FACE_RESTORE=0）时保持现有库原位不动（步骤 3.1 会跳过）
+  if [ "$FACE_RESTORE" -eq 1 ] && [ -f "$FACE_DB_PATH" ]; then
     if mkdir -p "$SNAPSHOT_DIR/face-service" && mv "$FACE_DB_PATH" "$SNAPSHOT_DIR/face-service/"; then
       echo "  快照 face_service.db"
     else

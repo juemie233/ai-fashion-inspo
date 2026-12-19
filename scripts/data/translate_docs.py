@@ -110,13 +110,36 @@ def translate_chunk(base_url: str, model: str, text: str) -> str:
 
 
 def split_chunks(text: str, size: int) -> list[str]:
-    """按字符数切分文本，优先在空行处断开，避免切断代码块。"""
+    """按字符数切分文本，优先在空行处断开，不切断围栏代码块。
+
+    代码围栏（``` / ~~~）内的空行不作为切分点；若单个围栏块本身超过 ``size``，
+    仍整体保留为一个 chunk（宁可长一点，也不把 Markdown 结构切成两半）。
+    """
     if len(text) <= size:
         return [text]
 
+    # 先按空行切块，并把围栏代码块内的多个块重新粘合
+    raw_blocks = text.split("\n\n")
+    blocks: list[str] = []
+    fence: str | None = None
+    for raw_block in raw_blocks:
+        in_fence_before = fence is not None
+        for line in raw_block.splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                marker = stripped[:3]
+                if fence is None:
+                    fence = marker
+                elif fence == marker:
+                    fence = None
+        if in_fence_before and blocks:
+            blocks[-1] = blocks[-1] + "\n\n" + raw_block
+        else:
+            blocks.append(raw_block)
+
     chunks: list[str] = []
     current = ""
-    for block in text.split("\n\n"):
+    for block in blocks:
         candidate = (current + "\n\n" + block).strip() if current else block
         if len(candidate) > size and current:
             chunks.append(current.strip())

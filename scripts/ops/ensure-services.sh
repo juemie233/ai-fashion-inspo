@@ -41,10 +41,16 @@ acquire_lock() {
     return 0
   fi
   # 锁已存在：超过阈值视为「上次执行被强杀」留下的陈旧锁，清理后重试一次
-  ts=$(cat "$LOCK_DIR/ts" 2>/dev/null || echo 0)
-  # ts 可能为空或非数字（锁文件写入被中断），兜底为 0 视为新鲜锁，避免算术表达式报错
+  ts=$(cat "$LOCK_DIR/ts" 2>/dev/null || echo "")
+  # ts 可能为空或非数字（mkdir 与写 ts 之间被强杀/中断）：按新鲜锁处理（fail-closed），
+  # 避免立刻删掉可能属于正在启动中的实例的锁；锁目录自身 mtime 作为时间参照。
   case "$ts" in
-    ''|*[!0-9]*) ts=0 ;;
+    ''|*[!0-9]*)
+      ts=$(stat -c %Y "$LOCK_DIR" 2>/dev/null || echo "$now")
+      case "$ts" in
+        ''|*[!0-9]*) ts="$now" ;;
+      esac
+      ;;
   esac
   if [ "$(( now - ts ))" -gt "$LOCK_STALE_SECONDS" ]; then
     rm -rf "$LOCK_DIR"
@@ -159,25 +165,34 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 
+EXIT_CODE=0
 if backend_healthy; then
   echo "  ✅ 后端已就绪: http://localhost:$BACKEND_PORT"
 else
   echo "  ❌ 后端未就绪，请检查 $LOG_DIR/backend.log"
+  EXIT_CODE=1
 fi
 
 if frontend_healthy; then
   echo "  ✅ 前端已就绪: http://localhost:$FRONTEND_PORT"
 else
   echo "  ❌ 前端未就绪，请检查 $LOG_DIR/frontend.log"
+  EXIT_CODE=1
 fi
 
 if worker_running; then
   echo "  ✅ worker 已就绪（日志: $LOG_DIR/worker.log）"
 else
   echo "  ❌ worker 未就绪，请检查 $LOG_DIR/worker.log"
+  EXIT_CODE=1
 fi
 
 echo ""
 echo "=============================================="
-echo "  完成。日志目录: $LOG_DIR/"
+if [ "$EXIT_CODE" -eq 0 ]; then
+  echo "  完成。日志目录: $LOG_DIR/"
+else
+  echo "  未全部就绪（退出码 1）。日志目录: $LOG_DIR/"
+fi
 echo "=============================================="
+exit "$EXIT_CODE"
