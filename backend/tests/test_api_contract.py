@@ -98,6 +98,7 @@ UNMODELED_ALLOWLIST: set[tuple[str, str]] = {
     ("post", "/api/scraper/f2-collects/repair"),
     ("post", "/api/scraper/f2-auto/repair"),
     ("post", "/api/scraper/f2-cookie/refresh"),
+    ("post", "/api/scraper/xhs-cookie/refresh"),
 }
 
 

@@ -62,6 +62,15 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-19｜本地门禁：小红书 Cookie 服务静默 except 触发日志规范失败
+
+- **运行**：本地 `bash scripts/ci/test.sh --no-cache`（小红书 Cookie 一键获取功能批次，无远端 run 链接）。
+- **失败 job/step**：第 1 项「后端测试 + 覆盖率」→ `tests/test_logging_conventions.py::test_静默except必须分类记录`。
+- **报错原文**：`FAILED tests/test_logging_conventions.py::test_静默except必须分类记录`；新增 `app/services/scraper/xhs_cookie.py` 中 `_cookies_from_jar` 解析过期时间的 `except (TypeError, ValueError): pass` 未记录日志。
+- **根因**：解析 `browser_cookie3` Cookie 过期时间时预期降级为忽略，但静默 `pass` 违反日志规范。
+- **修复/验证**：改为 `logger.debug` 记录异常后忽略；`ruff`、`test_logging_conventions.py`、`test_unit_xhs_cookie_refresh.py` 通过，完整门禁复跑 `11/16` 通过（跳过移动端/子项目/文档生成因不涉及）。
+- **防复发**：新增 except 必须按预期降级 `logger.debug` / 非预期 `logger.exception` 分类记录；提交前跑默认门禁。
+
 ### 2026-12-18｜本地门禁（并发/抖动）：vitest 覆盖率临时文件被并行进程删除
 
 - **运行**：本地 `bash scripts/ci/test.sh`（小红书关注同步/排期审查修复批次，无远端 run 链接）。

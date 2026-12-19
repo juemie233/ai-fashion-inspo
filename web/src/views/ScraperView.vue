@@ -458,6 +458,7 @@ onUnmounted(() => {
           @import-cookie="onCookieImport"
           @delete-cookie="onDeleteCookie"
           @verify-cookie="onVerifyCookie"
+          @cookie-refreshed="loadAll"
         />
       </a-tab-pane>
 

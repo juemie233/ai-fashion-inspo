@@ -33,6 +33,7 @@ router = APIRouter(prefix="/api/scraper", tags=["scraper"])
 
 # Cookie 刷新会备份/替换 f2 配置文件；并发点击时串行化，避免备份互相覆盖。
 _F2_COOKIE_LOCK = asyncio.Lock()
+_XHS_COOKIE_LOCK = asyncio.Lock()
 
 
 def _split_multi(values: list[str] | None, legacy_array: list[str] | None) -> list[str]:
@@ -1078,6 +1079,29 @@ async def cookie_verify(platform: str) -> dict:
 async def cookie_import(payload: dict) -> dict:
     """导入平台 Cookie（JSON 格式，自动校验平台合法性）。"""
     return await scraper_service.import_cookies(payload)
+
+
+@router.post("/xhs-cookie/refresh")
+async def refresh_xhs_cookie(
+    browser: str = Query(
+        "edge",
+        min_length=2,
+        max_length=20,
+        description=(
+            "从哪个本机浏览器读取小红书 Cookie：chrome / edge / firefox / chromium 等。"
+            "需要该浏览器已登录小红书且通常先完全关闭浏览器"
+        ),
+    ),
+    _api_key: str | None = Depends(require_api_key),
+) -> dict:
+    """一键读取本机浏览器小红书 Cookie 并写入源配置（不返回 Cookie 原文）。"""
+    from app.services.scraper import xhs_cookie
+
+    try:
+        async with _XHS_COOKIE_LOCK:
+            return await xhs_cookie.refresh_xhs_cookie(browser)
+    except xhs_cookie.CookieRefreshError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete("/cookie/{platform}")

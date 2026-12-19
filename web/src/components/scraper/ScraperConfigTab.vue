@@ -4,6 +4,7 @@
 
 import { PLATFORM_LABELS } from '@/composables/useScraperTasks'
 import type { ScraperSource, CookieStatus } from '@/types/scraper'
+import XhsCookieRefresh from '@/components/scraper/XhsCookieRefresh.vue'
 
 defineProps<{
   sources: ScraperSource[]
@@ -28,6 +29,8 @@ const emit = defineEmits<{
   (e: 'delete-cookie', platform: string): void
   /** 点击校验：父级执行 Cookie 真实登录态校验 */
   (e: 'verify-cookie', platform: string): void
+  /** 小红书一键获取 Cookie 成功：父级刷新 Cookie 状态 */
+  (e: 'cookie-refreshed'): void
 }>()
 
 function openCookieImport(plat: string) {
@@ -91,6 +94,7 @@ function verifyBadge(cs: CookieStatus): { text: string; color: string } | null {
       >
         {{ cs.verify.state === 'invalid' ? '已确认失效：' : '未确认：' }}{{ cs.verify.detail }}
       </p>
+      <XhsCookieRefresh v-if="plat === 'xiaohongshu'" @refreshed="emit('cookie-refreshed')" />
       <template #actions>
         <a-space size="small">
           <a-button size="mini" @click="openCookieImport(plat)">导入</a-button>

@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-19，共 27 个模块 / 388 个端点）。
+> **状态**：自动生成（2026-12-19，共 27 个模块 / 389 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -31,7 +31,7 @@
 | [models](#models) | `/api/models` | 26 |
 | [pose_gallery](#pose_gallery) | `/api/pose-gallery` | 6 |
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
-| [scraper](#scraper) | `/api/scraper` | 61 |
+| [scraper](#scraper) | `/api/scraper` | 62 |
 | [search](#search) | `/api/search` | 6 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
@@ -507,6 +507,7 @@
 | `GET` | `/api/scraper/cookie-status` | `cookie_status` | 检查指定平台的 Cookie 文件状态。 |
 | `POST` | `/api/scraper/cookie-verify/{platform}` | `cookie_verify` | 真实校验平台 Cookie 登录态（携带 Cookie 请求平台轻量登录态接口）。 |
 | `POST` | `/api/scraper/cookie-import` | `cookie_import` | 导入平台 Cookie（JSON 格式，自动校验平台合法性）。 |
+| `POST` | `/api/scraper/xhs-cookie/refresh` | `refresh_xhs_cookie` | 一键读取本机浏览器小红书 Cookie 并写入源配置（不返回 Cookie 原文）。 |
 | `DELETE` | `/api/scraper/cookie/{platform}` | `delete_cookie` | 删除指定平台的 Cookie 文件。 |
 | `GET` | `/api/scraper/schedules` | `list_schedules` | 列出全部定时采集计划。 |
 | `POST` | `/api/scraper/schedules` | `create_schedule` | 创建定时采集计划。 |
