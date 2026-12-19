@@ -116,7 +116,7 @@ if not exist "face-service\.venv\Scripts\python.exe" (
   if exist "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin" (
     set "PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin;%PATH%"
   )
-  start "face-service" /B /D "%CD%\face-service" cmd /c ""%CD%\face-service\.venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port %FACE_PORT% > "%CD%\%FACE_BOOTSTRAP_LOG%" 2>&1"
+  python scripts\ops\start_detached.py --log "%CD%\%FACE_BOOTSTRAP_LOG%" --cwd "%CD%\face-service" -- .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port %FACE_PORT%
   echo   人脸服务已启动（日志: %FACE_LOG%，启动输出: %FACE_BOOTSTRAP_LOG%）
 )
 
@@ -127,7 +127,7 @@ if not exist "web\node_modules" (
   echo   [X] 未检测到 web\node_modules，请先执行: cd web ^&^& npm install
   exit /b 1
 )
-start "fashion-supervisor" /B cmd /c "python scripts\ops\supervisor.py > logs\supervisor-bootstrap.log 2>&1"
+python scripts\ops\start_detached.py --log "%CD%\logs\supervisor-bootstrap.log" -- python scripts\ops\supervisor.py
 echo   supervisor 日志: %LOG_DIR%\supervisor.log
 
 rem ── 验证（轮询，最多 60 秒）──

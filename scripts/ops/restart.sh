@@ -186,7 +186,10 @@ else
   # 服务自身日志走 RotatingFileHandler（logs/face-service.log，10 MB × 3）；
   # 这里只接住 uvicorn 的启动/访问行，避免与轮转文件争同一路径。
   # 只绑回环：人脸特征是生物特征数据，主后端与子服务同机调用，不暴露到局域网。
-  ( cd face-service && nohup .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port "$FACE_PORT" > "../$LOG_DIR/face-service-bootstrap.log" 2>&1 & )
+  python scripts/ops/start_detached.py \
+    --log "$LOG_DIR/face-service-bootstrap.log" \
+    --cwd face-service -- \
+    .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port "$FACE_PORT" >/dev/null
   echo "  人脸服务已启动（日志: $FACE_LOG，启动输出: $LOG_DIR/face-service-bootstrap.log）"
 fi
 
@@ -198,11 +201,15 @@ if [ ! -d web/node_modules ]; then
   exit 1
 fi
 if [ ${#SUPERVISOR_ARGS[@]} -gt 0 ]; then
-  nohup python scripts/ops/supervisor.py "${SUPERVISOR_ARGS[@]}" > "$LOG_DIR/supervisor-bootstrap.log" 2>&1 &
+  SUP_PID="$(python scripts/ops/start_detached.py \
+    --log "$LOG_DIR/supervisor-bootstrap.log" -- \
+    python scripts/ops/supervisor.py "${SUPERVISOR_ARGS[@]}")"
 else
-  nohup python scripts/ops/supervisor.py > "$LOG_DIR/supervisor-bootstrap.log" 2>&1 &
+  SUP_PID="$(python scripts/ops/start_detached.py \
+    --log "$LOG_DIR/supervisor-bootstrap.log" -- \
+    python scripts/ops/supervisor.py)"
 fi
-echo "  supervisor PID: $! (日志: $LOG_DIR/supervisor.log)"
+echo "  supervisor PID: ${SUP_PID:-未知} (日志: $LOG_DIR/supervisor.log)"
 
 # ── 验证（轮询，最多 60 秒）──
 echo ""

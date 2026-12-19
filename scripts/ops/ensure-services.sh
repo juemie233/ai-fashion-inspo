@@ -146,9 +146,11 @@ if supervisor_running; then
   echo "  ✅ supervisor 已在运行，跳过"
 else
   echo "  supervisor 未运行，启动中..."
-  # supervisor 前台运行，由 nohup 后台化；它会自行拉起并守护三服务
-  nohup python scripts/ops/supervisor.py > "$LOG_DIR/supervisor-bootstrap.log" 2>&1 &
-  echo "  supervisor PID: $! (日志: $LOG_DIR/supervisor.log)"
+  # 通过脱离终端的 launcher 启动，避免窗口关闭时把 supervisor 一起带走
+  SUP_PID="$(python scripts/ops/start_detached.py \
+    --log "$LOG_DIR/supervisor-bootstrap.log" -- \
+    python scripts/ops/supervisor.py)"
+  echo "  supervisor PID: ${SUP_PID:-未知} (日志: $LOG_DIR/supervisor.log)"
 fi
 
 # ── 等待三服务就绪（supervisor 负责拉起）──
