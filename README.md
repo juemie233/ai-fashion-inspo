@@ -1587,11 +1587,60 @@ bash scripts/ops/restore_data.sh E:/fashion-inspo-backups/<时间戳目录> --al
 完整说明（备份内容、自动注册、新机从零恢复 12 步 checklist、**恢复演练记录**、常见场景）见 **[docs/ops/数据备份与恢复.md](docs/ops/数据备份与恢复.md)**。
 > 恢复侧已实跑演练（7 个用例 + 逐文件哈希 + 恢复库与当前 ORM 的结构一致性）：**旧备份恢复后必须 `alembic upgrade head`**，否则新代码查新列会直接报错——详见文档第 5 节。
 
+## 开发工具与 Claude Code 权限
+
+> 面向在本仓库使用 Claude Code CLI 的开发者。项目规则见 [CLAUDE.md](./CLAUDE.md)。
+
+### 为什么每条 Bash 都要手动同意
+
+- Claude Code 在 Manual（`default`）模式下，除内置只读命令外每条 Bash 都要确认；`claude -p` / SDK 从 2.1.302 起固定从 Manual 起步。
+- 2.1.283+ 交互式终端理论上默认 `auto`，但 auto 依赖受支持模型与服务端分类器；本机使用 DeepSeek 第三方端点（`ANTHROPIC_BASE_URL` 指向非 Anthropic API），auto 不可用时会回退 Manual，因此仍逐条弹窗。
+- `.claude/settings.local.json` 里此前累积的 129 条 `Bash(...)` 是逐条精确/前缀规则（来自 "Yes, and don't ask again"）：新命令、参数变体、`&&`/`;`/管道等复合命令（要求每个子命令都命中）仍会询问。
+- `.claude/settings.local.json` 被全局 gitignore（`**/.claude/settings.local.json`）排除，**不进版本库**；换机器或新克隆不会带上这些规则。
+
+### 当前配置：方案 A（只在本仓库放开全部 Bash）
+
+本仓库已在 `.claude/settings.local.json` 的 `permissions.allow` 首位加入 `"Bash"`（等价 `"Bash(*)"`，匹配全部 Bash 命令），原有细规则保留：
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash"
+    ]
+  }
+}
+```
+
+- 只影响**在本仓库目录启动**的 Claude Code 会话（含子目录）；该文件是本机 ignored 配置，新机器/新克隆需手动再配一次（或用下面的全局/启动参数方案）。
+- **生效**：新开 Claude Code 会话即生效；旧会话重启，或在会话内执行 `/permissions` 添加一条 `Bash`（对话框里的改动对下一个工具调用即时生效）。
+- **验证**：`/permissions` 中能看到来源为 `.claude/settings.local.json` 的 `Bash` 规则；`allow` 规则在 Manual 模式下同样生效，不要求切到 auto。
+- **仍会询问/拦截的少数情况**（安全设计，任何 `allow` 规则都不能绕过）：关键路径删除（如 `rm -rf /`、`rm -rf ~` 等）与危险的 `rm` 命令判定；显式 `ask` 规则；开启 `blockReadsOutsideWorkingDirectories` / `blockWritesOutsideWorkingDirectories` 时的越界访问（本项目未开启）。
+
+### 其他可选方案
+
+| 方案 | 配置 | 生效范围 | 说明 |
+|---|---|---|---|
+| A. 仅本仓库放开 Bash（当前） | `.claude/settings.local.json` 的 `permissions.allow` 加 `"Bash"` | 本仓库 | 推荐默认；影响最小；文件不入库，新机器需重配 |
+| B. 全局免确认 | 单次 `claude --dangerously-skip-permissions`（等价 `--permission-mode bypassPermissions`）；长期在 `~/.claude/settings.json` 加 `"permissions": {"defaultMode": "bypassPermissions"}` | 全机器所有项目 | `defaultMode` 的 `auto`/`bypassPermissions` 写在项目 `.claude/settings*.json` 会被忽略（2.1.257+），必须用户级 / `--settings` / managed settings；仅建议可信项目或隔离环境使用 |
+| C. 只放开命令前缀 | `"Bash(git *)"`、`"Bash(npm run *)"`、`"Bash(python -m pytest *)"` 等 | 项目或全局 | `*` 放在子命令后；`&&`/管道等复合命令要求每个子命令都命中，`cd X && Y` 容易漏 |
+| D. auto 模式（若可用） | `claude --permission-mode auto`；用户级 `~/.claude/settings.json` 加 `"permissions": {"defaultMode": "auto"}` | 全机器 | 分类器自动放行日常命令并拦危险动作；需要受支持模型，第三方端点可能不可用（状态栏看不到 `⏵⏵ auto mode on` 即回退 Manual） |
+| E. 非交互 / CI | `claude -p "..." --dangerously-skip-permissions`，或 `--permission-mode auto` / `--allowedTools "Bash"` | 单次 | `-p`/SDK 默认 Manual，必须显式指定 |
+
+补充：`acceptEdits` 只自动放行文件编辑与少量文件系统命令，不放行大多数 Bash；`dontAsk` 会自动拒绝需要询问的调用，不符合「自动运行」。官方文档：[Permission modes](https://code.claude.com/docs/en/permission-modes)、[Configure permissions](https://code.claude.com/docs/en/permissions)。
+
+### 安全边界与回滚
+
+- 放开 Bash 后任何命令（删除、覆盖、网络请求、`git push` 等）都会被直接执行；**不要在不可信仓库或含敏感凭据的环境全放开**。
+- 可按需在 `permissions.deny` / `ask` 加护栏（`deny` 优先于 `allow`；当前未默认添加）：例如 `"deny": ["Bash(git push --force *)", "Bash(rm -rf *)"]`。
+- 回滚：从 `.claude/settings.local.json` 的 `permissions.allow` 删除 `"Bash"` 即可；全局方案删除 `permissions.defaultMode` 或取消启动参数。
+- 另：`~/.claude/settings.json` 的 `env` 中存放明文 API 凭据，分享配置/截图时注意脱敏，且不要提交到仓库。
+
 ## 自动化测试
 
 核心链路回归防护：后端 `pytest`（集成测试 + 服务单测）+ 前端 `vitest`（纯函数 / composable / store / 视图交互）+ Playwright e2e 冒烟（真实浏览器跑页面，需前后端都起着）。
 
-**一键运行全部门禁**（16 项：后端 pytest+覆盖率+关键模块地板 / ruff / vulture / mypy 棘轮 / 迁移链空库自检 / ORM-库漂移 / 脚本规范 / vue-tsc / vitest+覆盖率 / eslint / 死代码基线 / 改动文件格式 / 移动端 tsc+jest+覆盖率 / 子项目测试 / 文档生成物一致性；数字以 `test.sh` 输出为准）：
+**一键运行全部门禁**（16 项：后端 pytest+覆盖率+关键模块地板 / ruff / vulture / mypy 棘轮 / 迁移链空库自检 / ORM-库漂移 / 脚本规范 / vue-tsc / vitest+覆盖率 / eslint / 死代码基线 / 改动文件格式 / 移动端 tsc+jest+覆盖率 / 子项目测试 / 文档生成物一致性 / 文档漂移与卫生（索引/状态/断链）；数字以 `test.sh` 输出为准）：
 
 ```bash
 bash scripts/ci/test.sh          # 常规（16 项）
@@ -1703,6 +1752,7 @@ cd web && npm run test:e2e
 | f2（本地克隆 `v0.0.1.8-pw3`，勿 `pip install`） | 抖音素材获取通道（按博主增量下载）  | ⚠️ 用该通道时必需 |
 | ffmpeg                 | 视频关键帧提取 / 采集视频首帧缩略图 | ✅ 采集视频时使用 |
 | ComfyUI（本机 `D:\AI\ComfyUI`） | 本地出图（文生图 / 图生图） | ⚠️ 用出图时必需 |
+| Claude Code（可选）     | AI 编码助手；Bash 免逐条确认见「开发工具与 Claude Code 权限」 | ⚠️ 用 AI 协作时 |
 
 ## 开源许可
 
