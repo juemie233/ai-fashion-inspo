@@ -10,6 +10,7 @@ Cookie 文件与校验缓存（_verify_cache）由 conftest.clean_state 统一�
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -160,6 +161,33 @@ def test_verify_xhs_http_401_invalid(monkeypatch):
     _patch_probe(monkeypatch, _FakeResp(461, None))
     out = asyncio.run(cv.verify_platform_cookie("xiaohongshu"))
     assert out["state"] == "invalid"
+
+
+def test_verify_xhs_request_is_signed(monkeypatch):
+    """小红书探测必须带 xhshow 签名头，未签名请求会被服务端 406 拒绝。"""
+    _write_cookies("xiaohongshu", _VALID_XHS_COOKIES)
+    _patch_probe(monkeypatch, _FakeResp(200, {"success": True}))
+    out = asyncio.run(cv.verify_platform_cookie("xiaohongshu"))
+    assert out["state"] == "valid"
+    header_names = {k.lower() for k in _FakeClient.last_headers}
+    assert {"x-s", "x-t", "x-s-common"} <= header_names
+
+
+def test_verify_xhs_406_not_treated_as_invalid(monkeypatch):
+    """网关 406（签名/风控拒绝）即使 success=false 也只是 unknown，不能误判失效。"""
+    _write_cookies("xiaohongshu", _VALID_XHS_COOKIES)
+    _patch_probe(monkeypatch, _FakeResp(406, {"code": -1, "success": False}))
+    out = asyncio.run(cv.verify_platform_cookie("xiaohongshu"))
+    assert out["state"] == "unknown"
+
+
+def test_verify_xhs_missing_xhshow_unknown(monkeypatch):
+    """缺少签名依赖时返回 unknown，不误判 Cookie 失效。"""
+    _write_cookies("xiaohongshu", _VALID_XHS_COOKIES)
+    _patch_probe(monkeypatch, _FakeResp(200, {"success": True}))
+    monkeypatch.setitem(sys.modules, "xhshow", None)
+    out = asyncio.run(cv.verify_platform_cookie("xiaohongshu"))
+    assert out["state"] == "unknown"
 
 
 def test_verify_douyin_logged_in(monkeypatch):
