@@ -363,6 +363,18 @@ export function summarizeResult(
           .filter(Boolean)
           .join(' · ') || '同步完成'
       )
+    case 'spider_xhs_fetch':
+      return (
+        [
+          r.notes_found != null ? `笔记 ${r.notes_found}` : '',
+          r.imported != null ? `入库 ${r.imported}` : '',
+          r.skipped_duplicate ? `内容重复 ${r.skipped_duplicate}` : '',
+          r.skipped_seen ? `已见 ${r.skipped_seen}` : '',
+          r.failed ? `失败 ${r.failed}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || '采集完成'
+      )
     case 'blogger_avatar_fill':
       // 头像补全：只报「补上 / 跳过（没有来源）/ 失败」三个数，明细在结果面板
       return [

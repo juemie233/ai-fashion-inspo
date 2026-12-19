@@ -228,6 +228,15 @@ describe('summarizeResult', () => {
     expect(text).toBe('关注列表 120 · 已关注 8 · 未关注 110 · 无法判断 2')
   })
 
+  it('spider_xhs_fetch 汇报笔记/入库/跳过/失败统计', () => {
+    const text = summarizeResult(
+      'spider_xhs_fetch',
+      { notes_found: 5, imported: 8, skipped_duplicate: 1, skipped_seen: 2, failed: 1 },
+      null,
+    )
+    expect(text).toBe('笔记 5 · 入库 8 · 内容重复 1 · 已见 2 · 失败 1')
+  })
+
   it('xhs_follow_sync 汇报关注列表与博主登记结果', () => {
     const text = summarizeResult(
       'xhs_follow_sync',

@@ -36,6 +36,7 @@ from app.routers import (
     search,
     ai,
     scraper,
+    spider_xhs,
     ws,
     admin,
     tasks,
@@ -581,6 +582,7 @@ app.include_router(files.router)
 app.include_router(search.router)
 app.include_router(ai.router)
 app.include_router(scraper.router)
+app.include_router(spider_xhs.router)
 app.include_router(admin.router)
 app.include_router(ws.router)
 app.include_router(tasks.router)

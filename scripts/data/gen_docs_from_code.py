@@ -311,7 +311,7 @@ CONFIG_GROUPS: list[tuple[str, str]] = [
     ("标签", r"^tag_"),
     ("人脸识别", r"^(face_|face_scan_video_max_frames)"),
     ("任务与并发", r"^(worker_|task_|analyze_concurrency)"),
-    ("采集与 Chrome", r"^(scraper_|chrome_)"),
+    ("采集与 Chrome", r"^(scraper_|chrome_|spider_xhs_)"),
     ("抖音 f2", r"^f2_"),
     ("备份", r"^backup_"),
     ("垃圾桶", r"^trash_retention_days$"),

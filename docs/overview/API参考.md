@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-19，共 27 个模块 / 389 个端点）。
+> **状态**：自动生成（2026-12-19，共 28 个模块 / 391 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -33,6 +33,7 @@
 | [quality_learner](#quality_learner) | `/api/ai/quality-learner` | 3 |
 | [scraper](#scraper) | `/api/scraper` | 62 |
 | [search](#search) | `/api/search` | 6 |
+| [spider_xhs](#spider_xhs) | `/api/spider-xhs` | 2 |
 | [tags](#tags) | `/api/tags` | 43 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
 | [ws](#ws) | `/ws` | 1 |
@@ -539,6 +540,15 @@
 | `GET` | `/api/search/similar/{inspiration_id}` | `similar_inspirations` | 根据图像向量 + 标签匹配加权排序寻找相似素材。 |
 | `GET` | `/api/search/suggestions` | `search_suggestions` | 根据输入前缀返回匹配的标签名建议；查询在 ``search_suggest_service``。 |
 | `GET` | `/api/search/tag-cooccurrence` | `tag_cooccurrence` | 与指定标签常一起出现的其他标签；查询在 ``search_suggest_service``。 |
+
+## spider_xhs
+
+前缀：`/api/spider-xhs`
+
+| 方法 | 路径 | 函数 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/spider-xhs/status` | `spider_xhs_status` | 返回 Spider_XHS 外部环境就绪状态与不可用原因。 |
+| `POST` | `/api/spider-xhs/fetch` | `create_spider_xhs_fetch` | 创建 Spider_XHS 采集任务（异步入队，由 worker 执行）。 |
 
 ## tags
 

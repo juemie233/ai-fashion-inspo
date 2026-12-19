@@ -309,6 +309,14 @@ class Settings(BaseSettings):
     chrome_startup_timeout: int = 20  # 启动就绪轮询超时（秒）
     scraper_task_auto_retry: int = 2  # 采集任务崩溃自动续采次数上限
 
+    # Spider_XHS 外部采集桥接（方案 A）：外部仓库 + 独立虚拟环境
+    # 仓库目录（含 apis/xhs_pc_apis.py；不改仓库本身，通过 backend/scripts/spider_xhs_bridge.py 调用）
+    spider_xhs_dir: str = r"C:\Users\Administrator\Desktop\Spider_XHS"
+    # 外部独立环境 Python 解释器；留空自动探测 <dir>/.venv 或 <dir>/venv 下的 python
+    spider_xhs_python: str = ""
+    # Spider_XHS 桥接子进程单次运行上限（秒；搜索/博主全量首次可能较慢）
+    spider_xhs_timeout_seconds: int = Field(default=600, ge=30, le=7200)
+
     # f2 抖音素材：一键获取（f2 增量下载 → 去重 → 入库）
     # f2 产物根目录（传给 f2 的 `-p`；其下是 douyin/{post|like|collection}/{昵称}/）。
     # 缺省 None = f2 工作目录下的 Download（历史行为）。为什么要可配：产物实测 19 GB

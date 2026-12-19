@@ -43,6 +43,7 @@ const TASK_TYPE_META: Record<string, { label: string; icon: Component; color: st
   enrich_blogger_profile: { label: '博主主页补全', icon: IconUser, color: 'gold' },
   douyin_follow_sync: { label: '抖音关注同步', icon: IconUser, color: 'blue' },
   xhs_follow_sync: { label: '小红书关注同步', icon: IconUser, color: 'purple' },
+  spider_xhs_fetch: { label: '小红书 Spider_XHS 采集', icon: IconDownload, color: 'purple' },
   blogger_avatar_fill: { label: '人物头像补全', icon: IconCamera, color: 'skyblue' },
   tag_health_scan: { label: '标签健康扫描', icon: IconCheckCircle, color: 'pinkpurple' },
   tag_cluster_scan: { label: '标签聚类扫描', icon: IconMindMapping, color: 'cyan' },
