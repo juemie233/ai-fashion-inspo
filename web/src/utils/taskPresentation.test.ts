@@ -237,6 +237,15 @@ describe('summarizeResult', () => {
     expect(text).toBe('笔记 5 · 入库 8 · 内容重复 1 · 已见 2 · 失败 1')
   })
 
+  it('spider_xhs_fetch 评论模式汇报评论数', () => {
+    const text = summarizeResult(
+      'spider_xhs_fetch',
+      { mode: 'comments', notes_found: 0, imported: 0, comments_count: 12 },
+      null,
+    )
+    expect(text).toBe('笔记 0 · 入库 0 · 评论 12')
+  })
+
   it('xhs_follow_sync 汇报关注列表与博主登记结果', () => {
     const text = summarizeResult(
       'xhs_follow_sync',

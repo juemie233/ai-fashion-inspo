@@ -7,12 +7,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.database import async_session
 from app.schemas.spider_xhs import SpiderXhsFetchRequest
 from app.services.spider_xhs import bridge
-from app.services.task_runners.spider_xhs_fetch import create_spider_xhs_fetch_task
+from app.services.task_runners.spider_xhs_fetch import (
+    SpiderXhsTaskConflict,
+    create_spider_xhs_fetch_task,
+)
 
 router = APIRouter(prefix="/api/spider-xhs", tags=["spider-xhs"])
 
@@ -33,8 +36,11 @@ async def create_spider_xhs_fetch(
     ``GET /api/tasks/{task_id}`` 查看。
     """
     # 路由层不直接耦合 SQLAlchemy 类型（架构棘轮）；会话由服务内部创建
-    async with async_session() as db:
-        task = await create_spider_xhs_fetch_task(db, payload.model_dump())
+    try:
+        async with async_session() as db:
+            task = await create_spider_xhs_fetch_task(db, payload.model_dump())
+    except SpiderXhsTaskConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "task_id": task.id,
         "status": task.status,

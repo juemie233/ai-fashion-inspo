@@ -23,6 +23,10 @@ const AVAILABLE_STATUS = {
   python_ok: true,
   bridge_script: 'backend/scripts/spider_xhs_bridge.py',
   bridge_script_ok: true,
+  cookie_ok: true,
+  node_ok: true,
+  node: 'D:/nodejs/node.exe',
+  warnings: [],
   reasons: [],
 }
 

@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -90,7 +91,12 @@ def spider_xhs_status() -> dict[str, Any]:
     python_path = resolve_spider_xhs_python()
     dir_ok = (base / "apis" / "xhs_pc_apis.py").is_file()
     bridge_ok = _bridge_script_path().is_file()
+    cookie_path = cookie_file_path()
+    cookie_ok = cookie_path.is_file() and cookie_path.stat().st_size > 0
+    node_path = shutil.which("node")
+    node_ok = bool(node_path)
     reasons: list[str] = []
+    warnings: list[str] = []
     if not base.is_dir():
         reasons.append(
             f"未找到 Spider_XHS 外部仓库目录：{base}（可从 GitHub 克隆后配置 SPIDER_XHS_DIR）"
@@ -109,6 +115,12 @@ def spider_xhs_status() -> dict[str, Any]:
             )
     if not bridge_ok:
         reasons.append(f"缺少桥接脚本：{_bridge_script_path()}")
+    if not cookie_ok:
+        reasons.append(
+            f"未找到小红书 Cookie：{cookie_path}（请先在采集管理页导入或一键获取）"
+        )
+    if not node_ok:
+        warnings.append("未找到 Node.js（Spider_XHS 的 JS 签名脚本需要 Node.js 20+）")
     return {
         "available": not reasons,
         "dir": str(base),
@@ -117,6 +129,10 @@ def spider_xhs_status() -> dict[str, Any]:
         "python_ok": python_path is not None,
         "bridge_script": str(_bridge_script_path()),
         "bridge_script_ok": bridge_ok,
+        "cookie_ok": cookie_ok,
+        "node_ok": node_ok,
+        "node": node_path or None,
+        "warnings": warnings,
         "reasons": reasons,
     }
 
@@ -186,6 +202,11 @@ def build_bridge_command(
         cmd += ["--sort-type", str(int(payload.get("sort_type") or 0))]
     if payload.get("note_type") is not None:
         cmd += ["--note-type", str(int(payload.get("note_type") or 0))]
+    delay_min = float(getattr(settings, "spider_xhs_note_delay_min", 1.5) or 0)
+    delay_max = float(getattr(settings, "spider_xhs_note_delay_max", 3.5) or 0)
+    if delay_max < delay_min:
+        delay_min, delay_max = delay_max, delay_min
+    cmd += ["--delay-min", str(max(0.0, delay_min)), "--delay-max", str(max(0.0, delay_max))]
     return cmd
 
 
@@ -213,6 +234,18 @@ async def _kill_process(proc: asyncio.subprocess.Process) -> None:
         logger.debug("Spider_XHS 子进程回收失败（忽略）: %s", exc)
 
 
+def reset_bridge_output_dir(output_dir: Path) -> None:
+    """清理任务级输出目录，避免重试时复用上一轮的旧 manifest/媒体文件。"""
+    if output_dir.exists():
+        try:
+            shutil.rmtree(output_dir)
+        except OSError as exc:
+            raise SpiderXhsBridgeError(
+                f"清理 Spider_XHS 输出目录失败：{output_dir} — {exc}"
+            ) from exc
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+
 async def run_bridge(task_id: int, payload: dict[str, Any]) -> BridgeResult:
     """启动外部 Spider_XHS 桥接脚本并等待完成。
 
@@ -224,7 +257,7 @@ async def run_bridge(task_id: int, payload: dict[str, Any]) -> BridgeResult:
     output_dir = bridge_output_dir(task_id)
     manifest_path = output_dir / "manifest.json"
     log_path = bridge_log_path(task_id)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    reset_bridge_output_dir(output_dir)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = build_bridge_command(
         payload,

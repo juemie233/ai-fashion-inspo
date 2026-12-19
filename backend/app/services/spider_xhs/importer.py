@@ -2,7 +2,8 @@
 
 导入语义与项目既有采集链路保持一致：
 - 媒体合法性复用 ``file_service.validate_media``，大小受上传上限约束；
-- 去重：内容 SHA-256 去重 + ``scraper_seen_urls`` 墓碑/已见 URL 去重；
+- 去重：内容 SHA-256 去重 + ``scraper_seen_urls`` 已见/墓碑 URL 去重
+  （导入前检查笔记 URL 与媒体 URL；笔记无失败项时登记笔记 URL，每个媒体入库后登记媒体 URL）；
 - 入库字段：source_type=scraper、source_url=笔记页 URL、source_author=昵称、
   caption=正文/标题、media_type=image/video、quality_status=pending；
 - 图片/视频缩略图复用 ``file_service.generate_thumbnail``（视频 ffmpeg 首帧）；
@@ -205,9 +206,11 @@ async def import_spider_xhs_manifest(
             or None
         )
 
+        note_failed = False
         for media in media_files:
             _advance()
             if not isinstance(media, dict):
+                note_failed = True
                 stats["failed"] += 1
                 stats["errors"].append({"note_id": note_id, "error": "media 记录不是对象"})
                 continue
@@ -217,11 +220,13 @@ async def import_spider_xhs_manifest(
                 continue
             rel_media = media.get("path")
             if not isinstance(rel_media, str) or not rel_media.strip():
+                note_failed = True
                 stats["failed"] += 1
                 stats["errors"].append({"note_id": note_id, "error": "media.path 缺失"})
                 continue
             source_path = (output_root / rel_media).resolve()
             if not source_path.is_relative_to(output_root):
+                note_failed = True
                 stats["failed"] += 1
                 stats["errors"].append({
                     "note_id": note_id,
@@ -229,6 +234,7 @@ async def import_spider_xhs_manifest(
                 })
                 continue
             if not source_path.is_file():
+                note_failed = True
                 stats["failed"] += 1
                 stats["errors"].append({
                     "note_id": note_id,
@@ -316,6 +322,7 @@ async def import_spider_xhs_manifest(
                 stats["imported"] += 1
                 stats["imported_ids"].append(insp.id)
             except Exception as exc:  # noqa: BLE001 —— 单条失败不影响整批
+                note_failed = True
                 await db.rollback()
                 if dest is not None and rel_path is not None:
                     file_service.delete_files(rel_path, rel_thumb)
@@ -330,6 +337,21 @@ async def import_spider_xhs_manifest(
                     task_id,
                     note_id,
                     rel_media,
+                    exc,
+                )
+
+        # 整篇笔记没有失败媒体时才登记笔记 URL：有失败媒体时保留重试机会
+        if not note_failed and note_url and note_url not in seen_urls:
+            try:
+                db.add(ScraperSeenURL(source_url=note_url))
+                await db.commit()
+                seen_urls.add(note_url)
+            except Exception as exc:  # noqa: BLE001 —— 登记失败不推翻已入库媒体
+                await db.rollback()
+                logger.warning(
+                    "Spider_XHS 登记笔记 URL 失败（忽略）task=%s note=%s: %s",
+                    task_id,
+                    note_url,
                     exc,
                 )
 

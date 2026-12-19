@@ -20,11 +20,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
 import time
 import traceback
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -33,6 +35,59 @@ DEFAULT_USER_AGENT = (
 _NOTE_PROFILE_PREFIX = "https://www.xiaohongshu.com/user/profile/"
 _NOTE_EXPLORE_PREFIX = "https://www.xiaohongshu.com/explore/"
 _LOGIN_COOKIE_MARKERS = ("web_session=", "a1=")
+
+# 与 backend/scripts/scraper_common.py 的风控词汇保持一致；桥接脚本需运行在外部
+# Python 3.10 环境，不能 import 后端模块（scraper_common 使用了 3.11+ 的 datetime.UTC）。
+_BLOCK_SIGNALS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("captcha", ("请完成安全验证", "滑动验证", "拖动滑块", "安全验证", "验证码")),
+    (
+        "login_wall",
+        (
+            "登录后查看",
+            "手机号登录",
+            "扫码登录",
+            "请先登录",
+            "登录后查看更多",
+            "登录已失效",
+            "登录失效",
+            "登录已过期",
+            "请重新登录",
+            "未登录",
+        ),
+    ),
+    (
+        "rate_limit",
+        ("访问频繁", "操作过于频繁", "请求过于频繁", "系统繁忙", "请稍后再试", "访问过快"),
+    ),
+    ("account_risk", ("账号异常", "安全限制", "设备异常", "账号已被", "账号风险")),
+)
+_FATAL_BLOCK_KINDS = frozenset({"captcha", "login_wall", "rate_limit", "account_risk"})
+_BLOCK_MESSAGES = {
+    "captcha": "小红书要求完成安全验证（滑块/验证码）",
+    "login_wall": "小红书登录态失效（登录墙）",
+    "rate_limit": "小红书提示访问频繁（已触发限流）",
+    "account_risk": "小红书提示账号/设备异常（已触发账号级风控）",
+}
+
+
+def _classify_block_message(text: str) -> str:
+    """从接口错误/异常文本识别小红书风控类型（未命中返回空串）。"""
+    value = str(text or "")
+    for kind, signals in _BLOCK_SIGNALS:
+        if any(signal in value for signal in signals):
+            return kind
+    return ""
+
+
+def _sleep_between_notes(args: argparse.Namespace) -> None:
+    """按配置的随机区间睡眠，降低连续请求触发风控的风险。"""
+    low = max(0.0, float(getattr(args, "delay_min", 1.5) or 0))
+    high = max(0.0, float(getattr(args, "delay_max", 3.5) or 0))
+    if high < low:
+        low, high = high, low
+    if high <= 0:
+        return
+    time.sleep(random.uniform(low, high))
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -93,6 +148,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--cookie-file",
         default="",
         help="小红书 Cookie JSON/文本文件（优先）；也支持环境变量 SPIDER_XHS_COOKIE/COOKIES",
+    )
+    parser.add_argument(
+        "--delay-min",
+        type=float,
+        default=1.5,
+        help="每篇笔记之间的最小随机延时（秒，默认 1.5）",
+    )
+    parser.add_argument(
+        "--delay-max",
+        type=float,
+        default=3.5,
+        help="每篇笔记之间的最大随机延时（秒，默认 3.5）",
     )
     parser.add_argument(
         "--proxies",
@@ -509,14 +576,93 @@ def _collect_note_urls(
         target = _resolve_profile_url(str(args.url[0]))
     if not target:
         raise RuntimeError(f"{args.mode} 模式必须提供 --url")
-    if args.mode == "user":
-        result = api.get_user_all_notes(target, proxies=proxies)
-    elif args.mode == "likes":
-        result = api.get_user_all_like_note_info(target, proxies=proxies)
+    return _collect_profile_note_urls(api, args.mode, target, limit, args, proxies)
+
+
+def _collect_profile_note_urls(
+    api: Any,
+    mode: str,
+    target: str,
+    limit: int,
+    args: argparse.Namespace,
+    proxies: dict[str, Any] | None,
+) -> list[str]:
+    """按 limit 主动分页拉取博主笔记/喜欢/收藏（避免外部 get_user_all_* 全量翻页）。
+
+    外部 Spider_XHS 的 ``get_user_all_*`` 内部会一直翻页到 ``has_more=false``，
+    即使只需要少量笔记也会把整个列表拉完；这里改走分页级接口，达到 limit 即停止。
+    """
+    parsed = urlparse(target)
+    user_id = parsed.path.rstrip("/").split("/")[-1].strip()
+    if not user_id:
+        raise RuntimeError(f"无法从链接解析 user_id：{target}")
+    query = parse_qs(parsed.query)
+    xsec_token = (query.get("xsec_token") or [""])[0]
+    default_source = "pc_user" if mode == "likes" else "pc_search"
+    xsec_source = (query.get("xsec_source") or [default_source])[0]
+
+    if mode == "user":
+        fetch_name = "get_user_note_info"
+        fallback_name = "get_user_all_notes"
+    elif mode == "likes":
+        fetch_name = "get_user_like_note_info"
+        fallback_name = "get_user_all_like_note_info"
     else:
-        result = api.get_user_all_collect_note_info(target, proxies=proxies)
-    payload = _unpack_api_result(result, f"获取用户列表 {target}")
-    refs = _extract_note_refs(payload)
+        fetch_name = "get_user_collect_note_info"
+        fallback_name = "get_user_all_collect_note_info"
+
+    fetch = getattr(api, fetch_name, None)
+    if not callable(fetch):
+        # 兼容旧版 Spider_XHS：没有分页级方法时才退回全量接口（并在日志中提示）
+        fallback = getattr(api, fallback_name, None)
+        if not callable(fallback):
+            raise RuntimeError(f"Spider_XHS API 缺少 {fetch_name}，无法按 limit 采集")
+        print(
+            f"[spider_xhs] 警告：外部库缺少 {fetch_name}，回退全量接口（limit 仅做结果截断）",
+            flush=True,
+        )
+        payload = _unpack_api_result(
+            fallback(target, proxies=proxies), f"获取用户列表 {target}"
+        )
+        return [_note_url_of(ref) for ref in _extract_note_refs(payload)[:limit]]
+
+    refs: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    seen_cursors: set[str] = {""}
+    cursor = ""
+    pages = 0
+    while len(refs) < limit:
+        if pages > 0:
+            _sleep_between_notes(args)
+        success, message, payload = fetch(
+            user_id, cursor, xsec_token, xsec_source, proxies
+        )
+        if not success:
+            raise RuntimeError(f"获取用户列表 {target} 失败: {message or '未知错误'}")
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            raise RuntimeError(f"获取用户列表 {target} 返回结构异常（缺少 data）")
+        notes = data.get("notes")
+        notes = notes if isinstance(notes, list) else []
+        for ref in _extract_note_refs(notes):
+            if ref["note_id"] in seen_ids:
+                continue
+            seen_ids.add(ref["note_id"])
+            refs.append(ref)
+            if len(refs) >= limit:
+                break
+        pages += 1
+        next_cursor = str(data.get("cursor") or "")
+        has_more = bool(data.get("has_more"))
+        if (
+            not notes
+            or not has_more
+            or not next_cursor
+            or next_cursor in seen_cursors
+        ):
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
     return [_note_url_of(ref) for ref in refs[:limit]]
 
 
@@ -544,6 +690,8 @@ def main(argv: list[str] | None = None) -> int:
         "errors": [],
     }
     try:
+        # 先落一份空 manifest，保证 0 篇结果或提前退出时后端也不会读到缺失/陈旧文件
+        _write_manifest(manifest_path, manifest)
         cookie = _load_cookie(args.cookie_file)
         proxies = _parse_proxies(args.proxies)
         api = _load_api(args.spider_dir, cookie)
@@ -555,8 +703,12 @@ def main(argv: list[str] | None = None) -> int:
                 api.get_note_all_comment(url, proxies=proxies),
                 f"获取评论 {url}",
             )
+            if not isinstance(payload, list):
+                raise RuntimeError(
+                    f"评论接口返回格式异常（期望列表，实际 {type(payload).__name__}）"
+                )
             manifest["note_url"] = url
-            manifest["comments"] = payload if isinstance(payload, list) else []
+            manifest["comments"] = payload
             manifest["comments_count"] = len(manifest["comments"])
             _write_manifest(manifest_path, manifest)
             print(f"[spider_xhs] 评论采集完成: {manifest['comments_count']} 条", flush=True)
@@ -569,6 +721,8 @@ def main(argv: list[str] | None = None) -> int:
             if url in seen_urls:
                 continue
             seen_urls.add(url)
+            if index > 1:
+                _sleep_between_notes(args)
             try:
                 note = _fetch_note(api, url, output_dir, proxies=proxies)
                 manifest["notes"].append(note)
@@ -579,6 +733,10 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
             except Exception as exc:  # noqa: BLE001 —— 单篇失败不影响整批
+                kind = _classify_block_message(str(exc))
+                if kind in _FATAL_BLOCK_KINDS:
+                    # 致命风控立即终止整轮，避免继续请求加重风控
+                    raise
                 manifest["errors"].append({
                     "url": url,
                     "error": f"{type(exc).__name__}: {exc}",
@@ -588,6 +746,7 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
             _write_manifest(manifest_path, manifest)
+        _write_manifest(manifest_path, manifest)
         print(
             f"[spider_xhs] 完成: notes={len(manifest['notes'])} "
             f"errors={len(manifest['errors'])}",
@@ -595,7 +754,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     except Exception as exc:  # noqa: BLE001 —— 写错误 manifest 后返回非零由后端展示
-        manifest["error"] = f"{type(exc).__name__}: {exc}"
+        kind = _classify_block_message(str(exc))
+        if kind in _FATAL_BLOCK_KINDS:
+            manifest["error"] = f"{_BLOCK_MESSAGES[kind]}：{type(exc).__name__}: {exc}"
+        else:
+            manifest["error"] = f"{type(exc).__name__}: {exc}"
         manifest["traceback"] = traceback.format_exc()[-2000:]
         try:
             _write_manifest(manifest_path, manifest)

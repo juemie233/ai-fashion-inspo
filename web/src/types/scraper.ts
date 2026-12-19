@@ -12,6 +12,10 @@ export interface SpiderXhsStatus {
   python_ok: boolean
   bridge_script: string
   bridge_script_ok: boolean
+  cookie_ok: boolean
+  node_ok: boolean
+  node?: string | null
+  warnings: string[]
   reasons: string[]
 }
 

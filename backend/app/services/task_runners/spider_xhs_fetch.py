@@ -14,8 +14,10 @@ import asyncio
 import logging
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.scraper import ScraperTask
 from app.models.task import TaskQueue
 from app.services.spider_xhs import bridge
 from app.services.spider_xhs.importer import import_spider_xhs_manifest
@@ -28,11 +30,75 @@ from app.services.task_runners.common import (
 
 logger = logging.getLogger(__name__)
 
+_COMMENTS_PREVIEW_LIMIT = 50
+
+
+class SpiderXhsTaskConflict(RuntimeError):
+    """已有进行中的小红书采集/同步任务，拒绝并发创建。"""
+
+
+async def find_active_spider_xhs_task_id(db: AsyncSession) -> int | None:
+    """返回进行中的 Spider_XHS 采集任务 ID（无则 None）。"""
+    return (
+        await db.execute(
+            select(TaskQueue.id)
+            .where(
+                TaskQueue.type == "spider_xhs_fetch",
+                TaskQueue.status.in_(["pending", "running"]),
+            )
+            .order_by(TaskQueue.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _ensure_xhs_idle(db: AsyncSession) -> None:
+    """同一时间只允许一条小红书采集相关任务，避免并发访问加重风控。"""
+    scraper_id = (
+        await db.execute(
+            select(ScraperTask.id)
+            .where(
+                ScraperTask.platform == "xiaohongshu",
+                ScraperTask.status.in_(["pending", "running"]),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if scraper_id is not None:
+        raise SpiderXhsTaskConflict(
+            "已有小红书采集任务正在运行或排队，请等待完成或取消后再试"
+        )
+    row = (
+        await db.execute(
+            select(TaskQueue.type, TaskQueue.id)
+            .where(
+                TaskQueue.type.in_(["spider_xhs_fetch", "xhs_follow_sync"]),
+                TaskQueue.status.in_(["pending", "running"]),
+            )
+            .order_by(TaskQueue.id.desc())
+            .limit(1)
+        )
+    ).first()
+    if row is not None:
+        task_type, task_id = row
+        if task_type == "spider_xhs_fetch":
+            raise SpiderXhsTaskConflict(
+                f"已有进行中的 Spider_XHS 采集任务（#{task_id}），请等待完成后再试"
+            )
+        raise SpiderXhsTaskConflict(
+            f"已有进行中的小红书关注同步任务（#{task_id}），请等待完成后再试"
+        )
+
 
 async def create_spider_xhs_fetch_task(
     db: AsyncSession, payload: dict[str, Any]
 ) -> TaskQueue:
-    """创建 Spider_XHS 采集任务（载荷：mode/query/url/limit/sort_type/note_type）。"""
+    """创建 Spider_XHS 采集任务（载荷：mode/query/url/limit/sort_type/note_type）。
+
+    Raises:
+        SpiderXhsTaskConflict: 已有进行中的小红书采集/关注同步任务。
+    """
+    await _ensure_xhs_idle(db)
     task = TaskQueue(
         type="spider_xhs_fetch",
         status="pending",
@@ -84,7 +150,15 @@ async def execute_spider_xhs_fetch(db: AsyncSession, task: TaskQueue) -> None:
     except bridge.SpiderXhsBridgeError as exc:
         raise PermanentTaskError(str(exc)) from exc
 
-    manifest = bridge.load_manifest(bridge_result.manifest_path)
+    try:
+        manifest = bridge.load_manifest(bridge_result.manifest_path)
+    except bridge.SpiderXhsBridgeError as exc:
+        raise PermanentTaskError(str(exc)) from exc
+    if mode == "comments" and not isinstance(manifest.get("comments"), list):
+        raise PermanentTaskError("Spider_XHS 评论结果格式异常（comments 不是列表）")
+    raw_comments = manifest.get("comments")
+    comments_list = raw_comments if isinstance(raw_comments, list) else []
+    comments_preview = comments_list[:_COMMENTS_PREVIEW_LIMIT]
     notes = manifest.get("notes") if isinstance(manifest.get("notes"), list) else []
     total_media = sum(
         len(note.get("media_files") or [])
@@ -130,6 +204,8 @@ async def execute_spider_xhs_fetch(db: AsyncSession, task: TaskQueue) -> None:
         "skipped_seen": stats["skipped_seen"],
         "failed": stats["failed"],
         "comments_count": stats["comments_count"],
+        "comments": comments_preview,
+        "comments_truncated": len(comments_list) > len(comments_preview),
         "errors": stats["errors"][:50],
         "bridge_errors": stats["bridge_errors"][:50],
         "manifest_path": str(bridge_result.manifest_path),

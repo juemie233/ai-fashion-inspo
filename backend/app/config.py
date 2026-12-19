@@ -316,6 +316,9 @@ class Settings(BaseSettings):
     spider_xhs_python: str = ""
     # Spider_XHS 桥接子进程单次运行上限（秒；搜索/博主全量首次可能较慢）
     spider_xhs_timeout_seconds: int = Field(default=600, ge=30, le=7200)
+    # 每篇笔记之间的随机延时区间（秒），降低连续请求触发风控的风险
+    spider_xhs_note_delay_min: float = Field(default=1.5, ge=0, le=60)
+    spider_xhs_note_delay_max: float = Field(default=3.5, ge=0, le=120)
 
     # f2 抖音素材：一键获取（f2 增量下载 → 去重 → 入库）
     # f2 产物根目录（传给 f2 的 `-p`；其下是 douyin/{post|like|collection}/{昵称}/）。

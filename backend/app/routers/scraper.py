@@ -850,11 +850,23 @@ async def create_xhs_follow_sync(
     from app.services.task_runners.xhs_follow_sync import (
         create_xhs_follow_sync_task,
     )
+    from app.services.task_runners.spider_xhs_fetch import (
+        find_active_spider_xhs_task_id,
+    )
 
     if await has_active_platform_scraper_task(db, "xiaohongshu"):
         raise HTTPException(
             status_code=409,
             detail="已有小红书采集任务正在运行或排队，请等待完成后再同步关注列表",
+        )
+    spider_task_id = await find_active_spider_xhs_task_id(db)
+    if spider_task_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"已有进行中的 Spider_XHS 采集任务（#{spider_task_id}），"
+                "请等待完成后再同步关注列表"
+            ),
         )
     cookie_path = Path(settings.storage_root) / "cookies" / "xiaohongshu_cookies.json"
     if not cookie_path.exists():

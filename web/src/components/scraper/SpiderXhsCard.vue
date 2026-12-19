@@ -9,7 +9,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { fetchSpiderXhsStatus, startSpiderXhsFetch } from '@/api/scraper'
 import { getApiErrorMessage } from '@/utils/apiError'
 import XhsCookieRefresh from '@/components/scraper/XhsCookieRefresh.vue'
 import type { SpiderXhsFetchResponse, SpiderXhsMode, SpiderXhsStatus } from '@/types/scraper'
@@ -48,7 +48,7 @@ const MODE_META: Record<SpiderXhsMode, ModeMeta> = {
   },
   comments: {
     label: '笔记评论',
-    hint: '输入单篇笔记链接，采集该笔记的评论列表。',
+    hint: '输入单篇笔记链接，采集评论列表；任务结果保留前 50 条预览，完整列表保存于 manifest。',
     placeholder: '粘贴笔记链接',
   },
 }
@@ -106,8 +106,7 @@ async function loadStatus(silent = false): Promise<void> {
   statusLoading.value = true
   statusError.value = ''
   try {
-    const { data } = await apiClient.get<SpiderXhsStatus>('/spider-xhs/status')
-    status.value = data
+    status.value = await fetchSpiderXhsStatus<SpiderXhsStatus>()
   } catch (e) {
     const message = getApiErrorMessage(e, '检测 Spider_XHS 环境失败')
     statusError.value = message
@@ -147,7 +146,7 @@ async function submit(): Promise<void> {
 
   submitting.value = true
   try {
-    const { data } = await apiClient.post<SpiderXhsFetchResponse>('/spider-xhs/fetch', payload)
+    const data = await startSpiderXhsFetch<SpiderXhsFetchResponse>(payload)
     lastTaskId.value = data.task_id
     lastTaskMessage.value = data.message || `已创建采集任务 #${data.task_id}`
     Message.success(lastTaskMessage.value)
@@ -200,6 +199,9 @@ onMounted(() => {
     <div v-else-if="status" class="sxh-status sxh-status--ok">
       <span class="sxh-dot"></span>
       <span>运行环境就绪：{{ status.python || status.dir }}</span>
+    </div>
+    <div v-if="status?.warnings?.length" class="sxh-warnings">
+      {{ status.warnings.join('；') }}
     </div>
 
     <div class="sxh-cookie">
@@ -322,6 +324,12 @@ onMounted(() => {
 }
 .sxh-alert {
   margin-top: 10px;
+}
+.sxh-warnings {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--amber);
 }
 .sxh-reasons {
   margin: 4px 0 0;
