@@ -10,6 +10,7 @@ import {
   qualityReasonLabel,
 } from '@/utils/qualityReason'
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue'
+import { usePolling } from '@/composables/usePolling'
 import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import QualityLearnerCard from '@/components/model/QualityLearnerCard.vue'
@@ -197,21 +198,24 @@ async function batchTrashSelected(ids: string[], clear: () => void) {
   }
 }
 
-let pollTimer: ReturnType<typeof setInterval> | null = null
+const { start: startStatsPolling } = usePolling({
+  intervalMs: 10000,
+  immediate: false,
+  callback: () => {
+    // 后台标签页跳过轮询，避免无意义请求与状态闪烁；切回后再由下一轮刷新
+    if (document.visibilityState !== 'hidden') void loadQualityReview()
+  },
+})
 
 onMounted(() => {
   loadQualityReview()
   loadRejectedItems()
   resumeReviewTask()
   loadAutoApprove()
-  pollTimer = setInterval(() => {
-    // 后台标签页跳过轮询，避免无意义请求与状态闪烁；切回后再由下一轮刷新
-    if (document.visibilityState !== 'hidden') void loadQualityReview()
-  }, 10000)
+  startStatsPolling()
 })
 
 onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
   stopReviewPolling()
 })
 </script>

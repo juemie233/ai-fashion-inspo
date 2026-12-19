@@ -6,15 +6,7 @@
  */
 
 import apiClient from './client'
-
-/** 与 api/client.ts 的 getApiKey 同口径；单独读取避免测试只 mock 默认导出时缺命名导出。 */
-function readApiKey(): string {
-  try {
-    return localStorage.getItem('apiKey') || import.meta.env.VITE_API_KEY || ''
-  } catch {
-    return import.meta.env.VITE_API_KEY || ''
-  }
-}
+import { getApiKey } from './apiKey'
 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const base = apiClient.defaults.baseURL || '/api'
@@ -25,7 +17,7 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
       ? path
       : `${base}${path.startsWith('/') ? '' : '/'}${path}`
   const headers = new Headers(init.headers)
-  const apiKey = readApiKey()
+  const apiKey = getApiKey()
   if (apiKey && !headers.has('X-API-Key')) headers.set('X-API-Key', apiKey)
   return fetch(url, { ...init, headers })
 }

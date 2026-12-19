@@ -2,7 +2,7 @@
 /** 多模型 × 多提示词组合分析卡片：一次提交生成全部「模型 × 提示词」组合分析任务。 */
 import { computed, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { fetchAiModels, fetchPromptOptions } from '@/api/aiModels'
 import type { PromptOption, MultiAnalyzeParams } from '@/types/analysis'
 
 /** 与后端约定的一致：组合数上限（超出时禁止提交） */
@@ -41,15 +41,15 @@ async function loadOptions() {
   loading.value = true
   try {
     const [modelsRes, promptsRes] = await Promise.all([
-      apiClient.get<{
+      fetchAiModels<{
         models: Array<{ name: string; is_embedding: boolean; is_active: boolean }>
         active_model: string
-      }>('/ai/models'),
-      apiClient.get<{ model: string; options: PromptOption[] }>('/ai/prompt-options'),
+      }>(),
+      fetchPromptOptions<{ model: string; options: PromptOption[] }>(),
     ])
-    modelOptions.value = modelsRes.data.models.filter((m) => !m.is_embedding).map((m) => m.name)
-    activeModel.value = promptsRes.data.model || modelsRes.data.active_model
-    promptOptions.value = promptsRes.data.options
+    modelOptions.value = modelsRes.models.filter((m) => !m.is_embedding).map((m) => m.name)
+    activeModel.value = promptsRes.model || modelsRes.active_model
+    promptOptions.value = promptsRes.options
     // 默认勾选当前默认视觉模型 + 当前默认提示词
     if (activeModel.value && modelOptions.value.includes(activeModel.value)) {
       selectedModels.value = [activeModel.value]

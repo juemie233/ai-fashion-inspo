@@ -19,6 +19,15 @@ import QuickPoseBatchPanel from '@/components/generate/QuickPoseBatchPanel.vue'
 import { fetchPosePrompt, type PoseItem } from '@/api/poseGallery'
 import { getFileUrl } from '@/api/inspirations'
 import { estimateCloudCost } from '@/utils/cloudPricing'
+import {
+  buildPosePrompt,
+  buildPoseTextPrompt,
+  modelPricingText,
+  normalizeCount,
+  normalizeSteps,
+  splitIds,
+  stripAutoPrompt,
+} from '@/utils/generateParam'
 
 const props = defineProps<{
   /** 出图环境状态（档位表 / 就绪标记都来自它；null = 还没拉到） */
@@ -116,13 +125,6 @@ const count = ref(2)
 const steps = ref(8)
 const seed = ref(0)
 
-/** 数字输入清空后 v-model 可能是 undefined：提交前统一收敛到合法范围。 */
-function normalizeCount(value: number | undefined | null): number {
-  return Math.min(4, Math.max(1, Math.round(Number(value) || 1)))
-}
-function normalizeSteps(value: number | undefined | null): number {
-  return Math.min(30, Math.max(1, Math.round(Number(value) || 1)))
-}
 /** 尺寸预设：不给自由输入，避免用户填出必 OOM 的值（见 docs 第 8 节） */
 const sizePresets = [
   { label: '1024 × 1024（方形，最快）', value: '1024x1024' },
@@ -196,32 +198,6 @@ const cloudCostBreakdownText = computed(() => {
   )
 })
 
-/** 档位卡片上的价格摘要：明确区分输入图（可能收费）与输出图（可能按尺寸分档）。 */
-function modelPricingText(m: {
-  provider?: string
-  costPerImage: number
-  costPerInputImage: number
-  freeInputImages: number
-  outputPriceTiers: unknown[]
-}): string {
-  if (m.provider !== 'ark') return ''
-  const tierPrices = m.outputPriceTiers
-    .map((tier) => (tier as { price_cny?: unknown } | null)?.price_cny)
-    .filter((price): price is number => typeof price === 'number' && price > 0)
-  const minOutput = tierPrices.length ? Math.min(...tierPrices) : m.costPerImage
-  const output =
-    minOutput > 0
-      ? `输出 ¥${minOutput.toFixed(2)}/张${m.outputPriceTiers.length > 1 ? '起' : ''}`
-      : ''
-  const input =
-    m.costPerInputImage > 0
-      ? m.freeInputImages > 0
-        ? `输入首${m.freeInputImages}张免费，超出 ¥${m.costPerInputImage.toFixed(2)}/张`
-        : `输入 ¥${m.costPerInputImage.toFixed(2)}/张`
-      : '输入免费'
-  return [output, input].filter(Boolean).join(' · ')
-}
-
 function onCloudPosesSelected(poses: PoseItem[]): void {
   // P1-5：云端一期是单人物模板 + 多张同一人物素材，双人姿态会被合成/截断，选的时候就拦掉
   const single = poses.filter((pose) => !(pose.system || '').includes('双人'))
@@ -289,23 +265,6 @@ const posePromptCache = new Map<string, string>()
 /** 最近一次自动填入的提示词（用于判断"这是系统填的、可以整段替换"）。 */
 const lastAutoPrompt = ref('')
 
-/** 去掉上一次自动插入的姿势提示，保留用户手写部分（换姿势时不累积冲突提示） */
-function stripAutoPrompt(current: string): string {
-  let base = current
-  if (lastAutoPrompt.value && base.includes(lastAutoPrompt.value)) {
-    base = base.replace(lastAutoPrompt.value, '')
-  }
-  // 兼容旧版本没有记录 lastAutoPrompt 的数据：只删整行、且行首是已知自动模板
-  base = base
-    .split('\n')
-    .filter(
-      (line) =>
-        !/^(保持(?:第 ?1 ?|前 \d+ )张参考图|人物姿势：|按最后一张参考图的姿势)/.test(line.trim()),
-    )
-    .join('\n')
-  return base.trim()
-}
-
 /** 读取姿势已反推的提示词（后端 `pose_prompts` 表；没有则空串）。 */
 async function loadPoseDbPrompt(pose: PoseItem): Promise<string> {
   // 没有记录的姿势也缓存空串，避免一键出图反复查同一个姿势
@@ -327,7 +286,7 @@ async function applyPoseDbPrompt(pose: PoseItem): Promise<boolean> {
   const text = await loadPoseDbPrompt(pose)
   if (!text) return false
   const current = prompt.value.trim()
-  const base = stripAutoPrompt(current)
+  const base = stripAutoPrompt(current, lastAutoPrompt.value)
   prompt.value = base ? `${text}\n${base}` : text
   lastAutoPrompt.value = text
   return true
@@ -350,20 +309,8 @@ async function onPoseSelected(pose: PoseItem): Promise<void> {
 
 function clearPose(): void {
   selectedPose.value = null
-  prompt.value = stripAutoPrompt(prompt.value)
+  prompt.value = stripAutoPrompt(prompt.value, lastAutoPrompt.value)
   lastAutoPrompt.value = ''
-}
-
-/** 姿势体系的构图词：上半身不要硬写「全身照」，双人不要写成单人构图。 */
-function poseFraming(system: string): string {
-  if (system.includes('上半身')) return '上半身构图（半身照）'
-  if (system.includes('双人')) return '双人合照'
-  return '全身照'
-}
-
-/** 文生图的姿势描述：不引用参考图，直接写人物姿势（默认方式）。 */
-function buildPoseTextPrompt(pose: PoseItem): string {
-  return `人物姿势：${pose.name}（${pose.angle}），${poseFraming(pose.system)}。`
 }
 
 /** 插入一段「换姿势」描述模板（可再改）：优先用数据库反推提示词，缺记录时回退旧模板 */
@@ -371,8 +318,11 @@ async function insertPosePrompt(): Promise<void> {
   const pose = selectedPose.value
   if (!pose) return
   if (poseMode.value === 'lineart' && (await applyPoseDbPrompt(pose))) return
-  const template = poseMode.value === 'lineart' ? buildPosePrompt(pose) : buildPoseTextPrompt(pose)
-  const base = stripAutoPrompt(prompt.value)
+  const template =
+    poseMode.value === 'lineart'
+      ? buildPosePrompt(pose, refIdsList.value.length)
+      : buildPoseTextPrompt(pose)
+  const base = stripAutoPrompt(prompt.value, lastAutoPrompt.value)
   // 换姿势时先移除旧自动提示，避免多个互相冲突的姿势描述叠加
   if (!base.includes(template)) {
     prompt.value = base ? `${template}\n${base}` : template
@@ -387,13 +337,6 @@ const quickModelReady = computed(() =>
 
 /** 一键出图的用户基础描述（批次开始时锁定；每轮在它后面拼姿势模板，批次结束清空） */
 const quickBasePrompt = ref('')
-
-/** 生成一段「换姿势」描述（手动插入与一键出图共用；含姿势名/角度，历史里可区分批次） */
-function buildPosePrompt(pose: PoseItem): string {
-  const count = refIdsList.value.length
-  const subject = count > 1 ? `前 ${count} 张参考图` : '第 1 张参考图'
-  return `保持${subject}中的人物长相、发型与服装不变，按最后一张参考图的姿势（${pose.name}·${pose.angle}）重新生成，${poseFraming(pose.system)}。`
-}
 
 /** 一键出图的每一轮：套用面板给的姿势/张数/步数 → 切未审查档位 → 复用正常提交流程 */
 async function onQuickRun(payload: {
@@ -425,12 +368,12 @@ async function onQuickRun(payload: {
   // 事后没法从历史/导出里看出这批用的是哪个姿势）。
   if (payload.round === 1) {
     // 上一轮一键出图留下的模板/数据库提示词不算「用户描述」：只保留用户手写部分
-    quickBasePrompt.value = stripAutoPrompt(prompt.value)
+    quickBasePrompt.value = stripAutoPrompt(prompt.value, lastAutoPrompt.value)
   }
   let posePrompt: string
   if (poseMode.value === 'lineart') {
     const dbPrompt = await loadPoseDbPrompt(payload.pose)
-    posePrompt = dbPrompt || buildPosePrompt(payload.pose)
+    posePrompt = dbPrompt || buildPosePrompt(payload.pose, refIdsList.value.length)
   } else {
     posePrompt = buildPoseTextPrompt(payload.pose)
   }
@@ -446,18 +389,6 @@ ${quickBasePrompt.value}`
 /** 连续出图结束：释放批次锁定的基础描述（下一批重新采集） */
 function onQuickBatchEnd(): void {
   quickBasePrompt.value = ''
-}
-
-/** 把「逗号/中文逗号/空白」分隔的 id 串拆成数组（两个输入框共用同一口径） */
-function splitIds(text: string): string[] {
-  return [
-    ...new Set(
-      text
-        .split(/[,，\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
-  ]
 }
 
 // ── 参考图图形化选择（替代粘 ID）──

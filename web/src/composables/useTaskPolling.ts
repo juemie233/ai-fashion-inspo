@@ -36,6 +36,14 @@ interface UseTaskPollingOptions {
    * 用于调用方复位 loading / 允许手动刷新重新接管；正常终态（成功/失败/取消）不触发。
    */
   onError?: (error: unknown) => void
+  /** 正常轮询间隔（毫秒或动态 getter）；默认 1s */
+  pollIntervalMs?: number | (() => number)
+  /** 连续失败重试间隔；默认 3s */
+  failureRetryMs?: number
+  /** 连续失败多少次后停止；默认 5 次 */
+  failureLimit?: number
+  /** 成功终态是否补拉 /tasks/{id}/result；默认 true */
+  fetchResultOnSuccess?: boolean
 }
 
 export function useTaskPolling(options: UseTaskPollingOptions = {}) {
@@ -103,7 +111,7 @@ export function useTaskPolling(options: UseTaskPollingOptions = {}) {
     const targetId = data.id
     const stillCurrent = () => token === settleSeq && task.value?.id === targetId
     task.value = data
-    if (data.status !== 'success') {
+    if (data.status !== 'success' || options.fetchResultOnSuccess === false) {
       finishSettlement(data, data.result ?? null, token, onDone)
       return
     }
@@ -159,7 +167,11 @@ export function useTaskPolling(options: UseTaskPollingOptions = {}) {
         consecutiveFailures = 0
         handleSnapshot(data, onDone)
         if (mySeq === seq && task.value && !isTaskTerminalStatus(task.value.status)) {
-          timer = setTimeout(poll, POLL_NORMAL_MS)
+          const interval =
+            typeof options.pollIntervalMs === 'function'
+              ? options.pollIntervalMs()
+              : (options.pollIntervalMs ?? POLL_NORMAL_MS)
+          timer = setTimeout(poll, interval)
         }
       } catch (e) {
         if (mySeq !== seq) return
@@ -173,13 +185,13 @@ export function useTaskPolling(options: UseTaskPollingOptions = {}) {
           return
         }
         consecutiveFailures += 1
-        if (consecutiveFailures >= 5) {
+        if (consecutiveFailures >= (options.failureLimit ?? 5)) {
           stopPolling()
           Message.error('获取任务状态多次失败，已停止轮询，请稍后手动刷新')
           notifyError(e)
           return
         }
-        timer = setTimeout(poll, POLL_RETRY_MS)
+        timer = setTimeout(poll, options.failureRetryMs ?? POLL_RETRY_MS)
       }
     }
     poll()

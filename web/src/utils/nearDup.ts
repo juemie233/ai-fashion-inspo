@@ -1,6 +1,7 @@
 /** 近似重复组决策的纯函数：按用户选择计算应删除的素材 ID（与组件解耦，便于单测）。 */
 
-import type { NearDuplicateGroup, NearDuplicateResult } from '@/api/admin'
+import type { NearDuplicateFile, NearDuplicateGroup, NearDuplicateResult } from '@/api/admin'
+import { getFileUrl } from '@/api/inspirations'
 
 /** 用户对某近似重复组的保留决策 */
 export type DupDecision = 'keep-left' | 'keep-right' | 'skip' | 'delete-both'
@@ -86,4 +87,65 @@ export function nearDupScopeLabel(
     return `随机扫描 ${result.scanned} / ${result.total} 张`
   }
   return `全库扫描 ${result.scanned} 张`
+}
+
+/** 组的稳定键：keeper_id + 组内文件 id 排序串（重扫/重排后仍指向同一组）。 */
+export function nearDupGroupKey(group: NearDuplicateGroup): string {
+  const ids = group.files.map((file) => file.id).sort()
+  return `${group.keeper_id}:${ids.join(',')}`
+}
+
+/** 决策的中文名（用于「本组已选：…」提示）。 */
+export function nearDupDecisionLabel(decision: DupDecision): string {
+  if (decision === 'keep-left') return '保留左边'
+  if (decision === 'keep-right') return '保留右边'
+  return '都保留（跳过本组）'
+}
+
+/** 缩略图地址。 */
+export function nearDupFileUrl(file: NearDuplicateFile): string {
+  return getFileUrl(file.thumbnail_path || file.file_path)
+}
+
+/** 缩略图条带辅助信息：宽×高 · 标签数 · 评分。 */
+export function nearDupDisplayFileMeta(file: NearDuplicateFile): string {
+  const extra = file as NearDuplicateFile & {
+    width?: unknown
+    height?: unknown
+    tags?: unknown
+    tag_count?: unknown
+    rating?: unknown
+  }
+  const width = typeof extra.width === 'number' ? extra.width : null
+  const height = typeof extra.height === 'number' ? extra.height : null
+  const dimensions = width !== null && height !== null ? `${width}×${height}` : '--'
+  const tagCount = Array.isArray(extra.tags)
+    ? extra.tags.length
+    : typeof extra.tag_count === 'number'
+      ? extra.tag_count
+      : null
+  const tags = tagCount !== null ? `${tagCount} 个标签` : '--'
+  const rating = typeof extra.rating === 'number' ? `${extra.rating} 星` : '--'
+  return `${dimensions} · ${tags} · ${rating}`
+}
+
+/** 键盘事件是否发生在输入控件内。 */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+/** 上传时间展示：MM-DD HH:mm（无时间返回 '-'）。 */
+export function formatNearDupTime(iso: string | null): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '-'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** 收藏标记展示。 */
+export function favoriteLabel(file: NearDuplicateFile): string {
+  return file.is_favorite ? '★ 已收藏' : ''
 }

@@ -8,7 +8,7 @@ import { ref, onMounted, watch } from 'vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { useRouter, useRoute } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { fetchAdminStats, fetchLargestFiles } from '@/api/admin'
 import { batchTrash } from '@/api/inspirations'
 import type { Stats, LargeFile } from '@/types/admin'
 
@@ -86,12 +86,9 @@ function handleDataReset() {
 async function loadAll() {
   loading.value = true
   try {
-    const [sRes, lRes] = await Promise.all([
-      apiClient.get('/admin/stats'),
-      apiClient.get('/admin/largest-files?limit=20'),
-    ])
-    stats.value = sRes.data
-    largestFiles.value = lRes.data
+    const [statsData, files] = await Promise.all([fetchAdminStats(), fetchLargestFiles()])
+    stats.value = statsData
+    largestFiles.value = files
   } catch {
     Message.error('加载统计数据失败')
   } finally {

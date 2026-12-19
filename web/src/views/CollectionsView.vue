@@ -6,7 +6,7 @@
  * 支持「编辑条件」「转手动（固化）」。
  */
 
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch, type Ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import MasonryGrid from '@/components/inspiration/MasonryGrid.vue'
 import CollectionContentHeader from '@/components/collection/CollectionContentHeader.vue'
@@ -19,7 +19,6 @@ import CollectionTargetPickerModal from '@/components/collection/CollectionTarge
 import SmartQueryEditorModal from '@/components/collection/SmartQueryEditorModal.vue'
 import TrashReasonModal from '@/components/inspiration/TrashReasonModal.vue'
 import {
-  fetchCollectionInspirations,
   fetchCollections,
   mergeCollections,
   removeFromCollection,
@@ -27,21 +26,6 @@ import {
   undoCollectionExpansion,
   type CollectionOut,
 } from '@/api/collections'
-import {
-  MEDIA_OPTIONS,
-  QUALITY_OPTIONS,
-  RATING_OPTIONS,
-  buildCollectionContentParams,
-  contentSortLabel as formatContentSortLabel,
-  contentSortOptionsFor,
-  defaultContentSort,
-  isContentFilterActive,
-  type ContentFilterState,
-  type ContentMedia,
-  type ContentQuality,
-  type ContentRatingMin,
-  type ContentSort,
-} from '@/components/collection/contentFilters'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { SOURCE_TYPE_LABELS } from '@/utils/sourceLabel'
 import { batchTrash, getFileUrl, toggleFavorite, type TrashReason } from '@/api/inspirations'
@@ -51,8 +35,8 @@ import { useBatchSelection } from '@/composables/useBatchSelection'
 import { useCollectionMutations } from '@/composables/useCollectionMutations'
 import { useCollectionListDnd } from '@/composables/useCollectionListDnd'
 import { useCollectionItemOrdering } from '@/composables/useCollectionItemOrdering'
+import { useCollectionContent } from '@/composables/useCollectionContent'
 import { usePageTitle } from '@/composables/usePageTitle'
-import type { InspirationOut } from '@/api/inspirations'
 
 const tagsStore = useTagsStore()
 const {
@@ -113,141 +97,42 @@ async function loadCollections() {
   }
 }
 
-// ── 合集内容 ──
+// ── 合集内容（状态/筛选/分页加载实现见 useCollectionContent）──
 
-const items = ref<InspirationOut[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(50)
-const contentLoading = ref(false)
-
-// ── 合集内容筛选/排序（工具条）──
-
-/** 合集内排序类型与默认排序/参数拼装见 components/collection/contentFilters.ts */
-type ContentSortValue = ContentSort
-type ContentMediaValue = ContentMedia
-type ContentQualityValue = ContentQuality
-type ContentRatingMinValue = ContentRatingMin
-
-const contentKeyword = ref('')
-const contentMedia = ref<ContentMediaValue>('')
-const contentQuality = ref<ContentQualityValue>('')
-const contentRatingMin = ref<ContentRatingMinValue>('')
-const contentFavoriteOnly = ref(false)
-const contentSort = ref<ContentSortValue>('manual')
-/** 关键词防抖定时器（切合集/离开页面时清掉，避免旧请求回来覆盖新合集） */
-let keywordTimer: ReturnType<typeof setTimeout> | null = null
-
-// 下拉选项直接复用纯逻辑模块里的常量（与参数拼装同一份真源）
-const mediaOptions = MEDIA_OPTIONS
-const qualityOptions = QUALITY_OPTIONS
-const ratingOptions = RATING_OPTIONS
-// 智能合集不提供「手动顺序」：选中会被后端 400，且会把 contentSort 卡在非法值上
-const contentSortOptions = computed(() => contentSortOptionsFor(current.value?.kind ?? null))
-
-const contentSortLabel = computed(() => formatContentSortLabel(contentSort.value))
-/** 手动合集 + 手动顺序才允许编辑排序（其它排序下拖动会与当前视图乱序） */
-const canEditOrder = computed(
-  () => current.value?.kind === 'manual' && contentSort.value === 'manual',
-)
-/** 能装素材的合集：手动合集，或「半智能」智能合集（规则匹配 ∪ 实体成员） */
-const canHoldMaterials = computed(
-  () => current.value?.kind === 'manual' || Boolean(current.value?.semi_manual),
-)
-/** 当前筛选状态（传给纯函数做参数拼装/是否激活判断） */
-function currentContentFilterState(): ContentFilterState {
-  return {
-    keyword: contentKeyword.value,
-    mediaType: contentMedia.value,
-    quality: contentQuality.value,
-    ratingMin: contentRatingMin.value,
-    favoriteOnly: contentFavoriteOnly.value,
-    sort: contentSort.value,
-  }
-}
-/** 除关键词外是否有筛选条件（决定是否展示「清除筛选」） */
-const contentFiltersActive = computed(() => isContentFilterActive(currentContentFilterState()))
-
-/** 当前合集的默认排序：手动合集按手动顺序，智能合集按最新 */
-function defaultSortForCurrent(): ContentSort {
-  return defaultContentSort(current.value?.kind)
-}
-
-/** 切合集/重置时清空筛选与排序（避免把上一个合集的筛选带到新合集） */
-function resetContentFilters(): void {
-  if (keywordTimer !== null) {
-    clearTimeout(keywordTimer)
-    keywordTimer = null
-  }
-  contentKeyword.value = ''
-  contentMedia.value = ''
-  contentQuality.value = ''
-  contentRatingMin.value = ''
-  contentFavoriteOnly.value = false
-  contentSort.value = defaultSortForCurrent()
-}
-
-/** 关键词防抖 300ms：输入过程中不请求，停手后回第一页加载 */
-function onKeywordInput(value: string): void {
-  contentKeyword.value = value
-  if (keywordTimer !== null) clearTimeout(keywordTimer)
-  keywordTimer = setTimeout(() => {
-    keywordTimer = null
-    page.value = 1
-    loadContent()
-  }, 300)
-}
-
-/** 其它筛选/排序变化：立即回第一页加载；离开手动顺序时退出排序编辑模式 */
-function onContentFilterChange(): void {
-  page.value = 1
-  if (contentSort.value !== 'manual') ordering.value = false
-  loadContent()
-}
-
-/** 排序变化单独处理：非手动顺序时不允许继续编辑排序（并给出说明） */
-function onContentSortChange(value: unknown): void {
-  const next = String(value ?? '')
-  // 智能合集没有手动顺序：即便选项被过滤掉，旧 URL/外部调用仍可能带 manual，
-  // 这里兜底回退到默认排序，避免请求 400 后 contentSort 卡在非法值上反复报错
-  if (next === 'manual' && current.value?.kind === 'smart') {
-    contentSort.value = defaultSortForCurrent()
-    onContentFilterChange()
-    return
-  }
-  contentSort.value = (next || defaultSortForCurrent()) as ContentSort
-  onContentFilterChange()
-}
-
-/** 清除筛选与排序：保留当前合集，回到该合集的默认排序 */
-function clearContentFilters(): void {
-  resetContentFilters()
-  page.value = 1
-  loadContent()
-}
-
-async function loadContent() {
-  if (currentId.value === null) {
-    items.value = []
-    total.value = 0
-    return
-  }
-  contentLoading.value = true
-  try {
-    const params = buildCollectionContentParams(
-      currentContentFilterState(),
-      page.value,
-      pageSize.value,
-    )
-    const data = await fetchCollectionInspirations(currentId.value, params)
-    items.value = data.items
-    total.value = data.total
-  } catch (e) {
-    Message.error(getApiErrorMessage(e, '加载合集内容失败'))
-  } finally {
-    contentLoading.value = false
-  }
-}
+let orderingRef: Ref<boolean> | null = null
+const {
+  items,
+  total,
+  page,
+  pageSize,
+  contentLoading,
+  contentKeyword,
+  contentMedia,
+  contentQuality,
+  contentRatingMin,
+  contentFavoriteOnly,
+  contentSort,
+  mediaOptions,
+  qualityOptions,
+  ratingOptions,
+  contentSortOptions,
+  contentSortLabel,
+  canEditOrder,
+  canHoldMaterials,
+  contentFiltersActive,
+  resetContentFilters,
+  onKeywordInput,
+  onContentFilterChange,
+  onContentSortChange,
+  clearContentFilters,
+  loadContent,
+} = useCollectionContent({
+  currentId,
+  current,
+  onLeaveOrdering: () => {
+    if (orderingRef) orderingRef.value = false
+  },
+})
 
 // ── 导出 / AI 整理弹窗（P2）──
 
@@ -552,6 +437,7 @@ const {
   onItemMove,
   saveItemOrder,
 } = useCollectionItemOrdering({ current, total, loadContent })
+orderingRef = ordering
 
 // ── 条件摘要 ──
 
@@ -563,13 +449,6 @@ const conditionSummary = computed(() => {
     idToName,
     (v) => SOURCE_TYPE_LABELS[v] ?? v,
   )
-})
-
-onUnmounted(() => {
-  if (keywordTimer !== null) {
-    clearTimeout(keywordTimer)
-    keywordTimer = null
-  }
 })
 
 onMounted(() => {
@@ -936,271 +815,4 @@ onMounted(() => {
   </div>
 </template>
 
-<style scoped>
-.collections-page {
-  display: flex;
-  gap: 16px;
-  max-width: 1800px;
-  margin: 0 auto;
-  align-items: flex-start;
-}
-
-/* 本次扩充的撤销提示条：与内容区同宽，贴着头部的信息区 */
-.expand-banner {
-  margin-bottom: 12px;
-}
-
-/* iPad 竖屏/分屏：合集列表移到顶部，内容区拿回完整宽度 */
-@media (max-width: 900px) {
-  .collections-page {
-    flex-direction: column;
-  }
-
-  .collection-content {
-    width: 100%;
-  }
-}
-
-/* 右侧内容 */
-.collection-content {
-  flex: 1;
-  min-width: 0;
-}
-/* 空状态：居中撑满可视区 */
-.content-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 420px;
-  background: var(--sheet);
-  border: 1px dashed var(--line);
-  border-radius: var(--radius-md);
-}
-/* 分类节点（一级）的收藏夹卡片墙：像抖音的收藏夹列表，而不是混合素材墙 */
-.folder-list {
-  margin-bottom: 16px;
-}
-.folder-tip {
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.folder-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 12px;
-}
-.folder-card {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  cursor: pointer;
-  background: var(--sheet);
-  transition: all 0.15s;
-}
-.folder-card:hover {
-  border-color: var(--ink-3);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
-}
-.folder-cover {
-  height: 96px;
-  background: var(--sheet-2);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-}
-.folder-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.folder-cover-empty {
-  font-size: 28px;
-  opacity: 0.5;
-}
-.folder-name {
-  padding: 8px 10px 0;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.folder-count {
-  padding: 2px 10px 10px;
-  font-size: 11px;
-  color: var(--ink-3);
-}
-.folder-unclassified {
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--amber);
-}
-.content-toolbar {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-/* 合集内容工具条：搜索/筛选/排序（纸面条，与首页索引条同一语言） */
-.content-filter-bar {
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  background: var(--sheet);
-  border: 1px solid var(--line);
-}
-
-.content-filter-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.content-filter-spacer {
-  flex: 1;
-}
-
-.content-sort-hint {
-  margin-top: 6px;
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--ink-3);
-}
-
-@media (max-width: 767px) {
-  .content-filter-row {
-    gap: 6px;
-  }
-
-  .content-filter-row .content-keyword {
-    width: 100% !important;
-  }
-
-  .content-filter-spacer {
-    display: none;
-  }
-}
-.remove-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  margin-bottom: 8px;
-  background: var(--sheet-2);
-  border: 1px solid var(--warning-border);
-  border-radius: var(--radius-md);
-  font-size: 13px;
-}
-
-.pagination-wrapper {
-  display: flex;
-  justify-content: center;
-  padding: 24px 0;
-}
-
-/* ── 印样台：收藏合集（左索引 + 右印样纸）── */
-.collections-page {
-  gap: 20px;
-  max-width: 1680px;
-  padding-bottom: 32px;
-}
-
-.folder-tip {
-  color: var(--ink-2);
-  font-size: 13px;
-}
-
-.folder-grid {
-  gap: 14px;
-}
-
-.folder-card {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--sheet);
-  transition: border-color 0.12s ease;
-}
-
-.folder-card:hover {
-  border-color: var(--ink-3);
-  box-shadow: none;
-}
-
-.folder-cover {
-  background: var(--sheet-2);
-  border-bottom: 1px solid var(--line);
-  color: var(--ink-3);
-}
-
-.folder-cover-empty {
-  font-size: 11px;
-  opacity: 1;
-}
-
-.folder-name {
-  font-size: 13px;
-  color: var(--ink);
-}
-
-.folder-count {
-  color: var(--ink-3);
-}
-
-.folder-unclassified {
-  color: var(--amber);
-}
-
-.content-toolbar {
-  margin-bottom: 12px;
-}
-
-.remove-bar {
-  background: var(--sheet);
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--amber);
-  border-radius: 0;
-}
-
-.collection-empty {
-  background: var(--sheet);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-md);
-}
-
-/* 900 以下：左列合集索引改为上下堆叠，宽度跟随内容区 */
-@media (max-width: 900px) {
-  .collections-page {
-    flex-direction: column;
-  }
-
-  .collections-page :deep(.collection-list) {
-    width: 100% !important;
-    max-width: 100%;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-}
-
-/* 内容区最小宽度归零：窄屏下由内部组件自己换行/横滑，而不是把父容器撑宽 */
-.collections-page,
-.collections-page :deep(.collection-content) {
-  min-width: 0;
-}
-
-@media (max-width: 900px) {
-  .collections-page {
-    width: 100%;
-  }
-
-  .collections-page :deep(.collection-content) {
-    width: 100%;
-    max-width: 100%;
-  }
-}
-
-/* 左栏是 padding 盒：width:100% 必须配 border-box，否则 padding 会把内容顶出视口 */
-.collections-page :deep(.collection-list) {
-  box-sizing: border-box;
-}
-</style>
+<style scoped src="./CollectionsView.css"></style>

@@ -13,7 +13,7 @@ import {
   type TagItem,
 } from '@/api/tags'
 import { removeTagFromInspiration, batchAddTagsToInspirations } from '@/api/inspirations'
-import apiClient from '@/api/client'
+import { retagAiTagged } from '@/api/tags'
 import { openInspiration } from '@/utils/openInspiration'
 import InspirationGridBrowser, {
   type GridBrowserItem,
@@ -207,11 +207,11 @@ async function reanalyzeAiTagged() {
   if (!props.tag || reanalyzing.value) return
   reanalyzing.value = true
   try {
-    const { data } = await apiClient.post<{
+    const data = await retagAiTagged<{
       task_id: number | null
       count: number
       message: string
-    }>(`/ai/retag/${props.tag.id}`)
+    }>(props.tag.id)
     if (data.task_id) Message.success(data.message)
     else Message.info(data.message)
   } catch {

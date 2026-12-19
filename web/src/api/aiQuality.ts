@@ -33,3 +33,27 @@ export async function submitQualityCorrection(
   const { data } = await apiClient.post<QualityCorrectionResult>('/ai/quality-corrections', payload)
   return data
 }
+
+/** 质量审核总览看板。 */
+export async function fetchQualityDashboard<T = unknown>(): Promise<T> {
+  const { data } = await apiClient.get<T>('/ai/quality-dashboard')
+  return data
+}
+
+/** 按来源统计质量。 */
+export async function fetchQualityStatsBySource<T = unknown>(): Promise<T> {
+  const { data } = await apiClient.get<T>('/ai/quality-stats-by-source')
+  return data
+}
+
+/** 灰区样本（threshold 由后端返回）。 */
+export async function fetchQualityGray<T = unknown>(limit = 20): Promise<T> {
+  const { data } = await apiClient.get<T>('/ai/quality-gray', { params: { limit } })
+  return data
+}
+
+/** Prompt A/B 质量对比。 */
+export async function fetchQualityPromptAb<T = unknown>(): Promise<T> {
+  const { data } = await apiClient.get<T>('/ai/quality-prompt-ab')
+  return data
+}

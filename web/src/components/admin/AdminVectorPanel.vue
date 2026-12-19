@@ -9,7 +9,7 @@
 import { getApiErrorMessage } from '@/utils/apiError'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import apiClient from '@/api/client'
+import { fetchVectorStats, startVectorBackfill } from '@/api/admin'
 import { useAdminTask } from '@/composables/useAdminTask'
 import type { VectorStats } from '@/types/admin'
 
@@ -69,8 +69,7 @@ const rebuildTextDisabled = computed(
 async function loadStats() {
   loading.value = true
   try {
-    const { data } = await apiClient.get<VectorStats>('/admin/vector-stats')
-    stats.value = data
+    stats.value = await fetchVectorStats()
   } catch {
     Message.error('加载向量化状态失败')
   } finally {
@@ -83,11 +82,11 @@ async function handleBackfill() {
   if (!stats.value || stats.value.missing === 0 || taskRunning.value) return
   submitting.value = true
   try {
-    const { data } = await apiClient.post<{
+    const data = await startVectorBackfill<{
       task_id: number | null
       count: number
       message: string
-    }>('/admin/vector-backfill')
+    }>()
     if (data.task_id) {
       Message.success(`已创建向量回填任务 #${data.task_id}（${data.count} 个素材）`)
       startAdminPolling(data.task_id, () => {
@@ -110,11 +109,11 @@ async function handleRebuildText() {
   if (rebuildTextDisabled.value) return
   rebuildingText.value = true
   try {
-    const { data } = await apiClient.post<{
+    const data = await startVectorBackfill<{
       task_id: number | null
       count: number
       message: string
-    }>('/admin/vector-backfill', { rebuild_text: true })
+    }>({ rebuild_text: true })
     if (data.task_id) {
       Message.success(`已创建文本向量重建任务 #${data.task_id}（${data.count} 个素材）`)
       startAdminPolling(data.task_id, () => {
@@ -136,11 +135,11 @@ async function handleRebuildImage() {
   if (rebuildImageDisabled.value) return
   rebuildingImage.value = true
   try {
-    const { data } = await apiClient.post<{
+    const data = await startVectorBackfill<{
       task_id: number | null
       count: number
       message: string
-    }>('/admin/vector-backfill', { rebuild_image: true })
+    }>({ rebuild_image: true })
     if (data.task_id) {
       Message.success(`已创建图像向量重建任务 #${data.task_id}（${data.count} 个素材）`)
       startAdminPolling(data.task_id, () => {
