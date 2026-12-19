@@ -1,18 +1,25 @@
-/** 采集管理核心链路：任务表格、结果预览展开、六列网格。 */
+/** 采集管理核心链路：通道切换、CDP 任务表格、结果预览展开、六列网格。 */
 
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+/** 切到 CDP 浏览器通道（页面默认停在抖音 f2 通道，CDP 表格按需挂载）。 */
+async function openCdpChannel(page: Page) {
+  await page.goto('/scraper')
+  await page.locator('.channel-tab', { hasText: 'CDP 浏览器通道' }).click()
+  await expect(page.locator('[data-channel="cdp"]')).toBeVisible()
+}
 
 test('采集任务历史表格渲染', async ({ page }) => {
-  await page.goto('/scraper')
+  await openCdpChannel(page)
   // 断言表格本身（原「采集任务历史」标题已随页面改版移除；页签 class 随 Arco 版本变化，
   // 用表头文案这种语义稳定的锚点更可靠）
   await expect(page.locator('.arco-table-th').first()).toHaveText('任务ID')
-  const rows = page.locator('.arco-table-tr')
-  await expect(rows.first()).toBeVisible({ timeout: 10_000 })
+  const firstRow = page.locator('.arco-table-tr:visible').first()
+  await expect(firstRow).toBeVisible({ timeout: 10_000 })
 })
 
 test('结果预览展开且网格为六列', async ({ page }) => {
-  await page.goto('/scraper')
+  await openCdpChannel(page)
   await expect(page.locator('.arco-table-th').first()).toHaveText('任务ID')
   // CDP 表格行内的按钮文案是「结果」（f2 通道的历史表是「查看结果」，对应另一个面板）；
   // 用 exact 精确匹配避免点到「查看结果」。先等按钮出现再点——表格数据是接口返回的，

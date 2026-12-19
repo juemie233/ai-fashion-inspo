@@ -130,6 +130,8 @@ test('触控目标下限：导航 ≥44、常用按钮/链接 ≥36（命中区�
 
   // 常用按钮（arco medium 默认 32px）与文本链接（默认 20~24px）提到 36
   await page.goto('/scraper', { waitUntil: 'domcontentloaded' })
+  // CDP 表单与开关在「CDP 浏览器通道」下，页面默认停在 f2 通道
+  await page.locator('.channel-tab', { hasText: 'CDP 浏览器通道' }).click()
   await page.waitForTimeout(1200)
   const mediumHeights = await page.$$eval('.arco-btn-size-medium', (els) =>
     els
@@ -148,7 +150,7 @@ test('触控目标下限：导航 ≥44、常用按钮/链接 ≥36（命中区�
   )
   for (const h of linkHeights) expect(h).toBeGreaterThanOrEqual(36)
 
-  // 开关：≥44×36（采集页 f2 自动增量卡固定有开关）
+  // 开关：≥44×36（CDP 采集表单固定有开关）
   const switchBoxes = await page.$$eval('.arco-switch', (els) =>
     els
       .map((el) => el.getBoundingClientRect())
@@ -178,6 +180,7 @@ test('触控目标下限：导航 ≥44、常用按钮/链接 ≥36（命中区�
 
   // 数字步进：视觉尺寸仍小，但透明 ::after 命中区扩展必须存在（≥36×36 的有效区域）
   await page.goto('/scraper', { waitUntil: 'domcontentloaded' })
+  await page.locator('.channel-tab', { hasText: 'CDP 浏览器通道' }).click()
   await page.waitForTimeout(1200)
   const stepHitArea = await page.$$eval('.arco-input-number-step-button', (els) => {
     const el = els[0]
