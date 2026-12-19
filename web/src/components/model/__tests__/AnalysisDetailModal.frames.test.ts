@@ -25,7 +25,10 @@ function videoDetail(overrides: Partial<AnalysisDetail> = {}): AnalysisDetail {
     file_path: 'videos/x/v-shop.mp4',
     media_type: 'video',
     tags: [],
-    extracted_tags: [{ name: '极简', category: 'style', confidence: 0.9 }],
+    extracted_tags: [
+      { name: '极简', category: 'style', confidence: 0.9 },
+      { name: '行走', category: 'action', confidence: 0.85 },
+    ],
     frame_details: {
       version: 1,
       duration_seconds: 12,
@@ -73,6 +76,9 @@ describe('AnalysisDetailModal 视频帧级分析', () => {
     expect(text).toContain('0:03')
     expect(text).toContain('针织开衫')
     expect(text).toContain('92%')
+    // 新视频标签维度必须在「提取的标签」区显示，不能被硬编码类别列表隐藏
+    expect(text).toContain('动作/步态')
+    expect(text).toContain('行走')
     expect(text).toContain('分析失败：超时')
     wrapper.unmount()
   })

@@ -873,23 +873,30 @@ def _derive_video_outfit_change(
     ok_frames: int,
     min_frame_support: int = 1,
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """按帧单品/颜色集合差异推断视频是否换装。
+    """按帧单品集合差异推断视频是否换装。
 
     单帧模型无法知道跨帧是否换装，因此在融合阶段做确定性判断：
-    - 取每帧已提取的 ``item_type`` + ``color`` 标签名作为「穿搭签名」；
-    - 至少 2 个非空帧才判断；任意两帧 Jaccard 相似度最低值 < 0.5 判为换装，
+    - 只使用 ``item_type`` 标签名作为「穿搭签名」（不含 color：光线/近景导致
+      白色/米白等颜色词不一致时不至于误判换装）；
+    - 若存在包含 >=2 个单品的帧，则只用这些信息完整帧比较，忽略只检出 1 个单品
+      的近景/局部帧；只有全部帧都只检出一个单品（如连衣裙单穿）时才使用全部帧；
+    - 至少 2 个有效帧才判断；任意两帧 Jaccard 相似度最低值 < 0.5 判为换装，
       否则为同套穿搭；
+    - 置信度同时受支持率与相似度信号影响，而非固定常量；
     - 结果作为额外标签返回（类别 ``outfit_change``），并附带 derived 摘要。
     """
-    valid: list[tuple[int, set[str]]] = []
+    raw_frames: list[tuple[int, set[str]]] = []
     for frame_idx, tags in frame_tags:
         tokens = {
             name
             for name, category, _confidence in tags
-            if category in ("item_type", "color") and name
+            if category == "item_type" and name
         }
         if tokens:
-            valid.append((frame_idx, tokens))
+            raw_frames.append((frame_idx, tokens))
+    rich_frames = [entry for entry in raw_frames if len(entry[1]) >= 2]
+    # 存在信息完整帧时只用它们，避免近景/局部帧的单品漏检把同套穿搭误判成换装
+    valid = rich_frames if rich_frames else raw_frames
     effective_min = max(1, min(int(min_frame_support or 1), ok_frames))
     if len(valid) < 2 or len(valid) < effective_min:
         return None, None
@@ -901,15 +908,19 @@ def _derive_video_outfit_change(
             min_similarity = min(min_similarity, similarity)
     changed = min_similarity < 0.5
     label = "换装" if changed else "同套穿搭"
-    confidence = 0.82 if changed else 0.85
     frames = sorted(frame_idx for frame_idx, _tokens in valid)
+    support_ratio = len(frames) / ok_frames if ok_frames else 0.0
+    support_factor = 0.6 + 0.4 * support_ratio
+    signal = (1.0 - min_similarity) if changed else min_similarity
+    base = 0.7 if changed else 0.8
+    confidence = round(max(0.0, min(1.0, (base * 0.7 + 0.3 * signal) * support_factor)), 4)
     detail: dict[str, Any] = {
         "name": label,
         "category": "outfit_change",
         "confidence": confidence,
         "frames": frames,
         "support": len(frames),
-        "support_ratio": round(len(frames) / ok_frames, 4) if ok_frames else 0.0,
+        "support_ratio": round(support_ratio, 4),
         "derived": True,
         "outfit_similarity": round(min_similarity, 4),
     }
@@ -1160,11 +1171,15 @@ async def analyze_video_detail(
             for idx, _path, data in verified_frames
         ]
         verified_by_index = {idx: data for idx, _path, data in verified_frames}
+        keyframes_fingerprint: dict[str, Any] | None = None
         try:
             from app.services import video_service
 
             frame_timestamps, video_duration = await asyncio.to_thread(
                 video_service.get_analysis_frame_timings, inspiration_id, frame_paths
+            )
+            keyframes_fingerprint = await asyncio.to_thread(
+                video_service.get_keyframes_fingerprint, inspiration_id
             )
         except Exception as exc:  # noqa: BLE001 —— 元数据读取失败降级为无时间戳
             logger.debug("读取帧时间戳元数据失败（按未知时间戳继续）%s: %s", inspiration_id, exc)
@@ -1207,6 +1222,7 @@ async def analyze_video_detail(
         video_frame_snapshot = {
             "version": 1,
             "duration_seconds": video_duration,
+            "keyframes_fingerprint": keyframes_fingerprint,
             "frames": snapshot_frames,
         }
         aggregated_colors = _aggregate_video_dominant_colors(

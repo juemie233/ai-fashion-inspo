@@ -26,7 +26,10 @@ from app.models.person import Blogger, InspirationBlogger, InspirationModel, Mod
 from app.models.scraper import ScraperSeenURL
 from app.models.tag import InspirationTag, Tag
 from app.services import admin_stats_service as stats
-from app.services.vector.embedding import TEXT_EMBEDDING_FORMULA_VERSION
+from app.services.vector.embedding import (
+    IMAGE_EMBEDDING_FORMULA_VERSION,
+    TEXT_EMBEDDING_FORMULA_VERSION,
+)
 from app.utils.time import utcnow
 
 
@@ -448,7 +451,15 @@ async def test_get_missing_image_vector_ids_empty_library_skips_lancedb(
 # ═══════════════════════════════════════════════════════════════
 
 
-def _patch_vector_store(monkeypatch, *, text: int, image: int, stored: int | None, available: bool):
+def _patch_vector_store(
+    monkeypatch,
+    *,
+    text: int,
+    image: int,
+    stored: int | None,
+    available: bool,
+    stored_image: int | None = None,
+):
     """统一打桩 vector_store 的四个只读函数。"""
     from app.services.vector import store as vector_store
 
@@ -461,6 +472,9 @@ def _patch_vector_store(monkeypatch, *, text: int, image: int, stored: int | Non
     monkeypatch.setattr(vector_store, "count_vectors", _count)
     monkeypatch.setattr(vector_store, "list_vector_ids", _list)
     monkeypatch.setattr(vector_store, "get_stored_text_formula_version", lambda: stored)
+    monkeypatch.setattr(
+        vector_store, "get_stored_image_formula_version", lambda: stored_image
+    )
     monkeypatch.setattr(vector_store, "is_lancedb_available", lambda: available)
 
 
@@ -999,3 +1013,30 @@ async def test_integrity_check_cache_hit_and_force_bypass(client, monkeypatch):
         again = await stats.integrity_check(db)
     assert calls["n"] == 2
     assert again["scanner"] == "rust"
+
+
+@pytest.mark.parametrize(
+    "image, stored_image, stale",
+    [
+        (4, None, True),  # 从未记录版本：旧首帧视频向量按 stale 处理
+        (2, 1, True),  # 旧版本
+        (4, IMAGE_EMBEDDING_FORMULA_VERSION, False),
+        (0, None, False),  # 没有图像向量不算 stale
+    ],
+)
+async def test_vector_stats_image_version_stale_matrix(
+    client, monkeypatch, image, stored_image, stale
+):
+    _patch_vector_store(
+        monkeypatch,
+        text=0,
+        image=image,
+        stored=TEXT_EMBEDDING_FORMULA_VERSION,
+        stored_image=stored_image,
+        available=True,
+    )
+    async with async_session() as db:
+        result = await stats.vector_stats(db)
+
+    assert result["image_vector_version"]["current"] == IMAGE_EMBEDDING_FORMULA_VERSION
+    assert result["image_vector_version"]["stale"] is stale

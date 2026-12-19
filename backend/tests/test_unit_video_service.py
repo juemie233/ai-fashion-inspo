@@ -894,3 +894,106 @@ async def test_resolve_vector_frames_samples_evenly(monkeypatch):
         "frame_5.jpg",
     ]
     assert await vs.resolve_vector_frames(SimpleNamespace(media_type="document")) == []
+
+
+class TestFfmpegFailureSafety:
+    async def test_timeout_returns_failed_marker(self, monkeypatch, tmp_path):
+        async def _slow():
+            await asyncio.sleep(10)
+
+        proc = _FakeProc(wait_impl=_slow)
+        monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _spawn_proc(proc))
+        monkeypatch.setattr(vs, "_FFMPEG_TIMEOUT", 0.01)
+
+        result = await vs._run_ffmpeg(tmp_path / "v.mp4", tmp_path, [], "videos/v.mp4")
+
+        assert isinstance(result, vs._FfmpegFailed)
+        assert proc.killed is True
+
+    async def test_nonzero_exit_code_returns_failed_marker(self, monkeypatch, tmp_path):
+        class _FailProc:
+            returncode = 1
+            killed = False
+
+            async def wait(self):
+                return 1
+
+            def kill(self):
+                self.killed = True
+
+        proc = _FailProc()
+        monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _spawn_proc(proc))
+
+        result = await vs._run_ffmpeg(tmp_path / "v.mp4", tmp_path, [], "videos/v.mp4")
+
+        assert isinstance(result, vs._FfmpegFailed)
+        assert proc.killed is False
+
+    async def test_spawn_exception_returns_failed_marker(self, monkeypatch, tmp_path):
+        async def _boom(*_a, **_k):
+            raise OSError("ffmpeg 不存在")
+
+        monkeypatch.setattr(vs.asyncio, "create_subprocess_exec", _boom)
+        result = await vs._run_ffmpeg(tmp_path / "v.mp4", tmp_path, [], "videos/v.mp4")
+        assert isinstance(result, vs._FfmpegFailed)
+
+    async def test_ffmpeg_failure_discards_partial_frames(self, tmp_path, monkeypatch):
+        """ffmpeg 失败/超时写出的半成品帧不能发布为正式缓存。"""
+        rel = _video(tmp_path)
+
+        async def _partial_then_fail(_video_path, out_dir, _extra, _rel):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "frame_001.jpg").write_bytes(b"partial")
+            return vs._FFMPEG_FAILED
+
+        monkeypatch.setattr(vs, "_run_ffmpeg", _partial_then_fail)
+        frames = await vs.extract_keyframes_for_video("insp-partial-fail", rel)
+
+        assert frames == []
+        assert not vs.keyframes_dir("insp-partial-fail").exists()
+        assert not list(vs.keyframes_dir("insp-partial-fail").parent.glob(".insp-partial-fail*"))
+
+
+async def test_filter_outputs_features_sorted_by_timestamp(tmp_path, monkeypatch):
+    """近重复帧替换后 features 仍按时间序输出，change_score 计算相邻帧距离。"""
+    frames = []
+    for index in range(1, 4):
+        path = tmp_path / f"frame_{index:03d}.jpg"
+        path.write_bytes(b"x")
+        frames.append(path)
+
+    def _fake_feature(path, timestamp_seconds):
+        # frame_001 与 frame_003 近重复；frame_003 更清晰并替换 frame_001
+        return vs._FrameFeature(
+            name=path.name,
+            timestamp_seconds=timestamp_seconds,
+            mean_luma=100.0,
+            std_luma=50.0,
+            sharpness=30.0 if path.name == "frame_003.jpg" else 10.0,
+            dhash="0000000000000000" if path.name != "frame_002.jpg" else "ffffffffffffffff",
+        )
+
+    monkeypatch.setattr(vs, "_analyze_frame_feature", _fake_feature)
+    kept, features, stats = vs._filter_and_select_keyframes(
+        frames,
+        {"frame_001.jpg": 0.0, "frame_002.jpg": 5.0, "frame_003.jpg": 10.0},
+    )
+    assert [path.name for path in kept] == ["frame_002.jpg", "frame_003.jpg"]
+    assert [item.name for item in features] == ["frame_002.jpg", "frame_003.jpg"]
+    assert [item.timestamp_seconds for item in features] == [5.0, 10.0]
+    assert stats["dropped_duplicate"] == 1
+
+
+async def test_residue_meta_directory_is_replaced(tmp_path, monkeypatch):
+    """正式目录只有残留 meta.json（没有帧文件）时仍能成功发布新帧。"""
+    rel = _video(tmp_path)
+    out_dir = vs.keyframes_dir("insp-residue")
+    out_dir.mkdir(parents=True)
+    (out_dir / "meta.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(vs, "_run_ffmpeg", await _fake_ffmpeg_writer(1))
+
+    frames = await vs.extract_keyframes_for_video("insp-residue", rel)
+
+    assert [path.name for path in frames] == ["frame_001.jpg"]
+    meta = vs._load_keyframes_meta(out_dir)
+    assert meta is not None and meta["version"] == vs._KEYFRAME_META_VERSION

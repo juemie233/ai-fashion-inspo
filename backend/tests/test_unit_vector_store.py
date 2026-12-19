@@ -276,3 +276,14 @@ def test_text_formula_version_roundtrip():
 
     store.set_stored_text_formula_version(3)
     assert store.get_stored_text_formula_version() == 3
+
+
+def test_image_formula_version_roundtrip():
+    """图像向量公式版本标记：视频多帧聚合升级后提示存量向量重建。"""
+    assert store.get_stored_image_formula_version() is None
+
+    store.set_stored_image_formula_version(2)
+    assert store.get_stored_image_formula_version() == 2
+
+    store.set_stored_image_formula_version(3)
+    assert store.get_stored_image_formula_version() == 3

@@ -592,3 +592,21 @@ async def test_generate_image_embedding_aggregate_single_and_multi(monkeypatch):
     assert out == pytest.approx([0.70710678, 0.70710678], abs=1e-6)
     assert seen == [["a.jpg", "b.jpg"]]
     assert await emb.generate_image_embedding_aggregate([]) is None
+
+
+def test_encode_image_cache_invalidates_when_file_changes(
+    tmp_path, monkeypatch, fake_images
+):
+    """同一路径文件内容变化（关键帧重抽）后必须重新编码，不能命中旧向量。"""
+    model = _FakeModel()
+    monkeypatch.setattr(emb, "_load_clip_model", lambda: model)
+    f = tmp_path / "frame_001.jpg"
+    f.write_bytes(b"x")
+
+    assert emb._encode_image_sync(str(f), None) == [0.9]
+    assert emb._encode_image_sync(str(f), None) == [0.9]
+    assert model.calls == 1
+
+    f.write_bytes(b"new-content-longer")
+    assert emb._encode_image_sync(str(f), None) == [0.9]
+    assert model.calls == 2

@@ -23,7 +23,7 @@ export function useBrowseContext(opts: {
   router: Router
 }) {
   const { detail, route, router } = opts
-  
+
   const browseItems = ref<InspirationOut[]>([])
   const browseTotal = ref(0)
   const browsePage = ref(parseInt(route.query.page as string) || 1)
@@ -51,7 +51,8 @@ export function useBrowseContext(opts: {
     if (browseIndex.value < 0) return false
     const size = storedBrowsePageSize()
     return (
-      browseIndex.value < browseItems.value.length - 1 || browsePage.value * size < browseTotal.value
+      browseIndex.value < browseItems.value.length - 1 ||
+      browsePage.value * size < browseTotal.value
     )
   })
 
@@ -85,6 +86,8 @@ export function useBrowseContext(opts: {
   /** 跳转到指定素材，保持浏览 query（页码同步更新） */
   function gotoItem(id: string, page?: number) {
     const query = { ...route.query }
+    // ?t= 是「跳转到指定视频时间点」的一次性定位参数，翻到相邻素材不能继承
+    delete query.t
     if (page !== undefined) {
       if (page > 1) query.page = String(page)
       else delete query.page

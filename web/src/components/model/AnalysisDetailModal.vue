@@ -4,6 +4,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { formatMs, formatDate, formatVideoTimestamp } from '@/utils/format'
+import { CATEGORY_LABELS } from '@/constants/tag'
 import type { AnalysisDetail, VideoFrameDetail } from '@/types/analysis'
 
 const router = useRouter()
@@ -44,7 +45,7 @@ function locateVideo(timestamp: number | null) {
 }
 
 /** 详情标签分类顺序（含历史 PascalCase 与穿搭大标签） */
-const tagCategories = [
+const baseTagCategories = [
   'style',
   'item_type',
   'color',
@@ -58,10 +59,30 @@ const tagCategories = [
   'atmosphere',
   'expression',
   'leg_posture',
+  'action',
+  'shot_type',
+  'scene',
+  'outfit_change',
   'Atmosphere',
   'Expression',
   'Leg_Posture',
 ]
+
+/** 当前标签实际出现的类别按基础顺序排列，未登记的新类别追加在末尾避免标签被静默隐藏 */
+const tagCategories = computed(() => {
+  const known = new Set(baseTagCategories)
+  const extra: string[] = []
+  for (const tag of displayTags.value) {
+    if (!known.has(tag.category) && !extra.includes(tag.category)) {
+      extra.push(tag.category)
+    }
+  }
+  return [...baseTagCategories, ...extra]
+})
+
+function categoryLabel(category: string): string {
+  return tagCategoryLabel[category] || CATEGORY_LABELS[category] || category
+}
 
 /** 标签分类中文名（snake_case 新体系；旧 PascalCase 类别保留兜底历史快照） */
 const tagCategoryLabel: Record<string, string> = {
@@ -78,6 +99,10 @@ const tagCategoryLabel: Record<string, string> = {
   atmosphere: '氛围',
   expression: '表情',
   leg_posture: '腿部姿态',
+  action: '动作/步态',
+  shot_type: '镜头类型/转场',
+  scene: '场景',
+  outfit_change: '穿搭变化',
   Atmosphere: '氛围',
   Expression: '表情',
   Leg_Posture: '腿部姿态',
@@ -171,7 +196,7 @@ const tagCategoryLabel: Record<string, string> = {
             align="center"
             wrap
           >
-            <a-tag color="arcoblue" size="small">{{ tagCategoryLabel[cat] || cat }}</a-tag>
+            <a-tag color="arcoblue" size="small">{{ categoryLabel(cat) }}</a-tag>
             <template v-for="tag in displayTags.filter((t) => t.category === cat)" :key="tag.name">
               <a-tag size="small" style="border-radius: 999px">
                 {{ tag.name }}

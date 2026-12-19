@@ -49,7 +49,7 @@ async def batch_quality_check(
 ) -> dict[str, str | int]:
     """批量审核素材（默认只审核图片，视频由配置 quality_review_include_video 控制）。
 
-    默认只处理图片；打开 quality_review_include_video 后视频取首帧缩略图送审。
+    默认只处理图片；打开 quality_review_include_video 后视频从关键帧均匀采样多帧送审。
     审核结果直接写回 quality_status。
     已改造为数据库驱动任务队列：创建任务记录后立即返回 task_id，
     由独立 worker 进程异步执行，前端轮询 GET /api/tasks/{task_id} 获取进度。
@@ -435,7 +435,7 @@ async def quality_stats(
     ),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
-    """质量审核统计：待审核/已通过/已拒绝数量及通过率（图片 + 视频；视频按首帧审核）。"""
+    """质量审核统计：待审核/已通过/已拒绝数量及通过率（图片 + 视频；视频按采样帧审核）。"""
     base_where = [Inspiration.media_type.in_(("image", "video"))]
     if not include_trashed:
         # 默认只看「活跃池」；自动入垃圾桶开启后 rejected 会被移出，数字骤降是预期，

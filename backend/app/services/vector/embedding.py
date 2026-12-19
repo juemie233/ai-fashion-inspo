@@ -72,10 +72,25 @@ def _cache_text_embedding(text: str, vec: list[float]) -> None:
     _text_cache[text] = list(vec)
 
 
+def _image_cache_key(file_path: str) -> str:
+    """图像向量缓存 key：路径 + 文件大小 + mtime_ns。
+
+    关键帧按固定文件名（frame_001.jpg）重抽替换后路径不变但内容已变；
+    只按路径缓存会把旧帧向量套到新帧上，纳入 stat 指纹即可让旧条目自然失效。
+    """
+    try:
+        stat = Path(file_path).stat()
+    except OSError as exc:
+        logger.debug("读取图像缓存指纹失败（退回路径 key）: %s — %s", file_path, exc)
+        return file_path
+    return f"{file_path}|{stat.st_size}|{stat.st_mtime_ns}"
+
+
 def _get_cached_image_embedding(file_path: str) -> list[float] | None:
     """读取图像向量缓存（命中时返回副本，避免调用方修改缓存内容）。"""
+    key = _image_cache_key(file_path)
     with _image_cache_lock:
-        cached = _image_cache.get(file_path)
+        cached = _image_cache.get(key)
         if cached is None:
             return None
         return list(cached)
@@ -83,6 +98,7 @@ def _get_cached_image_embedding(file_path: str) -> list[float] | None:
 
 def _cache_image_embedding(file_path: str, vec: list[float]) -> None:
     """写入图像向量缓存，超过上限时淘汰最旧条目。"""
+    key = _image_cache_key(file_path)
     with _image_cache_lock:
         if len(_image_cache) >= _IMAGE_CACHE_MAX:
             try:
@@ -90,7 +106,7 @@ def _cache_image_embedding(file_path: str, vec: list[float]) -> None:
             except StopIteration as exc:
                 logger.debug("_cache_image_embedding: 忽略异常（预期降级）：%s", exc)
                 pass
-        _image_cache[file_path] = list(vec)
+        _image_cache[key] = list(vec)
 
 
 # ==================== 文本向量（Ollama all-minilm） ====================
@@ -574,6 +590,9 @@ def _encode_images_sync(file_paths: list[str]) -> list[list[float] | None]:
 # lancedb 目录的标记文件（见 store.get_stored_text_formula_version），
 # 管理页据此提示「文本向量已过期，建议重建」。
 TEXT_EMBEDDING_FORMULA_VERSION = 2  # v2: 正文 caption 参与嵌入
+# 图像向量内容公式版本：v2 起视频不再只编码首帧，而是均匀采样多帧后均值+L2 归一化聚合。
+# 与文本向量同理，LanceDB 只存向量不存原文，需要标记文件提示存量视频向量需要全量重建。
+IMAGE_EMBEDDING_FORMULA_VERSION = 2
 
 # caption 参与嵌入的最大长度（正文本身有语义价值，但过长会稀释标签信号，
 # 且 Ollama 嵌入有 context 上限——generate_text_embedding 内部还有截断重试兜底）
@@ -583,6 +602,11 @@ _CAPTION_MAX_CHARS = 500
 def get_text_formula_version() -> int:
     """返回当前文本向量内容公式版本号。"""
     return TEXT_EMBEDDING_FORMULA_VERSION
+
+
+def get_image_formula_version() -> int:
+    """返回当前图像向量内容公式版本号（视频多帧聚合口径）。"""
+    return IMAGE_EMBEDDING_FORMULA_VERSION
 
 
 def build_inspiration_text(inspiration: Inspiration) -> str:

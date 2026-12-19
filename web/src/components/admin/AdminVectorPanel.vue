@@ -40,7 +40,21 @@ const backfillDisabled = computed(
 /** 文本向量是否为旧公式版本（需全量重建才能启用正文 caption 语义搜索） */
 const textVectorStale = computed(() => stats.value?.text_vector_version?.stale ?? false)
 
+/** 图像向量是否为旧公式版本（视频多帧聚合口径升级后存量视频向量仍为首帧） */
+const imageVectorStale = computed(() => stats.value?.image_vector_version?.stale ?? false)
+
 const rebuildingText = ref(false)
+const rebuildingImage = ref(false)
+
+/** 重建图像向量按钮禁用条件：提交中、任务进行中、无图像向量、lancedb 不可用 */
+const rebuildImageDisabled = computed(
+  () =>
+    rebuildingImage.value ||
+    taskRunning.value ||
+    stats.value === null ||
+    stats.value.image_vectors === 0 ||
+    !stats.value.lancedb_available,
+)
 
 /** 重建文本向量按钮禁用条件：提交中、任务进行中、无文本向量、lancedb 不可用 */
 const rebuildTextDisabled = computed(
@@ -117,6 +131,32 @@ async function handleRebuildText() {
   }
 }
 
+/** 全量重建图像向量：视频向量改为多帧聚合后刷新存量视频向量，跳过文本嵌入 */
+async function handleRebuildImage() {
+  if (rebuildImageDisabled.value) return
+  rebuildingImage.value = true
+  try {
+    const { data } = await apiClient.post<{
+      task_id: number | null
+      count: number
+      message: string
+    }>('/admin/vector-backfill', { rebuild_image: true })
+    if (data.task_id) {
+      Message.success(`已创建图像向量重建任务 #${data.task_id}（${data.count} 个素材）`)
+      startAdminPolling(data.task_id, () => {
+        Message.success('图像向量重建完成，视频已按多帧聚合口径更新')
+        loadStats()
+      })
+    } else {
+      Message.info(data.message || '没有可重建图像向量的素材')
+    }
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '创建图像向量重建任务失败'))
+  } finally {
+    rebuildingImage.value = false
+  }
+}
+
 onMounted(async () => {
   await loadStats()
   // 刷新后恢复进行中的向量回填任务轮询（任务完成后按钮自动恢复可用）
@@ -154,15 +194,24 @@ onUnmounted(() => {
           >
         </a-alert>
 
-        <a-alert v-else-if="textVectorStale" type="warning" style="margin-top: 12px">
-          文本向量公式已升级（正文 caption 已参与语义搜索），存量文本向量为旧版本。
-          点击下方「重建文本向量」后，即可按笔记正文描述词进行语义搜索（异步任务，可到「任务管理」查看进度）。
-        </a-alert>
-
-        <a-alert v-else type="info" style="margin-top: 12px">
-          打开素材详情卡顿的常见原因：素材尚未生成图像向量，相似推荐会现场做 CLIP 编码。
-          点击下方按钮为缺失向量的素材批量回填（异步任务，可到「任务管理」查看进度）。
-        </a-alert>
+        <template v-else>
+          <a-alert v-if="imageVectorStale" type="warning" style="margin-top: 12px">
+            图像向量公式已升级（视频改为多帧关键帧聚合），存量视频向量仍为旧首帧口径。
+            点击下方「重建图像向量」可刷新存量视频向量（异步任务，可到「任务管理」查看进度）。
+          </a-alert>
+          <a-alert v-if="textVectorStale" type="warning" style="margin-top: 12px">
+            文本向量公式已升级（正文 caption 已参与语义搜索），存量文本向量为旧版本。
+            点击下方「重建文本向量」后，即可按笔记正文描述词进行语义搜索（异步任务，可到「任务管理」查看进度）。
+          </a-alert>
+          <a-alert
+            v-if="!imageVectorStale && !textVectorStale"
+            type="info"
+            style="margin-top: 12px"
+          >
+            打开素材详情卡顿的常见原因：素材尚未生成图像向量，相似推荐会现场做 CLIP 编码。
+            点击下方按钮为缺失向量的素材批量回填（异步任务，可到「任务管理」查看进度）。
+          </a-alert>
+        </template>
 
         <!-- 一键回填 -->
         <a-space style="margin-top: 16px" align="center" wrap>
@@ -188,6 +237,15 @@ onUnmounted(() => {
             @click="handleRebuildText"
           >
             重建文本向量（启用正文语义搜索）
+          </a-button>
+          <a-button
+            v-if="imageVectorStale"
+            type="secondary"
+            :loading="rebuildingImage"
+            :disabled="rebuildImageDisabled"
+            @click="handleRebuildImage"
+          >
+            重建图像向量（启用视频多帧聚合）
           </a-button>
           <a-button type="secondary" :disabled="taskRunning" @click="loadStats">刷新统计</a-button>
         </a-space>

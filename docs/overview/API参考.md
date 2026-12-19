@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-18，共 27 个模块 / 388 个端点）。
+> **状态**：自动生成（2026-12-19，共 27 个模块 / 388 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -151,7 +151,7 @@
 | `GET` | `/api/ai/quality-export.csv` | `export_quality_csv` | 导出质量审核结果 CSV（上限 10000 条，按审核时间倒序）。 |
 | `GET` | `/api/ai/quality-prompt-ab` | `quality_prompt_ab` | 按 prompt 指纹对比审核结果，回答「换 prompt 后通过率是不是变了」。 |
 | `GET` | `/api/ai/quality-gray` | `quality_gray` | 列出「灰区」素材供**人工优先复审**：初筛器最没把握的那批。 |
-| `GET` | `/api/ai/quality-stats` | `quality_stats` | 质量审核统计：待审核/已通过/已拒绝数量及通过率（图片 + 视频；视频按首帧审核）。 |
+| `GET` | `/api/ai/quality-stats` | `quality_stats` | 质量审核统计：待审核/已通过/已拒绝数量及通过率（图片 + 视频；视频按采样帧审核）。 |
 
 ## ai_reset
 

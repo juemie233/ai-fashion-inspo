@@ -780,13 +780,16 @@ async def test_quality_video_frames_reject_only_when_all_frames_rejected(
         ('{"is_outfit": false, "reason": "纯文字画面", "reason_code": "ad"}', None),
     )
 
+    stats: dict = {}
     async with async_session() as db:
         result = await q.check_image_quality(
-            db, insp_id, ["keyframes/v/1.jpg", "keyframes/v/2.jpg"]
+            db, insp_id, ["keyframes/v/1.jpg", "keyframes/v/2.jpg"], stats=stats
         )
 
     assert result == ("rejected", "只有腿部特写", False)
     assert len(calls["chat"]) == 2
+    assert "只有腿部特写" in stats["raw_output"]
+    assert "纯文字画面" not in stats["raw_output"]
     row = await _get(insp_id)
     assert row.quality_status == "rejected"
     assert row.quality_reason == "只有腿部特写"

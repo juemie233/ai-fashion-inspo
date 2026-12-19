@@ -671,7 +671,14 @@ def parse_frame_details(raw: str | None) -> dict[str, Any] | None:
     )
     version_raw = data.get("version")
     version = version_raw if isinstance(version_raw, int) else 1
-    return {"version": version, "duration_seconds": duration, "frames": frames}
+    raw_fp = data.get("keyframes_fingerprint")
+    fingerprint = raw_fp if isinstance(raw_fp, dict) else None
+    return {
+        "version": version,
+        "duration_seconds": duration,
+        "keyframes_fingerprint": fingerprint,
+        "frames": frames,
+    }
 
 
 async def get_latest_video_frame_snapshot(
@@ -713,6 +720,7 @@ async def get_latest_video_frame_snapshot(
         "created_at": format_utc(row.created_at),
         "version": snapshot.get("version", 1),
         "duration_seconds": snapshot.get("duration_seconds"),
+        "keyframes_fingerprint": snapshot.get("keyframes_fingerprint"),
         "frames": frames,
         "frame_count": len(frames),
         "success_count": sum(1 for frame in frames if frame["success"]),

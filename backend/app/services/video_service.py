@@ -16,10 +16,10 @@
 - 单视频最多提取 ``keyframe_max_frames`` 帧，避免长视频刷爆磁盘。
 
 关键帧的下游消费方：
-- 向量链路（vector/similarity.py）：用第一帧生成 CLIP 图像向量；
-- 人脸扫描（task_runners/face_scan.py）：对前 N 帧做人脸检测；
+- 向量链路（vector/similarity.py）：均匀采样多帧分别编码后聚合为 CLIP 图像向量；
+- 人脸扫描（task_runners/face_scan.py）：均匀采样最多 N 帧（首尾优先）做人脸检测；
 - AI 视频分析（主线收口）：按视频时长/变化密度自适应采样关键帧；
-- 详情页（web DetailView）：横向滚动缩略图展示。
+- 详情页（web DetailView）：横向滚动缩略图 + 帧级分析标记展示。
 """
 
 import asyncio
@@ -57,6 +57,13 @@ _MIN_FRAME_LUMA = 10.0  # 平均亮度低于此值判黑场
 _MIN_FRAME_STDDEV = 4.0  # 对比度过低判纯色/过曝/转场空白
 _MIN_FRAME_EDGE = 2.0  # 边缘能量低于此值判模糊
 _DUPLICATE_HAMMING_DISTANCE = 6  # dHash 64 位汉明距离 ≤ 此值视为近重复帧
+
+
+class _FfmpegFailed:
+    """标记 ffmpeg 启动失败/超时/非零退出（与「成功但无时间戳」的空列表区分）。"""
+
+
+_FFMPEG_FAILED = _FfmpegFailed()
 
 # showinfo 输出中的时间戳（如 `pts_time:2.5`）
 _PTS_TIME_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
@@ -157,8 +164,12 @@ def _parse_showinfo_timestamps(log_path: Path) -> list[float]:
 
 async def _run_ffmpeg(
     video_path: Path, out_dir: Path, extra_args: list[str], video_rel_path: str
-) -> list[float]:
+) -> list[float] | _FfmpegFailed:
     """跑一次 ffmpeg 抽帧（失败/超时只记日志，不抛异常），返回 showinfo 时间戳。
+
+    超时、运行异常或 ffmpeg 非零退出时返回 ``_FFMPEG_FAILED`` 标记：调用方必须
+    丢弃本次临时产出，绝不能把 ffmpeg 中途写出的半成品帧当作完整缓存发布。
+
 
     单独抽成函数是为了让「兜底重试」与测试都能复用同一段调用逻辑（子进程启动、
     超时终止、僵尸回收、时间戳日志读取）。输出文件命名固定 ``frame_%03d.jpg``。
@@ -173,7 +184,7 @@ async def _run_ffmpeg(
         log_handle = open(log_path, "wb")  # noqa: SIM115 —— 子进程 stderr 需要持续持有的文件句柄
     except OSError as e:
         logger.warning(f"关键帧提取失败（创建日志文件失败，忽略）: {video_rel_path} — {e}")
-        return []
+        return _FFMPEG_FAILED
     try:
         cmd = _build_ffmpeg_cmd(video_path, out_dir, extra_args)
         try:
@@ -184,12 +195,13 @@ async def _run_ffmpeg(
             )
         except Exception as e:
             logger.warning(f"关键帧提取失败（ffmpeg 启动异常，忽略）: {video_rel_path} — {e}")
-            return []
+            return _FFMPEG_FAILED
         try:
             await asyncio.wait_for(proc.wait(), timeout=_FFMPEG_TIMEOUT)
         except TimeoutError:
             await _kill_and_reap(proc)
             logger.warning(f"关键帧提取超时（{_FFMPEG_TIMEOUT}s），已终止: {video_rel_path}")
+            return _FFMPEG_FAILED
         except asyncio.CancelledError:
             # 暂停/取消/进程关闭触发的协程取消：必须先终止并回收子进程再向上抛
             await _kill_and_reap(proc)
@@ -197,10 +209,17 @@ async def _run_ffmpeg(
         except Exception as e:
             await _kill_and_reap(proc)
             logger.warning(f"关键帧提取失败（ffmpeg 运行异常，忽略）: {video_rel_path} — {e}")
+            return _FFMPEG_FAILED
         except BaseException:
             # KeyboardInterrupt / SystemExit 等同样不能留下孤儿 ffmpeg
             await _kill_and_reap(proc)
             raise
+        returncode = getattr(proc, "returncode", 0)
+        if returncode not in (0, None):
+            logger.warning(
+                f"关键帧提取失败（ffmpeg 退出码 {returncode}，丢弃可能的部分帧）: {video_rel_path}"
+            )
+            return _FFMPEG_FAILED
         try:
             log_handle.flush()
             return _parse_showinfo_timestamps(log_path)
@@ -417,6 +436,8 @@ def _filter_and_select_keyframes(
         keep_names = {item.name for item in ranked}
         stats["dropped_limit"] = len(kept) - len(ranked)
         kept = [item for item in kept if item.name in keep_names]
+    # 近重复替换可能让后一帧覆盖早先槽位；按时间戳重排，保证 change_score 计算的是时间相邻帧
+    kept.sort(key=lambda item: (item.timestamp_seconds, item.name))
 
     keep_names = {item.name for item in kept}
     kept_paths: list[Path] = []
@@ -703,12 +724,15 @@ def _publish_keyframes(
                 exc,
             )
             return existing
-        # 目标存在但没有任何帧（空目录/历史残留）：清掉空目录后再原子改名一次
+        # 目标存在但没有任何帧（空目录/仅残留 meta.json 等非帧文件）：清理后原子改名
         try:
             if out_dir.is_dir():
-                out_dir.rmdir()
-                os.replace(tmp_dir, out_dir)
-                return _list_frames(out_dir)
+                if any(out_dir.iterdir()):
+                    shutil.rmtree(out_dir)
+                else:
+                    out_dir.rmdir()
+            os.replace(tmp_dir, out_dir)
+            return _list_frames(out_dir)
         except OSError as retry_exc:
             logger.warning(
                 "关键帧临时目录落盘失败（回退现有帧）: %s — %s / %s",
@@ -717,10 +741,6 @@ def _publish_keyframes(
                 retry_exc,
             )
             return _list_frames(out_dir)
-        logger.warning(
-            "关键帧临时目录落盘失败（回退现有帧）: %s — %s", out_dir.name, exc
-        )
-        return _list_frames(out_dir)
 
 
 async def extract_keyframes_for_video(
@@ -758,18 +778,23 @@ async def extract_keyframes_for_video(
     existing = _list_frames(out_dir)
     if existing and _keyframes_cache_valid(out_dir, video_path, video_rel_path, existing):
         return existing
-    stale_existing = bool(existing)
+    # 目录已存在（哪怕只有残留 meta/空目录）都走替换流程，避免 os.replace 因目标非空失败
+    stale_existing = out_dir.exists()
 
     tmp_dir = _temp_keyframes_dir(out_dir)
     try:
         tmp_dir.mkdir(parents=True, exist_ok=True)
         # 主路径：混合场景检测 + 固定间隔抽帧 + 帧数上限（长视频不会把磁盘刷爆）
-        raw_timestamps = await _run_ffmpeg(
+        primary_result = await _run_ffmpeg(
             video_path,
             tmp_dir,
             [*_build_filter_args(), "-frames:v", str(settings.keyframe_max_frames)],
             video_rel_path,
-        ) or []
+        )
+        if isinstance(primary_result, _FfmpegFailed):
+            logger.warning(f"关键帧抽取失败（ffmpeg 异常/超时，放弃本次产出）: {video_rel_path}")
+            return []
+        raw_timestamps = primary_result or []
         raw_frames = _list_frame_files(tmp_dir)
         fallback_used = False
         if not raw_frames:
@@ -780,12 +805,18 @@ async def extract_keyframes_for_video(
             logger.info(
                 f"关键帧按主策略抽取为空，改用「抽取 {fallback_n} 个候选帧」兜底: {video_rel_path}"
             )
-            raw_timestamps = await _run_ffmpeg(
+            fallback_result = await _run_ffmpeg(
                 video_path,
                 tmp_dir,
                 ["-frames:v", str(fallback_n)],
                 video_rel_path,
-            ) or []
+            )
+            if isinstance(fallback_result, _FfmpegFailed):
+                logger.warning(
+                    f"关键帧兜底抽取失败（ffmpeg 异常/超时，放弃本次产出）: {video_rel_path}"
+                )
+                return []
+            raw_timestamps = fallback_result or []
             raw_frames = _list_frame_files(tmp_dir)
             fallback_used = True
         if not raw_frames:
@@ -870,6 +901,20 @@ def get_keyframes_metadata(inspiration_id: str) -> dict[str, Any] | None:
     return meta
 
 
+def keyframes_fingerprint_from_meta(
+    meta: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """从关键帧元数据提取缓存指纹（视频指纹 + 抽帧参数）；无元数据返回 None。"""
+    if not isinstance(meta, dict):
+        return None
+    return {"video": meta.get("video"), "params": meta.get("params")}
+
+
+def get_keyframes_fingerprint(inspiration_id: str) -> dict[str, Any] | None:
+    """返回当前有效关键帧缓存的指纹（分析快照据此判断帧是否已被重抽替换）。"""
+    return keyframes_fingerprint_from_meta(get_keyframes_metadata(inspiration_id))
+
+
 def get_keyframe_timestamp_map(inspiration_id: str) -> dict[str, float]:
     """返回关键帧文件名 → 时间戳（秒）映射；无有效元数据返回空字典。"""
     meta = get_keyframes_metadata(inspiration_id)
@@ -921,8 +966,9 @@ def get_analysis_frame_timings(
 
 
 async def ensure_first_frame(inspiration) -> Path | None:
-    """确保关键帧已提取并返回第一帧路径（向量 / 人脸链路用）。
+    """确保关键帧已提取并返回第一帧路径（兼容入口：AI 测试分析首帧等）。
 
+    图像向量已改为多帧聚合（``resolve_vector_frames``），人脸扫描已改为均匀采样。
     无帧可提取（非视频、文件缺失、ffmpeg 失败）返回 None，调用方据此降级。
     """
     frames = await extract_keyframes(inspiration)

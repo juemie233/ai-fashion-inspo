@@ -77,6 +77,21 @@ describe('sortAnalysisTags', () => {
     expect(names).toEqual(['冷脸', '某个属性'])
   })
 
+  it('视频专属维度有明确优先级，排在属性/穿搭大标签之前且不落入未知兜底', () => {
+    const tags = [
+      t('七分', 'attribute'),
+      t('换装', 'outfit_change'),
+      t('街道', 'scene'),
+      t('全身景', 'shot_type'),
+      t('行走', 'action'),
+      t('某未知', 'brand_new'),
+    ]
+    const names = sortAnalysisTags(tags).map((x) => x.name)
+    // 同为 rank 10 时保持原顺序；都在 attribute（13）之前
+    expect(names.slice(0, 5)).toEqual(['换装', '街道', '全身景', '行走', '七分'])
+    expect(names[5]).toBe('某未知')
+  })
+
   it('未知类别归入最低优先级，排在所有已知维度之后', () => {
     const tags = [t('未知维度标签', 'new_category'), t('法式', 'style'), t('红色', 'color')]
     const names = sortAnalysisTags(tags).map((x) => x.name)

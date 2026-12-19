@@ -29,6 +29,11 @@ const CATEGORY_RANK: Record<string, number> = {
   design_detail: 8, // 款式细节（袖型/领型/口袋等结构性设计）
   item_feature: 9, // 单品特征（items.features）
   material: 9, // 面料（针织/牛仔/蕾丝等材质质感）
+  // 视频专属维度（2026-12-18）：动作/镜头/场景/穿搭变化
+  action: 10, // 动作/步态
+  shot_type: 10, // 镜头类型/转场
+  scene: 10, // 场景
+  outfit_change: 10, // 穿搭变化
   body_part: 11, // 身体部位/穿着方式（人工维护）
   leg_posture: 12, // 腿部姿态
   Leg_Posture: 12, // 腿部姿态（旧类别名，历史数据兜底）

@@ -443,7 +443,9 @@ async def vector_backfill(
     积累的素材（未达自动触发阈值的）合并为一个批量任务，不等阈值。
 
     rebuild_text=True 时改为全量重建文本向量（mode=text，跳过图像向量的
-    CLIP 编码），用于文本公式版本升级后让存量向量获得正文 caption 语义。
+    CLIP 编码），用于文本公式版本升级后让存量向量获得正文 caption 语义；
+    rebuild_image=True 时改为全量重建图像向量（mode=image，跳过文本嵌入），
+    用于视频多帧聚合公式升级后刷新存量视频向量。
 
     返回 task_id 供前端轮询进度；无缺失素材且无待回填素材时返回 count=0。
     """
@@ -460,18 +462,26 @@ async def vector_backfill(
         )
 
     rebuild_text = bool(payload and payload.rebuild_text)
-    if rebuild_text:
+    rebuild_image = bool(payload and payload.rebuild_image)
+    if rebuild_text and rebuild_image:
+        raise HTTPException(
+            status_code=400,
+            detail="rebuild_text 与 rebuild_image 不能同时为 True，请分开执行",
+        )
+    if rebuild_text or rebuild_image:
+        mode = "text" if rebuild_text else "image"
+        label = "文本向量" if rebuild_text else "图像向量"
         result = await db.execute(select(Inspiration.id).where(NOT_DELETED))
         all_ids = [row[0] for row in result.all()]
-        task = await create_vector_backfill_task(db, all_ids, mode="text")
+        task = await create_vector_backfill_task(db, all_ids, mode=mode)
         if task is None:
             return {
-                "message": "没有可重建文本向量的素材",
+                "message": f"没有可重建{label}的素材",
                 "task_id": None,
                 "count": 0,
             }
         return {
-            "message": f"已创建文本向量重建任务 #{task.id}，共 {task.total} 个素材",
+            "message": f"已创建{label}重建任务 #{task.id}，共 {task.total} 个素材",
             "task_id": task.id,
             "count": task.total,
         }

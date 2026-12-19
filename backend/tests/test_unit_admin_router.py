@@ -699,3 +699,47 @@ async def test_cleanup_orphans_keeps_trashed_files(client, upload):
 
     await admin_router.cleanup_orphan_files(dry_run=False)
     assert trashed_file.exists(), "被垃圾桶行引用的文件被误删了"
+
+
+async def test_vector_backfill_rebuild_image_creates_task(client, monkeypatch):
+    """rebuild_image=True 创建 mode=image 的全量图像向量重建任务。"""
+    from app.services.task_runners import vector_backfill as vb
+    from app.services.vector import store as vector_store
+
+    monkeypatch.setattr(vector_store, "is_lancedb_available", lambda: True)
+    await _insp("vec-img-1")
+
+    created: list[dict] = []
+
+    class _Task:
+        id = 43
+        total = 1
+
+    async def _create(db, ids, mode="all"):
+        created.append({"ids": list(ids), "mode": mode})
+        return _Task()
+
+    monkeypatch.setattr(vb, "create_vector_backfill_task", _create)
+
+    async with async_session() as db:
+        out = await admin_router.vector_backfill(VectorBackfillRequest(rebuild_image=True), db)
+
+    assert created[0]["mode"] == "image"
+    assert out == {
+        "message": "已创建图像向量重建任务 #43，共 1 个素材",
+        "task_id": 43,
+        "count": 1,
+    }
+
+
+async def test_vector_backfill_rejects_text_and_image_together(client, monkeypatch):
+    from app.services.vector import store as vector_store
+
+    monkeypatch.setattr(vector_store, "is_lancedb_available", lambda: True)
+    async with async_session() as db:
+        with pytest.raises(HTTPException) as exc:
+            await admin_router.vector_backfill(
+                VectorBackfillRequest(rebuild_text=True, rebuild_image=True), db
+            )
+    assert exc.value.status_code == 400
+    assert "不能同时" in str(exc.value.detail)

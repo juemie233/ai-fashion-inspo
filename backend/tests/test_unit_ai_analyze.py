@@ -1150,6 +1150,13 @@ async def test_analyze_video_persists_frame_details_with_timestamps_and_failures
         "get_analysis_frame_timings",
         lambda _insp_id, _paths: ([1.5, 4.0, 7.25], 12.0),
     )
+    fingerprint = {
+        "video": {"rel_path": "videos/x.mp4", "size": 10, "mtime_ns": 1},
+        "params": {"interval_seconds": 3.0},
+    }
+    monkeypatch.setattr(
+        video_service, "get_keyframes_fingerprint", lambda _insp_id: fingerprint
+    )
     frames = [
         "keyframes/v-frame-snap/frame_001.jpg",
         "keyframes/v-frame-snap/frame_002.jpg",
@@ -1168,6 +1175,7 @@ async def test_analyze_video_persists_frame_details_with_timestamps_and_failures
     snapshot = detail["frame_details"]
     assert snapshot["version"] == 1
     assert snapshot["duration_seconds"] == 12.0
+    assert snapshot["keyframes_fingerprint"] == fingerprint
     by_index = {frame["frame_index"]: frame for frame in snapshot["frames"]}
     assert sorted(by_index) == [1, 2, 3]
     assert by_index[1]["success"] is True
@@ -1274,3 +1282,43 @@ async def test_analyze_video_adds_outfit_change_dimension(_fake_http):
         ).scalar_one()
     summary = json.loads(raw.split("[融合摘要] ", 1)[1])
     assert summary["outfit_change"] == "换装"
+
+
+def test_derive_outfit_change_ignores_partial_frames_and_color_synonyms():
+    """近景/局部帧（只检出 1 个单品）与颜色词不一致不能被误判为换装。"""
+    # 颜色词不同（白色 vs 米白色）但单品相同 → 同套穿搭
+    same_items_color_var = [
+        (1, [("针织开衫", "item_type", 0.8), ("百褶裙", "item_type", 0.8), ("白色", "color", 0.8)]),
+        (2, [("针织开衫", "item_type", 0.8), ("百褶裙", "item_type", 0.8), ("米白色", "color", 0.8)]),
+    ]
+    label, detail = az._derive_video_outfit_change(same_items_color_var, ok_frames=2)
+    assert label == "同套穿搭"
+    assert detail is not None and detail["outfit_similarity"] == 1.0
+
+    # 一帧完整穿搭 + 一帧只有配饰特写：忽略低信息帧，不足以判断 → 不产出标签
+    full_plus_closeup = [
+        (1, [("针织开衫", "item_type", 0.8), ("百褶裙", "item_type", 0.8)]),
+        (2, [("包包", "item_type", 0.8)]),
+    ]
+    assert az._derive_video_outfit_change(full_plus_closeup, ok_frames=2) == (None, None)
+
+    # 两帧完整穿搭 + 一帧局部：只比较完整帧，仍判同套穿搭
+    two_full_one_partial = [
+        (1, [("针织开衫", "item_type", 0.8), ("百褶裙", "item_type", 0.8)]),
+        (2, [("针织开衫", "item_type", 0.8), ("百褶裙", "item_type", 0.8), ("玛丽珍鞋", "item_type", 0.8)]),
+        (3, [("包包", "item_type", 0.8)]),
+    ]
+    label2, detail2 = az._derive_video_outfit_change(two_full_one_partial, ok_frames=3)
+    assert label2 == "同套穿搭"
+    assert detail2 is not None and detail2["frames"] == [1, 2]
+    assert detail2["support_ratio"] == 0.6667
+
+    # 置信度随支持率下降：同样换装，2/2 支持 > 2/4 支持
+    changed2 = [
+        (1, [("针织开衫", "item_type", 0.8), ("百褶裙", "item_type", 0.8)]),
+        (2, [("连衣裙", "item_type", 0.8), ("高跟鞋", "item_type", 0.8)]),
+    ]
+    _, full_support = az._derive_video_outfit_change(changed2, ok_frames=2)
+    _, low_support = az._derive_video_outfit_change(changed2, ok_frames=4)
+    assert full_support is not None and low_support is not None
+    assert full_support["confidence"] > low_support["confidence"]

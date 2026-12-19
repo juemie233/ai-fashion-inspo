@@ -154,7 +154,7 @@ async def backfill_all_vectors(
                     else:
                         stats["text_failed"] += 1
 
-        # 图像向量（图片用原图、视频用第一关键帧编码）
+        # 图像向量（图片用原图、视频均匀采样多帧编码后聚合）
         if mode in ("all", "image"):
             if insp.id in existing_image_ids:
                 stats["image_skipped"] += 1

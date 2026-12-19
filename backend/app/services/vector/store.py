@@ -652,6 +652,32 @@ def set_stored_text_formula_version(version: int) -> None:
         logger.warning(f"写入文本向量公式版本标记失败: {e}")
 
 
+# 图像向量公式版本标记文件（与文本向量同机制）：v2 起视频改为多帧聚合，
+# 旧库没有该标记或版本号较低时，管理页提示全量重建图像向量。
+_IMAGE_FORMULA_MARKER = ".image-formula-version"
+
+
+def get_stored_image_formula_version() -> int | None:
+    """读取存量图像向量的公式版本号；标记缺失返回 None。"""
+    marker = settings.lancedb_dir / _IMAGE_FORMULA_MARKER
+    try:
+        return int(marker.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError) as exc:
+        logger.debug("get_stored_image_formula_version: 忽略异常（预期降级）：%s", exc)
+        return None
+
+
+def set_stored_image_formula_version(version: int) -> None:
+    """写入图像向量公式版本标记（全量图像向量重建成功后调用）。"""
+    try:
+        settings.lancedb_dir.mkdir(parents=True, exist_ok=True)
+        (settings.lancedb_dir / _IMAGE_FORMULA_MARKER).write_text(
+            str(version), encoding="utf-8"
+        )
+    except OSError as e:
+        logger.warning(f"写入图像向量公式版本标记失败: {e}")
+
+
 def _delete_inspiration_batch_sync(inspiration_ids: list[str]) -> None:
     """同步批量删除多个素材在两张表中的向量（素材批量删除时调用）。
 

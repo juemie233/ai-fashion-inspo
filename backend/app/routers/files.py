@@ -40,12 +40,34 @@ async def list_keyframes(inspiration_id: str, db: AsyncSession = Depends(get_db)
     if insp.media_type != "video":
         return {"inspiration_id": inspiration_id, "media_type": insp.media_type, "frames": []}
 
-    frames = await video_service.get_keyframes(inspiration_id)
-    if not frames:
-        frames = await video_service.extract_keyframes(insp)
+    # 始终走 extract_keyframes：它内部会校验 meta 中的算法版本/抽帧参数/视频指纹，
+    # 有效缓存直接复用，缓存过期则重抽。只读 get_keyframes 会绕过校验导致旧帧滞留。
+    frames = await video_service.extract_keyframes(insp)
     urls = [f"/api/files/keyframes/{inspiration_id}/{f.name}" for f in frames]
     timestamp_map = video_service.get_keyframe_timestamp_map(inspiration_id)
+    current_meta = video_service.get_keyframes_metadata(inspiration_id)
     snapshot = await ai_analysis_service.get_latest_video_frame_snapshot(db, inspiration_id)
+    if snapshot is not None:
+        snap_fp = snapshot.get("keyframes_fingerprint")
+        if isinstance(snap_fp, dict):
+            current_fp = video_service.keyframes_fingerprint_from_meta(current_meta)
+            if current_fp is None or snap_fp != current_fp:
+                snapshot = None
+        elif current_meta is not None:
+            # 旧快照无指纹：逐帧比对时间戳，防止参数/视频变化重抽后旧标签错配新帧
+            for frame in snapshot.get("frames", []):
+                name = frame.get("frame_name")
+                if not isinstance(name, str) and isinstance(frame.get("frame_path"), str):
+                    name = frame["frame_path"].rsplit("/", 1)[-1]
+                snap_ts = frame.get("timestamp_seconds")
+                cur_ts = timestamp_map.get(name) if isinstance(name, str) else None
+                if (
+                    isinstance(snap_ts, (int, float))
+                    and isinstance(cur_ts, (int, float))
+                    and abs(float(snap_ts) - float(cur_ts)) > 0.5
+                ):
+                    snapshot = None
+                    break
     analysis_by_name: dict[str, dict] = {}
     if snapshot:
         for frame in snapshot.get("frames", []):

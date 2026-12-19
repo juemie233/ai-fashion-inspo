@@ -400,25 +400,25 @@ def test_keyframes_video_lazy_extract_returns_urls(client, make_image, monkeypat
     assert payload["frames"] == [f"/api/files/keyframes/{body['id']}/frame_007.jpg"]
 
 
-def test_keyframes_video_skips_extract_when_already_present(client, make_image, monkeypatch):
-    """已有关键帧时不再触发 ffmpeg 提取（避免详情页反复重跑）。"""
+def test_keyframes_video_delegates_to_cache_validating_extract(client, make_image, monkeypatch):
+    """详情页始终走 extract_keyframes（内部校验缓存），不绕过失效重抽。"""
     body = _upload_video(client, monkeypatch)
     extract_called = {"n": 0}
 
-    async def _present(inspiration_id):  # noqa: ANN001, ARG001
-        return [Path("frame_001.jpg")]
-
     async def _extract(insp):  # noqa: ANN001, ARG001
         extract_called["n"] += 1
-        return []
+        return [Path("frame_001.jpg")]
 
-    monkeypatch.setattr(video_service, "get_keyframes", _present)
+    async def _should_not_call(_inspiration_id):  # noqa: ANN001, ARG001
+        raise AssertionError("不应只读 get_keyframes 绕过缓存校验")
+
+    monkeypatch.setattr(video_service, "get_keyframes", _should_not_call)
     monkeypatch.setattr(video_service, "extract_keyframes", _extract)
 
     r = client.get(f"/api/files/keyframes/{body['id']}")
 
     assert r.status_code == 200
-    assert extract_called["n"] == 0
+    assert extract_called["n"] == 1
     assert r.json()["frames"] == [f"/api/files/keyframes/{body['id']}/frame_001.jpg"]
 
 

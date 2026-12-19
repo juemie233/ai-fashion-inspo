@@ -191,6 +191,17 @@ describe('useBrowseContext', () => {
     })
   })
 
+  it('gotoItem：不继承一次性定位参数 ?t=（视频时间点只对当前素材生效）', () => {
+    const { ctx, replace } = setup({ query: { source: 'douyin', page: '2', t: '3.50' } })
+
+    ctx.gotoItem('next-id', 3)
+
+    expect(replace).toHaveBeenLastCalledWith({
+      path: '/detail/next-id',
+      query: { source: 'douyin', page: '3' },
+    })
+  })
+
   it('页内上一张/下一张：直接跳相邻素材（不额外请求）', async () => {
     mocks.fetchInspirations.mockResolvedValue(page(['i1', 'i2', 'i3'], 3))
     const { ctx, replace } = setup({ detailId: 'i2' })

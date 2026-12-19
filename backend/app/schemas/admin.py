@@ -19,6 +19,10 @@ class VectorBackfillRequest(BaseModel):
         default=False,
         description="为 True 时全量重建文本向量（公式版本升级后启用正文语义搜索），跳过图像向量",
     )
+    rebuild_image: bool = Field(
+        default=False,
+        description="为 True 时全量重建图像向量（视频多帧聚合公式升级后刷新存量向量），跳过文本向量",
+    )
 
 
 class PhoneCropRequest(BaseModel):

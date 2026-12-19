@@ -436,11 +436,16 @@ async def vector_stats(db: AsyncSession) -> dict:
     从 ``routers/admin.py`` 下沉（C-3）。
     """
     from app.services.vector import store as vector_store
-    from app.services.vector.embedding import TEXT_EMBEDDING_FORMULA_VERSION
+    from app.services.vector.embedding import (
+        IMAGE_EMBEDDING_FORMULA_VERSION,
+        TEXT_EMBEDDING_FORMULA_VERSION,
+    )
 
     missing_ids = await _get_missing_image_vector_ids(db)
     text_vectors = await vector_store.count_vectors("text")
+    image_vectors = await vector_store.count_vectors("image")
     stored_version = vector_store.get_stored_text_formula_version()
+    stored_image_version = vector_store.get_stored_image_formula_version()
     return {
         "total_inspirations": (
             await db.execute(
@@ -449,7 +454,7 @@ async def vector_stats(db: AsyncSession) -> dict:
                 )
             )
         ).scalar() or 0,
-        "image_vectors": await vector_store.count_vectors("image"),
+        "image_vectors": image_vectors,
         "text_vectors": text_vectors,
         "missing": len(missing_ids),
         "lancedb_available": vector_store.is_lancedb_available(),
@@ -458,6 +463,15 @@ async def vector_stats(db: AsyncSession) -> dict:
             "stored": stored_version,
             # stored 为 None（从未记录）视为旧版本：v2 上线前的存量向量都由旧公式生成
             "stale": text_vectors > 0 and stored_version != TEXT_EMBEDDING_FORMULA_VERSION,
+        },
+        "image_vector_version": {
+            "current": IMAGE_EMBEDDING_FORMULA_VERSION,
+            "stored": stored_image_version,
+            # 旧版本视频向量是首帧编码；未记录版本也按旧口径处理
+            "stale": (
+                image_vectors > 0
+                and stored_image_version != IMAGE_EMBEDDING_FORMULA_VERSION
+            ),
         },
     }
 

@@ -485,8 +485,11 @@ async def check_image_quality(
     decided_is_outfit: bool | None = None
     approved_reason: str | None = None
     approved_image_data: str | None = None
+    approved_raw: str | None = None
     rejected_reason: str | None = None
     rejected_reason_code: str | None = None
+    rejected_raw: str | None = None
+    last_raw: str | None = None
     for image_data in loaded_images:
         raw, err = await _ollama_vision_chat(
             image_data, outfit_prompt, model_cfg, temperature=0.1
@@ -498,8 +501,9 @@ async def check_image_quality(
                 first_error = err
             continue
 
-        if stats is not None:
-            # 只留穿搭分类这一步的原始输出：它才是 quality_status 的依据
+        last_raw = raw
+        if single_image and stats is not None:
+            # 单图保持旧行为：先记录原始输出，解析失败时也能复盘
             stats["raw_output"] = raw[:2000]
         parsed = parse_analysis_response(raw)
         if not isinstance(parsed, dict) or "is_outfit" not in parsed:
@@ -527,6 +531,7 @@ async def check_image_quality(
             decided_is_outfit = True
             approved_reason = reason
             approved_image_data = image_data
+            approved_raw = raw
             break
         decided_is_outfit = False
         if rejected_reason is None:
@@ -534,8 +539,11 @@ async def check_image_quality(
             rejected_reason_code = (
                 code_raw if code_raw in REASON_CODES else "not_outfit"
             )
+            rejected_raw = raw
 
     if not evaluated_any:
+        if stats is not None and last_raw is not None:
+            stats["raw_output"] = last_raw[:2000]
         if first_invalid_parse or first_invalid_value:
             return "pending", (first_invalid_parse or first_invalid_value), False
         if first_error:
@@ -547,13 +555,18 @@ async def check_image_quality(
         reason = approved_reason or "穿搭照片"
         reason_code = None
         target_image = approved_image_data or loaded_images[0]
+        decided_raw = approved_raw or last_raw
     else:
         status = "rejected"
         reason = rejected_reason or "非穿搭内容"
         reason_code = rejected_reason_code or "not_outfit"
         target_image = loaded_images[0]
+        # 多帧拒绝时原因取第一帧有效拒绝；原始输出也必须取同一帧，避免复盘证据错位
+        decided_raw = rejected_raw or last_raw
     if stats is not None:
         stats["reason_code"] = reason_code
+        if decided_raw is not None:
+            stats["raw_output"] = decided_raw[:2000]
 
     # 第二步：AI 生成检测（默认关闭）。开启时：通过穿搭的必检；被拒的按比例抽样。
     ai_generated = False

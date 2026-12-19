@@ -76,7 +76,8 @@ async def create_vector_backfill_task(
     参数:
         db: 数据库会话
         inspiration_ids: 待回填向量的素材 ID 列表
-        mode: "all"（文本+图像）| "text"（仅文本，用于公式版本升级后的全量重建）
+        mode: "all"（文本+图像）| "text"（仅文本全量重建）| "image"（仅图像向量全量重建，
+            用于视频多帧聚合公式升级后刷新存量视频向量）
 
     返回:
         新建的任务记录；无有效素材时返回 None（调用方无需入队）。
@@ -441,7 +442,7 @@ async def _load_window_inspirations(
 
 
 async def _build_material_vectors(
-    inss: list[Inspiration], with_images: bool = True
+    inss: list[Inspiration], with_images: bool = True, with_text: bool = True
 ) -> list[_ItemVectors]:
     """构造**一个窗口**素材的向量：文本逐条嵌入、图像整窗一次批量 CLIP。
 
@@ -472,16 +473,19 @@ async def _build_material_vectors(
     # 文本嵌入：默认顺序执行（_embed_concurrency() 默认 1）。并发度可用
     # VECTOR_EMBED_CONCURRENCY 调大，但**先要把 Ollama 侧 OLLAMA_NUM_PARALLEL 调大**
     # ——实测服务端默认串行时，客户端 8 路并发比顺序慢 1.7 倍（详见 config.py）。
-    # gather 保序：text_vecs[i] 与 texts[i] 一一对应。
-    sem = asyncio.Semaphore(_embed_concurrency())
+    # gather 保序：text_vecs[i] 与 texts[i] 一一对应。mode=image 时跳过文本嵌入。
+    if with_text:
+        sem = asyncio.Semaphore(_embed_concurrency())
 
-    async def _embed(text: str) -> list[float] | None:
-        if not text:
-            return None
-        async with sem:
-            return await generate_text_embedding(text)
+        async def _embed(text: str) -> list[float] | None:
+            if not text:
+                return None
+            async with sem:
+                return await generate_text_embedding(text)
 
-    text_vecs = list(await asyncio.gather(*(_embed(text) for text in texts)))
+        text_vecs = list(await asyncio.gather(*(_embed(text) for text in texts)))
+    else:
+        text_vecs = [None] * len(inss)
 
     # 快路径（2026-11-02 卡死事故复盘）：本窗口所有文本都嵌入失败（典型是 Ollama
     # 未启动 / 嵌入服务挂了）时，**不再进入 CLIP 图像编码**。原因：
@@ -489,7 +493,7 @@ async def _build_material_vectors(
     #   2. CLIP 首次加载 + 批量前向是分钟级重型操作，事故现场正是走完文本失败后
     #      卡在图像编码链路，把 worker 并发槽位占死；
     #   3. 只影响「文本全失败」窗口；部分失败/正常窗口仍照常编码图像。
-    has_text = [bool(text) for text in texts]
+    has_text = [bool(text) for text in texts] if with_text else [False] * len(inss)
     text_all_failed = any(has_text) and not any(vec is not None for vec in text_vecs)
     if text_all_failed and with_images:
         image_count = sum(1 for insp in inss if insp.media_type in ("image", "video"))
@@ -638,7 +642,9 @@ async def execute_vector_backfill(db: AsyncSession, task: TaskQueue) -> None:
     """
     payload = task.result or {}
     inspiration_ids = payload.get("inspiration_ids") or []
-    text_only = payload.get("mode") == "text"
+    mode = payload.get("mode") or "all"
+    text_only = mode == "text"
+    image_only = mode == "image"
     if not inspiration_ids:
         # 空任务：无素材可回填，直接标记完成
         task.total = 0
@@ -677,11 +683,16 @@ async def execute_vector_backfill(db: AsyncSession, task: TaskQueue) -> None:
         # 一次 IN 查询加载整窗素材（逐条 execute 会把每条素材的往返都压在关键路径上）
         by_id = await _load_window_inspirations(db, window_ids)
         present = [by_id[i] for i in window_ids if i in by_id]
-        built = (
-            await _build_material_vectors(present, with_images=not text_only)
-            if present
-            else []
-        )
+        if present:
+            # 兼容既有测试/外部对 _build_material_vectors(inss, with_images=...) 的打桩签名：
+            # 仅 image_only 新分支显式传 with_text=False
+            built = (
+                await _build_material_vectors(present, with_images=True, with_text=False)
+                if image_only
+                else await _build_material_vectors(present, with_images=not text_only)
+            )
+        else:
+            built = []
         vec_by_id = {insp.id: built[i] for i, insp in enumerate(present)}
 
         for insp_id in window_ids:
@@ -693,20 +704,23 @@ async def execute_vector_backfill(db: AsyncSession, task: TaskQueue) -> None:
                 stats.image_skipped += 1
                 continue
 
-            if vectors.text:
-                stats.pending_text.append((insp_id, vectors.text))
-            elif vectors.text_failed:
-                # 有语义内容却嵌入失败：计入失败并登记，收尾时重新入队重试
-                # （旧实现把它并进 text_skipped，于是向量缺了一片而任务显示成功）
-                stats.text_failed += 1
-                stats.failed_text_ids.append(insp_id)
-            else:
-                stats.text_skipped += 1
+            if not image_only:
+                if vectors.text:
+                    stats.pending_text.append((insp_id, vectors.text))
+                elif vectors.text_failed:
+                    # 有语义内容却嵌入失败：计入失败并登记，收尾时重新入队重试
+                    # （旧实现把它并进 text_skipped，于是向量缺了一片而任务显示成功）
+                    stats.text_failed += 1
+                    stats.failed_text_ids.append(insp_id)
+                else:
+                    stats.text_skipped += 1
 
             if not text_only:
                 if vectors.image:
                     stats.pending_image.append((insp_id, vectors.image))
-                elif insp is not None and insp.media_type == "image":
+                elif insp is not None and insp.media_type in ("image", "video"):
+                    # 图片/视频都属于应生成图像向量的媒体；失败计入 failed 才会触发
+                    # 「全部失败」防假成功保护与重试，不能混进 skipped 静默吞掉
                     stats.image_failed += 1
                 else:
                     stats.image_skipped += 1
@@ -841,12 +855,16 @@ async def execute_vector_backfill(db: AsyncSession, task: TaskQueue) -> None:
     task.progress = 100
     task.error = None
     task.updated_at = utcnow()
-    # text_only 全量重建成功：把当前公式版本写入标记文件，管理页「版本过期」提醒解除。
+    # 全量重建成功：把当前公式版本写入标记文件，管理页「版本过期」提醒解除。
     # 放在最终 commit 前，与完成态同点落盘；写入失败仅记日志不影响任务成功。
     if text_only:
         from app.services.vector.embedding import TEXT_EMBEDDING_FORMULA_VERSION
 
         vector_store.set_stored_text_formula_version(TEXT_EMBEDDING_FORMULA_VERSION)
+    elif image_only and stats.image_failed == 0:
+        from app.services.vector.embedding import IMAGE_EMBEDDING_FORMULA_VERSION
+
+        vector_store.set_stored_image_formula_version(IMAGE_EMBEDDING_FORMULA_VERSION)
     await db.commit()
 
     # 批量写入完成后压缩向量表：合并碎片文件、清理被取代的旧版本，

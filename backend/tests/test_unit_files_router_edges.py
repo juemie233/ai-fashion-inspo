@@ -145,15 +145,20 @@ async def test_list_keyframes_non_video_returns_empty_frames(client):
     assert "count" not in data
 
 
-async def test_list_keyframes_video_uses_cached_frames(client, monkeypatch):
+async def test_list_keyframes_video_delegates_to_cache_validating_extract(client, monkeypatch):
+    """路由始终走 extract_keyframes（内部校验缓存/重抽），不能只读 get_keyframes。"""
     insp_id = await _add_inspiration(media_type="video", file_path="videos/clip.mp4")
     calls: list[str] = []
 
-    async def _cached(_insp_id: str):
-        calls.append(_insp_id)
+    async def _cached(insp):
+        calls.append(insp.id)
         return [Path("0001.jpg"), Path("0002.jpg")]
 
-    monkeypatch.setattr(video_service, "get_keyframes", _cached)
+    async def _should_not_call(_insp_id: str):
+        raise AssertionError("不应只读 get_keyframes 绕过缓存校验")
+
+    monkeypatch.setattr(video_service, "extract_keyframes", _cached)
+    monkeypatch.setattr(video_service, "get_keyframes", _should_not_call)
     async with async_session() as db:
         data = await files_router.list_keyframes(insp_id, db)
 
@@ -215,10 +220,10 @@ async def test_list_keyframes_marks_analysis_frames_and_timestamps(client, monke
     insp_id = await _add_inspiration(media_type="video", file_path="videos/clip.mp4")
     frames = [Path("frame_001.jpg"), Path("frame_002.jpg"), Path("frame_003.jpg")]
 
-    async def _frames(_insp_id: str):
+    async def _frames(_insp):
         return frames
 
-    monkeypatch.setattr(video_service, "get_keyframes", _frames)
+    monkeypatch.setattr(video_service, "extract_keyframes", _frames)
     monkeypatch.setattr(
         video_service,
         "get_keyframe_timestamp_map",
@@ -284,3 +289,122 @@ async def test_list_keyframes_marks_analysis_frames_and_timestamps(client, monke
     assert data["analysis"]["frame_count"] == 2
     assert data["analysis"]["success_count"] == 1
     assert data["analysis"]["failed_count"] == 1
+
+
+async def test_list_keyframes_ignores_stale_snapshot_when_fingerprint_differs(
+    client, monkeypatch
+):
+    """关键帧缓存指纹变化（参数/视频变更重抽）后旧分析快照不能套到新帧上。"""
+    import json
+
+    from app.models.inspiration import AIAnalysisLog
+
+    insp_id = await _add_inspiration(media_type="video", file_path="videos/clip.mp4")
+
+    async def _frames(_insp):
+        return [Path("frame_001.jpg")]
+
+    monkeypatch.setattr(video_service, "extract_keyframes", _frames)
+    current_meta = {
+        "video": {"rel_path": "videos/clip.mp4", "size": 20, "mtime_ns": 2},
+        "params": {"interval_seconds": 3.0},
+        "duration_seconds": 12.0,
+    }
+    monkeypatch.setattr(
+        video_service, "get_keyframes_metadata", lambda _id: current_meta
+    )
+    monkeypatch.setattr(
+        video_service, "get_keyframe_timestamp_map", lambda _id: {"frame_001.jpg": 2.0}
+    )
+    old_snapshot = {
+        "version": 1,
+        "duration_seconds": 12.0,
+        "keyframes_fingerprint": {
+            "video": {"rel_path": "videos/clip.mp4", "size": 20, "mtime_ns": 1},
+            "params": {"interval_seconds": 3.0},
+        },
+        "frames": [
+            {
+                "frame_index": 1,
+                "frame_name": "frame_001.jpg",
+                "frame_path": f"keyframes/{insp_id}/frame_001.jpg",
+                "timestamp_seconds": 2.0,
+                "success": True,
+                "error": None,
+                "tags": [{"name": "旧标签", "category": "style", "confidence": 0.9}],
+            }
+        ],
+    }
+    async with async_session() as db:
+        db.add(AIAnalysisLog(
+            inspiration_id=insp_id,
+            model_name="m",
+            log_type="analysis",
+            apply_tags=True,
+            frame_details=json.dumps(old_snapshot, ensure_ascii=False),
+        ))
+        await db.commit()
+    async with async_session() as db:
+        data = await files_router.list_keyframes(insp_id, db)
+
+    assert data["count"] == 1
+    assert data["items"][0]["in_analysis"] is False
+    assert data["items"][0]["tags"] == []
+    assert data["analysis"] is None
+
+
+async def test_list_keyframes_accepts_matching_fingerprint_snapshot(client, monkeypatch):
+    """指纹一致时正常返回帧级分析标记与标签。"""
+    import json
+
+    from app.models.inspiration import AIAnalysisLog
+
+    insp_id = await _add_inspiration(media_type="video", file_path="videos/clip.mp4")
+
+    async def _frames(_insp):
+        return [Path("frame_001.jpg")]
+
+    monkeypatch.setattr(video_service, "extract_keyframes", _frames)
+    meta = {
+        "video": {"rel_path": "videos/clip.mp4", "size": 20, "mtime_ns": 2},
+        "params": {"interval_seconds": 3.0},
+        "duration_seconds": 12.0,
+    }
+    monkeypatch.setattr(video_service, "get_keyframes_metadata", lambda _id: meta)
+    monkeypatch.setattr(
+        video_service, "get_keyframe_timestamp_map", lambda _id: {"frame_001.jpg": 2.0}
+    )
+    snapshot = {
+        "version": 1,
+        "duration_seconds": 12.0,
+        "keyframes_fingerprint": {
+            "video": meta["video"],
+            "params": meta["params"],
+        },
+        "frames": [
+            {
+                "frame_index": 1,
+                "frame_name": "frame_001.jpg",
+                "frame_path": f"keyframes/{insp_id}/frame_001.jpg",
+                "timestamp_seconds": 2.0,
+                "success": True,
+                "error": None,
+                "tags": [{"name": "针织开衫", "category": "item_type", "confidence": 0.9}],
+            }
+        ],
+    }
+    async with async_session() as db:
+        db.add(AIAnalysisLog(
+            inspiration_id=insp_id,
+            model_name="m",
+            log_type="analysis",
+            apply_tags=True,
+            frame_details=json.dumps(snapshot, ensure_ascii=False),
+        ))
+        await db.commit()
+    async with async_session() as db:
+        data = await files_router.list_keyframes(insp_id, db)
+
+    assert data["items"][0]["in_analysis"] is True
+    assert data["items"][0]["tags"][0]["name"] == "针织开衫"
+    assert data["analysis"]["frame_count"] == 1

@@ -81,6 +81,7 @@ export interface VectorStats {
   missing: number
   lancedb_available: boolean
   text_vector_version: TextVectorVersion
+  image_vector_version: TextVectorVersion
 }
 
 /** 管理后台统计概览 */

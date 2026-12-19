@@ -991,3 +991,81 @@ async def test_build_material_vectors_aggregates_video_frames(monkeypatch):
     )
     built = await vb._build_material_vectors([insp], with_images=True)
     assert built[0].image == pytest.approx([0.70710678, 0.70710678], abs=1e-6)
+
+
+async def test_vector_backfill_video_image_failure_counted_failed(client, monkeypatch):
+    """视频图像向量提取失败必须计入 image_failed，不能静默算作 image_skipped。"""
+    from app.services import video_service
+
+    async with async_session() as db:
+        insp = Inspiration(
+            source_type="manual_upload",
+            file_path="videos/fail-clip.mp4",
+            media_type="video",
+        )
+        db.add(insp)
+        await db.commit()
+        await db.refresh(insp)
+        insp_id = insp.id
+
+    async def _no_frames(_insp):
+        return []
+
+    async def _text(_content):
+        return None
+
+    from app.services.vector import embedding as emb
+
+    monkeypatch.setattr(video_service, "resolve_vector_frames", _no_frames)
+    monkeypatch.setattr(emb, "generate_text_embedding", _text)
+
+    async with async_session() as db:
+        task = await _make_backfill_task(db, [insp_id])
+        with pytest.raises(PermanentTaskError):
+            await vb_module.execute_vector_backfill(db, task)
+        await db.refresh(task)
+        assert task.result["image_failed"] == 1
+        assert task.result["image_skipped"] == 0
+
+
+async def test_vector_backfill_image_mode_skips_text_and_sets_marker(
+    client, upload, monkeypatch
+):
+    """mode=image 全量图像重建：跳过文本嵌入，成功后写图像公式版本标记。"""
+    insp_id = upload().json()["id"]
+    from app.services.vector import embedding as emb_module
+
+    async def _should_not_embed_text(_text):
+        raise AssertionError("mode=image 不应调用文本嵌入")
+
+    async def _image_embs(file_paths):
+        return [[0.3, 0.4] for _ in file_paths]
+
+    async def _batch_upsert(_kind, items):
+        return len(items)
+
+    async def _get_vector(_kind, _iid):
+        return [0.3, 0.4]
+
+    markers: list[int] = []
+    monkeypatch.setattr(emb_module, "generate_text_embedding", _should_not_embed_text)
+    monkeypatch.setattr(emb_module, "generate_image_embeddings", _image_embs)
+    monkeypatch.setattr(vb_module.vector_store, "batch_upsert_vectors", _batch_upsert)
+    monkeypatch.setattr(vb_module.vector_store, "get_vector", _get_vector)
+    monkeypatch.setattr(
+        vb_module.vector_store,
+        "set_stored_image_formula_version",
+        lambda version: markers.append(version),
+    )
+
+    async with async_session() as db:
+        task = await _make_backfill_task(db, [insp_id])
+        task.result = {"inspiration_ids": [insp_id], "mode": "image"}
+        await db.commit()
+        await vb_module.execute_vector_backfill(db, task)
+        await db.refresh(task)
+
+    from app.services.vector.embedding import IMAGE_EMBEDDING_FORMULA_VERSION
+
+    assert markers == [IMAGE_EMBEDDING_FORMULA_VERSION]
+    assert task.result["image_done"] == 1
