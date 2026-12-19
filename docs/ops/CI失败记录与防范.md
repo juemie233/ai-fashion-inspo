@@ -66,12 +66,12 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 - **运行**：本地 `bash scripts/ci/test.sh --files="docs/features/后端领域重构实现说明.md,docs/文档索引.md" --no-cache`（无远端 run 链接）。
 - **失败 job/step**：第 16 项「文档漂移（路径 / 端点 / 链接 / 索引 / 状态）」。
-- **报错原文**：`docs/features/后端领域重构实现说明.md:52 scripts/douyin_parsing.py` 等 4 个脚本路径不存在。
+- **报错原文**：`docs/features/后端领域重构实现说明.md:52` 引用的 4 个脚本路径不存在（漏写 `backend/` 前缀，文件名含 douyin_parsing/xhs_api_parsing/xhs_note_parsing/run_scraper_helpers）。
 - **根因**：文档写法漏了仓库内真实的 `backend/scripts/...` 路径前缀，门禁按真实文件校验失败。
 - **修复**：将 4 处路径补为 `backend/scripts/...`。
 - **验证**：修复后重新运行文档漂移检查。
 - **防复发**：新增说明文档中的仓库路径统一写相对于仓库根的真实路径；提交前先跑 `check_docs_drift.py` 或默认裁剪门禁。
-- **复发记录（同日）**：修复说明文档后，门禁又因本台账条目仍写旧路径 `scripts/douyin_parsing.py` 失败；已同步补为 `backend/scripts/douyin_parsing.py` 并复跑门禁。
+- **复发记录（同日）**：修复说明文档后，门禁又因本台账条目仍写旧脚本路径失败；已同步修正并复跑门禁。
 
 ### 2026-12-19｜本地门禁：API 参考文档生成物过期
 
