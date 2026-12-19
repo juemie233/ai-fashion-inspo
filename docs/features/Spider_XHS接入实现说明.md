@@ -1,6 +1,6 @@
 # Spider_XHS 接入实现说明（方案 A）
 
-> **状态**：方案 A 已接入（2026-12-19，实验性）。外部 Spider_XHS 通过独立虚拟环境 + 桥接脚本 + 子进程调用；尚未提供独立前端表单，通过 API / 任务中心使用。
+> **状态**：方案 A 已接入（2026-12-19，实验性）。外部 Spider_XHS 通过独立虚拟环境 + 桥接脚本 + 子进程调用；前端入口位于「采集管理 → 采集任务 → 小红书 · Spider_XHS」通道（`SpiderXhsCard`），也可直接使用 API。
 > 真源：`backend/app/services/spider_xhs/bridge.py`、`backend/app/services/spider_xhs/importer.py`、`backend/app/services/task_runners/spider_xhs_fetch.py`、`backend/app/routers/spider_xhs.py`、`backend/scripts/spider_xhs_bridge.py`。
 
 ## 1. 为什么选方案 A

@@ -143,6 +143,7 @@ const STUBS = {
   F2ImportCard: true,
   F2LikeCard: true,
   F2TaskHistory: true,
+  SpiderXhsCard: true,
   ScraperTaskForm: true,
   ScraperTaskTable: true,
   ScraperLogViewer: true,
@@ -231,6 +232,8 @@ describe('ScraperView 编排', () => {
   })
 
   it('任务创建成功后刷新列表并启动轮询', async () => {
+    // CDP 表单只在「CDP 浏览器通道」下渲染
+    localStorage.setItem('scraper-active-channel', 'cdp')
     const wrapper = mountView()
     await flushPromises()
     mocks.refreshTasks.mockClear()
@@ -243,6 +246,24 @@ describe('ScraperView 编排', () => {
     await flushPromises()
     expect(mocks.refreshTasks).toHaveBeenCalled()
     expect(mocks.startPollIfNeeded).toHaveBeenCalled()
+  })
+
+  it('通道切换：默认抖音 f2，可切到 Spider_XHS / CDP 并持久化', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'F2ImportCard' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(false)
+
+    const tabs = wrapper.findAll('.channel-tab')
+    expect(tabs.length).toBe(3)
+    await tabs[1].trigger('click')
+    expect(wrapper.findComponent({ name: 'SpiderXhsCard' }).exists()).toBe(true)
+    expect(localStorage.getItem('scraper-active-channel')).toBe('spider')
+
+    await tabs[2].trigger('click')
+    expect(wrapper.findComponent({ name: 'ScraperTaskForm' }).exists()).toBe(true)
+    expect(localStorage.getItem('scraper-active-channel')).toBe('cdp')
   })
 
   it('离开页面时停止轮询（避免定时器泄漏）', async () => {

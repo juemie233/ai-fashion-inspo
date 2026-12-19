@@ -457,7 +457,7 @@ VITE_BACKEND_URL=http://localhost:18888  # 后端 API 地址
 >
 > 卡片另提供「获取全部历史作品」：为关注列表中的小红书博主（`xhs_followed=true`、非自动登记）创建一次性全量采集任务（`user_batch`，单个子进程串行遍历，不再受每博主 200 篇上限限制；已入库笔记跳过详情请求；单博主空号/接口异常跳过并继续）。该操作耗时较长、会持续访问小红书，界面有二次确认，且需要已安装 `xhshow`。
 >
-> **Spider_XHS 外部采集（方案 A，实验性）：** 可选接入外部 [Spider_XHS](https://github.com/cv-cat/Spider_XHS) 仓库：在外部目录准备独立 Python 3.10+ 虚拟环境（含 Node.js 20+）并安装其依赖，配置 `SPIDER_XHS_DIR` / `SPIDER_XHS_PYTHON`；后端通过 `backend/scripts/spider_xhs_bridge.py` 子进程调用，支持 note/search/user/likes/collects/comments 六种模式，媒体下载后按内容哈希与墓碑 URL 去重入库。`GET /api/spider-xhs/status` 检查就绪状态，`POST /api/spider-xhs/fetch` 创建 `spider_xhs_fetch` 异步任务（任务中心可见）。详见 [Spider_XHS接入实现说明](docs/features/Spider_XHS接入实现说明.md)。注意：外部仓库无明确 LICENSE 文件且声明仅供学习交流、禁止商业化，商用需先确认授权；当前未提供独立前端表单，先通过 HTTP API/任务中心使用。
+> **Spider_XHS 外部采集（方案 A，实验性）：** 可选接入外部 [Spider_XHS](https://github.com/cv-cat/Spider_XHS) 仓库：在外部目录准备独立 Python 3.10+ 虚拟环境（含 Node.js 20+）并安装其依赖，配置 `SPIDER_XHS_DIR` / `SPIDER_XHS_PYTHON`；后端通过 `backend/scripts/spider_xhs_bridge.py` 子进程调用，支持 note/search/user/likes/collects/comments 六种模式，媒体下载后按内容哈希与墓碑 URL 去重入库。前端入口在「采集管理 → 采集任务 → 小红书 · Spider_XHS」通道（含环境状态、Cookie 获取与采集表单）；`GET /api/spider-xhs/status` 检查就绪状态，`POST /api/spider-xhs/fetch` 创建 `spider_xhs_fetch` 异步任务（任务中心可见）。详见 [Spider_XHS接入实现说明](docs/features/Spider_XHS接入实现说明.md)。注意：外部仓库无明确 LICENSE 文件且声明仅供学习交流、禁止商业化，商用需先确认授权。
 
 ### 5. 接入 f2 抖音素材获取（可选）
 
