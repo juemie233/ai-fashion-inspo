@@ -433,6 +433,13 @@ export default function GalleryScreen() {
               testID="random-open"
             />
             <IconButton
+              name="star-outline"
+              color={theme.color.brandText}
+              onPress={() => router.push('/rate/random')}
+              accessibilityLabel="随机评分"
+              testID="random-rating-open"
+            />
+            <IconButton
               name={selectionMode ? 'close' : 'checkmark-circle-outline'}
               color={theme.color.brandText}
               onPress={enterSelection}

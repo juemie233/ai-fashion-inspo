@@ -56,6 +56,7 @@ function RootNavigator() {
         <Stack.Screen name="generate/new" options={{ ...headerOptions, title: '新建出图' }} />
         <Stack.Screen name="generate/[id]" options={{ ...headerOptions, title: '候选图' }} />
         <Stack.Screen name="scrape/f2" options={{ ...headerOptions, title: '抖音采集' }} />
+        <Stack.Screen name="rate/random" options={{ ...headerOptions, title: '随机评分' }} />
       </Stack>
     </>
   )
