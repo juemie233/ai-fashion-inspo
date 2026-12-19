@@ -33,3 +33,37 @@ test('高级搜索页：输入关键词回车触发搜索并渲染结果或空�
   ).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText('页面渲染出错')).toHaveCount(0)
 })
+
+test('高级搜索页：筛选面板展开更多筛选并收起', async ({ page }) => {
+  await page.goto('/search')
+  const panel = page.locator('.filter-panel')
+  await expect(panel).toBeVisible()
+
+  await panel.locator('.arco-collapse-item-header', { hasText: '更多筛选' }).click()
+  const more = panel.locator('.more-filters')
+  await expect(more.getByText('来源', { exact: true })).toBeVisible()
+  await expect(more.getByText('媒体', { exact: true })).toBeVisible()
+  await expect(more.getByText('分析状态', { exact: true })).toBeVisible()
+  await expect(more.getByText('评分', { exact: true })).toBeVisible()
+  await expect(more.getByText('仅看已收藏')).toBeVisible()
+
+  await panel.getByRole('button', { name: '收起' }).click()
+  await expect(panel).toBeHidden()
+  const expand = page.getByRole('button', { name: '展开筛选' })
+  await expect(expand).toBeVisible()
+  await expand.click()
+  await expect(panel).toBeVisible()
+})
+
+test('高级搜索页：结果密度可在紧凑/宽松间切换', async ({ page }) => {
+  await page.goto('/search')
+  const compact = page.getByRole('button', { name: '紧凑' })
+  const comfortable = page.getByRole('button', { name: '宽松' })
+  await expect(compact).toBeVisible()
+  await compact.click()
+  await expect(compact).toHaveClass(/arco-btn-primary/)
+  await comfortable.click()
+  await expect(comfortable).toHaveClass(/arco-btn-primary/)
+  await expect(compact).not.toHaveClass(/arco-btn-primary/)
+  await expect(page.getByText('页面渲染出错')).toHaveCount(0)
+})

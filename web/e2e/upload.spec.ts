@@ -13,7 +13,10 @@ test('上传页：拖拽区、文件选择与 URL 导入入口渲染', async ({ 
   await expect(page.getByRole('button', { name: '选择文件' })).toBeVisible()
   await expect(page.getByRole('button', { name: '导入文件夹' })).toBeVisible()
   await expect(page.getByPlaceholder('或粘贴图片 URL 导入...')).toBeVisible()
-  await expect(page.getByRole('button', { name: '导入', exact: true })).toBeDisabled()
+  const urlImport = page.getByRole('button', { name: '导入', exact: true })
+  await expect(urlImport).toBeDisabled()
+  await page.getByPlaceholder('或粘贴图片 URL 导入...').fill('https://example.com/e2e.png')
+  await expect(urlImport).toBeEnabled()
   await expect(page.getByText('页面渲染出错')).toHaveCount(0)
 })
 

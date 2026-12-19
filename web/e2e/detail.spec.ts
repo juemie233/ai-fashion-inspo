@@ -18,3 +18,10 @@ test('素材详情页：工厂素材可打开并展示来源信息与操作入�
     await deleteInspiration(request, id)
   }
 })
+
+test('素材详情页：不存在的素材 ID 显示加载失败提示且不白屏', async ({ page }) => {
+  await page.goto('/detail/e2e-no-such-inspiration-id')
+  await expect(page.getByText('加载素材详情失败')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByText('素材详情').first()).toBeVisible()
+  await expect(page.getByText('页面渲染出错')).toHaveCount(0)
+})
