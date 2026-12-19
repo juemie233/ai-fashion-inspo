@@ -318,7 +318,10 @@ export async function fetchVectorStats(): Promise<VectorStats> {
 export async function startVectorBackfill<T = unknown>(
   payload?: Record<string, unknown>,
 ): Promise<T> {
-  const { data } = await apiClient.post<T>('/admin/vector-backfill', payload)
+  const { data } =
+    payload === undefined
+      ? await apiClient.post<T>('/admin/vector-backfill')
+      : await apiClient.post<T>('/admin/vector-backfill', payload)
   return data
 }
 
