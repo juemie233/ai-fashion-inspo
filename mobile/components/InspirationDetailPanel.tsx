@@ -51,6 +51,7 @@ import { tagCategoryLabel } from '../constants/labels'
 import { successFeedback, warningFeedback } from '../utils/haptics'
 import ImageViewer from './ImageViewer'
 import VideoPlayer from './VideoPlayer'
+import VideoKeyframesSection from './VideoKeyframesSection'
 import SimilarList from './SimilarList'
 import TagEditor from './TagEditor'
 import type { Theme } from '../constants/theme'
@@ -313,7 +314,10 @@ export default function InspirationDetailPanel({
       <ScrollView contentContainerStyle={styles.content}>
         {/* 视频：内嵌播放器（封面帧 + 原生控件 + 全屏）；图片：点开全屏看图 */}
         {isVideo ? (
-          <VideoPlayer uri={getFileUrl(apiBaseUrl, detail.file_path)} posterUri={coverUri} />
+          <>
+            <VideoPlayer uri={getFileUrl(apiBaseUrl, detail.file_path)} posterUri={coverUri} />
+            <VideoKeyframesSection inspirationId={String(id)} />
+          </>
         ) : (
           <DetailImage
             uri={coverUri}
