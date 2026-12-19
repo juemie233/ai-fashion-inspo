@@ -145,14 +145,14 @@
 | `PUT` | `/api/ai/manual-upload-auto-approve` | `set_manual_upload_auto_approve` | 设置手动上传素材是否默认免审核。 |
 | `POST` | `/api/ai/quality-check` | `batch_quality_check` | 批量审核素材（默认只审核图片，视频由配置 quality_review_include_video 控制）。 |
 | `POST` | `/api/ai/quality-recheck` | `recheck_quality` | 重新审核所有已通过（approved）的可审核素材（图片 + 按配置包含视频）。 |
-| `GET` | `/api/ai/quality-stats-by-source` | `quality_stats_by_source` | 按素材来源统计审核通过率，用于发现「哪个采集源/平台质量差」。 |
-| `POST` | `/api/ai/quality-corrections` | `create_quality_correction` | 提交一次「AI 判错了」的反馈（审查 P0 误判反馈闭环）。 |
-| `GET` | `/api/ai/quality-corrections` | `list_quality_corrections` | 分页列出误判反馈（按时间倒序）。 |
-| `GET` | `/api/ai/quality-corrections/stats` | `quality_correction_stats` | 误判反馈统计：按错误类型与「原判定→纠正」方向分组。 |
-| `GET` | `/api/ai/quality-export.csv` | `export_quality_csv` | 导出质量审核结果 CSV（上限 10000 条，按审核时间倒序）。 |
-| `GET` | `/api/ai/quality-prompt-ab` | `quality_prompt_ab` | 按 prompt 指纹对比审核结果，回答「换 prompt 后通过率是不是变了」。 |
-| `GET` | `/api/ai/quality-gray` | `quality_gray` | 列出「灰区」素材供**人工优先复审**：初筛器最没把握的那批。 |
-| `GET` | `/api/ai/quality-stats` | `quality_stats` | 质量审核统计：待审核/已通过/已拒绝数量及通过率（图片 + 视频；视频按采样帧审核）。 |
+| `GET` | `/api/ai/quality-stats-by-source` | `quality_stats_by_source` | 按素材来源统计审核通过率。 |
+| `POST` | `/api/ai/quality-corrections` | `create_quality_correction` | 提交误判反馈。 |
+| `GET` | `/api/ai/quality-corrections` | `list_quality_corrections` | 分页列出误判反馈。 |
+| `GET` | `/api/ai/quality-corrections/stats` | `quality_correction_stats` | 误判反馈统计。 |
+| `GET` | `/api/ai/quality-export.csv` | `export_quality_csv` | 导出质量审核结果 CSV。 |
+| `GET` | `/api/ai/quality-prompt-ab` | `quality_prompt_ab` | 按 prompt 指纹对比审核结果。 |
+| `GET` | `/api/ai/quality-gray` | `quality_gray` | 列出灰区素材。 |
+| `GET` | `/api/ai/quality-stats` | `quality_stats` | 质量审核统计。 |
 
 ## ai_reset
 
@@ -305,10 +305,10 @@
 | 方法 | 路径 | 函数 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/favorites/views` | `favorites_views` | 收藏智能视图列表（四个固定视图 + 实时计数）。 |
-| `GET` | `/api/favorites/views/{key}` | `favorites_view_items` | 分页获取某个收藏智能视图的素材（按收藏时间倒序、id 兜底）。 |
-| `GET` | `/api/favorites/cleanup` | `favorites_cleanup` | 收藏整理工作台数据（P1，2026-11-19）。 |
-| `GET` | `/api/favorites/overview` | `favorites_overview` | 收藏中心概览：总数 / 近 7 天新增 / 未评分 / 未整理 / 最近收藏。 |
-| `GET` | `/api/favorites/history` | `favorites_history` | 最近收藏/取消事件流水（按事件时间倒序，最多 ``limit`` 条）。 |
+| `GET` | `/api/favorites/views/{key}` | `favorites_view_items` | 分页获取某个收藏智能视图的素材。 |
+| `GET` | `/api/favorites/cleanup` | `favorites_cleanup` | 收藏整理工作台数据。 |
+| `GET` | `/api/favorites/overview` | `favorites_overview` | 收藏中心概览。 |
+| `GET` | `/api/favorites/history` | `favorites_history` | 最近收藏/取消事件流水。 |
 
 ## files
 

@@ -62,6 +62,16 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-19｜本地门禁：API 参考文档生成物过期
+
+- **运行**：本地 `bash scripts/ci/test.sh --files=<后端重构改动> --no-cache`（无远端 run 链接）。
+- **失败 job/step**：第 15 项「文档生成物与代码一致（API / 数据模型 / 配置项）」。
+- **报错原文**：`过期：docs\overview\API参考.md`；`请重跑：python scripts/data/gen_docs_from_code.py`。
+- **根因**：后端重构调整了收藏中心/质量审核路由函数的文档字符串表述，生成物仍保留旧摘要。
+- **修复**：执行 `python scripts/data/gen_docs_from_code.py` 重新生成 API 参考并纳入同一后端重构提交。
+- **验证**：重新运行默认裁剪门禁，第 15 项通过（见后续门禁日志）。
+- **防复发**：修改 router 的路径/方法/摘要后，先重跑 `gen_docs_from_code.py` 再跑门禁；提交前用生成器的 `--check` 确认无过期文件。
+
 ### 2026-12-19｜本地门禁（并发）：前端重构批次被并行移动端文档断链阻塞
 
 - **运行**：本地 `bash scripts/ci/test.sh --files=<前端重构文件> --no-cache`（无远端 run 链接）。
