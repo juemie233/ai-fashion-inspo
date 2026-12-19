@@ -34,6 +34,7 @@ import ErrorState from '../../components/ui/ErrorState'
 import AppText from '../../components/ui/AppText'
 import Icon from '../../components/Icon'
 import TagFilterSheet from '../../components/TagFilterSheet'
+import SourceFilterSheet from '../../components/SourceFilterSheet'
 import { useInspirationStore, type Inspiration } from '../../hooks/useInspirations'
 import { useStyles, useTheme } from '../../hooks/useTheme'
 import {
@@ -46,6 +47,7 @@ import {
   type VectorHit,
 } from '../../services/api'
 import { sourceLabel } from '../../utils/sourceLabel'
+import { sourceFilterLabel, type SourceFilterKey } from '../../utils/sourceFilter'
 import { dominantColor } from '../../utils/dominantColor'
 import { loadSearchHistory, pushSearchHistory } from '../../utils/searchHistory'
 import { loadPopularTags, savePopularTags } from '../../utils/offlineCache'
@@ -79,6 +81,11 @@ export default function SearchScreen() {
   const [tagsLoading, setTagsLoading] = useState(false)
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [tagSheetOpen, setTagSheetOpen] = useState(false)
+  /** 来源筛选（仅关键词模式生效；语义 / 以图 / 拍照不传） */
+  const [sourceFilter, setSourceFilter] = useState<SourceFilterKey>('all')
+  const [sourceSheetOpen, setSourceSheetOpen] = useState(false)
+  /** 评分下限筛选：all / gte3（仅关键词模式生效） */
+  const [ratingFilter, setRatingFilter] = useState<'all' | 'gte3'>('all')
 
   const [results, setResults] = useState<Inspiration[]>([])
   const [total, setTotal] = useState(0)
@@ -201,6 +208,8 @@ export default function SearchScreen() {
         committedKeywordRef.current = keyword
         if (tags.length > 0) params.include_tags = tags.join(',')
         if (keyword) params.keyword = keyword
+        if (sourceFilter !== 'all') params.source_type = sourceFilter
+        if (ratingFilter === 'gte3') params.rating_min = 3
 
         const { data } = await apiClient.get<{ items: Inspiration[]; total: number }>('/search', {
           params,
@@ -226,8 +235,20 @@ export default function SearchScreen() {
         }
       }
     },
-    [searchText, selectedTags, mode],
+    [searchText, selectedTags, mode, sourceFilter, ratingFilter],
   )
+
+  /** 来源/评分筛选变化后自动按当前已提交关键词重搜（首次挂载不触发） */
+  const filterInitRef = useRef(true)
+  useEffect(() => {
+    if (filterInitRef.current) {
+      filterInitRef.current = false
+      return
+    }
+    if (!searched || mode !== 'keyword') return
+    void doSearch(1, committedKeywordRef.current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceFilter, ratingFilter])
 
   /** 图像向量检索（相册选图与拍照共用）：拿到本地图片地址后跑 `/search/vector` */
   const runImageSearch = async (uri: string) => {
@@ -467,6 +488,22 @@ export default function SearchScreen() {
           disabled={mode === 'semantic'}
           onPress={() => void doCameraSearch()}
         />
+        <Chip
+          testID="cond-source"
+          icon="funnel-outline"
+          label={sourceFilter === 'all' ? '来源' : sourceFilterLabel(sourceFilter)}
+          selected={sourceFilter !== 'all'}
+          disabled={mode === 'semantic'}
+          onPress={() => setSourceSheetOpen(true)}
+        />
+        <Chip
+          testID="cond-rating"
+          icon="star-outline"
+          label="≥3 星"
+          selected={ratingFilter === 'gte3'}
+          disabled={mode === 'semantic'}
+          onPress={() => setRatingFilter((prev) => (prev === 'gte3' ? 'all' : 'gte3'))}
+        />
         {mode === 'semantic' ? (
           <AppText variant="micro" color="textTertiary" style={styles.flex}>
             语义检索不支持标签筛选
@@ -605,6 +642,16 @@ export default function SearchScreen() {
           }
         />
       ) : null}
+
+      <SourceFilterSheet
+        visible={sourceSheetOpen}
+        value={sourceFilter}
+        onClose={() => setSourceSheetOpen(false)}
+        onPick={(key) => {
+          setSourceFilter(key)
+          setSourceSheetOpen(false)
+        }}
+      />
 
       <TagFilterSheet
         visible={tagSheetOpen}
