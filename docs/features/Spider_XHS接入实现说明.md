@@ -33,19 +33,32 @@
    git clone https://github.com/cv-cat/Spider_XHS.git C:/Users/Administrator/Desktop/Spider_XHS
    ```
 
-2. 在外部目录创建独立虚拟环境并安装依赖（同时需要 Node.js 20+，用于 Spider_XHS 的 JS 签名脚本）：
+2. 在外部目录创建独立 Python 环境并安装依赖（Python 3.10+，同时需要 Node.js 20+ 用于签名脚本）：
 
    ```bash
    cd C:/Users/Administrator/Desktop/Spider_XHS
+
+   # 方式一：venv（<dir>/.venv 可被自动探测）
    python -m venv .venv
    .venv/Scripts/python.exe -m pip install -r requirements.txt
+
+   # 方式二：使用 miniconda3 独立环境（需在 .env 显式指定 SPIDER_XHS_PYTHON）
+   conda create -y -n spider_xhs python=3.10
+   "D:/Program Files/miniconda3/envs/spider_xhs/python.exe" -m pip install -r requirements.txt
+   ```
+
+   Node 侧还要执行 `npm install` 安装 `package.json` 声明的 `crypto-js`（克隆/快照默认不含
+   `node_modules`，部分 JS 辅助脚本会 `require('crypto-js')`）：
+
+   ```bash
+   npm install
    ```
 
 3. 在项目 `backend/.env` 配置：
 
    ```bash
    SPIDER_XHS_DIR=C:/Users/Administrator/Desktop/Spider_XHS
-   # 留空自动探测 <dir>/.venv 或 <dir>/venv
+   # 留空自动探测 <dir>/.venv 或 <dir>/venv；用 conda 环境时填其 python.exe 路径
    SPIDER_XHS_PYTHON=
    SPIDER_XHS_TIMEOUT_SECONDS=600
    ```
