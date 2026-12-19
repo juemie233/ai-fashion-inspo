@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert,
+  AppState,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -146,6 +147,17 @@ export default function SettingsScreen() {
       void refreshNotifyPerm()
     }, [refreshNotifyPerm]),
   )
+
+  // 点引导行会跳到系统设置（App 进入后台），回来时 App 只是回到前台而不是切路由，
+  // useFocusEffect 不会触发 —— 必须监听 AppState 的 active 才能刷新权限（真机踩坑 Q-24）
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshNotifyPerm()
+    })
+    return () => {
+      sub.remove()
+    }
+  }, [refreshNotifyPerm])
 
   /** 刷新缓存概况（进入页面、清理后都调） */
   const refreshCacheInfo = async () => {
