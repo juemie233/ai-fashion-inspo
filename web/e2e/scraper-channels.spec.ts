@@ -99,3 +99,19 @@ test('Spider_XHS 通道选择持久化并在刷新后恢复', async ({ page }) =
   // 刷新后只挂载持久化的 Spider_XHS 通道，不额外挂载 f2
   await expect(page.locator('[data-channel="f2"]')).toHaveCount(0)
 })
+
+test('采集管理：源配置与定时采集页签可打开', async ({ page }) => {
+  await page.goto('/scraper')
+  await expect(page.getByRole('heading', { name: '采集管理' })).toBeVisible()
+
+  const topTabs = page.locator('.scraper-page > .arco-tabs .arco-tabs-tab')
+  await topTabs.filter({ hasText: '源配置' }).click()
+  await expect(page.locator('.cookie-cards')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('小红书 Cookie').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: '一键获取小红书 Cookie' }).first()).toBeVisible()
+
+  await topTabs.filter({ hasText: '定时采集' }).click()
+  await expect(page.getByText('新建定时计划')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('计划列表')).toBeVisible()
+  await expect(page.getByText('页面渲染出错')).toHaveCount(0)
+})
