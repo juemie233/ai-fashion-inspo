@@ -119,6 +119,18 @@ describe('describeAnalysisReviewError（中文错误文案）', () => {
     )
     expect(validation).toContain('请求参数校验失败')
     expect(validation).toContain('combo_key 不能为空')
+    // 对象型 detail（error + hint）同样透传，不退化成 HTTP 兜底
+    expect(
+      describeAnalysisReviewError(
+        {
+          response: {
+            status: 400,
+            data: { detail: { error: '参数不合法', hint: '请检查应用范围' } },
+          },
+        },
+        '创建应用任务失败',
+      ),
+    ).toBe('参数不合法；请检查应用范围')
   })
 
   it('无 detail 的 HTTP 错误给出中文兜底 + 状态码', () => {

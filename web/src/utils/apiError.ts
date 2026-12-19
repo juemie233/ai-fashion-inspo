@@ -24,11 +24,22 @@ function describeValidationItem(item: unknown): string {
   return msg
 }
 
+/** 把后端对象型 detail（如 {error, hint} / {error, hint, command}）收敛成可读中文。 */
+function describeDetailObject(detail: Record<string, unknown>): string {
+  const parts: string[] = []
+  for (const key of ['error', 'message', 'msg', 'detail', 'hint']) {
+    const value = detail[key]
+    if (typeof value === 'string' && value.trim()) parts.push(value.trim())
+  }
+  return [...new Set(parts)].join('；')
+}
+
 /**
  * 从未知错误中提取可展示的文案（优先后端 detail，其次 error.message）。
  *
  * 后端错误响应为 `{ "detail": "..." }`；FastAPI 422 校验错误 detail 为数组，
- * 这里收敛成「请求参数校验失败：字段：说明」的中文提示，避免把序列化数组直接抛给用户。
+ * 采集任务等业务还会返回对象型 detail（`{error, hint, command?}`）；这里统一收敛成
+ * 可读中文，避免把 `[object Object]`/英文 axios 文案直接抛给用户。
  *
  * 响应带 `X-Request-ID` 时在末尾附上请求 ID（P1-3）：用户报障贴这句，
  * 开发者即可 `grep 'req=<id>' logs/backend.log` 定位同一次请求的完整日志。
@@ -57,6 +68,10 @@ export function getApiErrorMessage(e: unknown, fallback = '操作失败'): strin
         .slice(0, 3)
         .join('；')
       return `${readable ? `请求参数校验失败：${readable}` : '请求参数校验失败'}${suffix}`
+    }
+    if (data?.detail && typeof data.detail === 'object') {
+      const readable = describeDetailObject(data.detail as Record<string, unknown>)
+      if (readable) return `${readable}${suffix}`
     }
     // axios 超时：错误里通常是英文 "timeout of 30000ms exceeded"，直接展示不友好；
     // 明确告诉用户请求超时且后台可能仍在处理，避免误以为「没有执行」。

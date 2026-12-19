@@ -17,6 +17,7 @@ export function describeAnalysisReviewError(e: unknown, fallback: string): strin
   const detail = err?.response?.data?.detail
   if (typeof detail === 'string' && detail.trim()) return getApiErrorMessage(e, fallback)
   if (Array.isArray(detail)) return getApiErrorMessage(e, fallback)
+  if (detail && typeof detail === 'object') return getApiErrorMessage(e, fallback)
   if (err?.response) {
     const status = err.response.status
     return status ? `${fallback}（HTTP ${status}），请稍后重试` : `${fallback}，请稍后重试`

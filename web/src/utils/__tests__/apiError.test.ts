@@ -64,4 +64,30 @@ describe('getApiErrorMessage', () => {
     const unknown = { response: { data: { detail: [{ foo: 'bar' }] }, headers: {} } }
     expect(getApiErrorMessage(unknown)).toBe('请求参数校验失败')
   })
+
+  it('对象型 detail（error + hint）展开为中文提示，不丢失 hint', () => {
+    const error = {
+      response: {
+        data: {
+          detail: {
+            error: 'xiaohongshu Cookie 已失效: 服务端判定未登录（success=false）',
+            hint: '请在「源配置」页重新导入 Cookie，或点击「校验」确认登录态后再创建任务',
+            command: 'chrome --remote-debugging-port=9222',
+          },
+        },
+        headers: { 'x-request-id': 'req-obj' },
+      },
+    }
+    expect(getApiErrorMessage(error, '创建失败')).toBe(
+      'xiaohongshu Cookie 已失效: 服务端判定未登录（success=false）；' +
+        '请在「源配置」页重新导入 Cookie，或点击「校验」确认登录态后再创建任务（请求ID: req-obj）',
+    )
+  })
+
+  it('对象型 detail 只有 message/msg 时也能提取，不出现 [object Object]', () => {
+    const error = {
+      response: { data: { detail: { message: '后端繁忙', msg: '请稍后重试' } }, headers: {} },
+    }
+    expect(getApiErrorMessage(error, '兜底')).toBe('后端繁忙；请稍后重试')
+  })
 })

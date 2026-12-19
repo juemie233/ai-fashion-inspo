@@ -147,6 +147,33 @@ describe('ScraperTaskForm 创建校验', () => {
     vi.useRealTimers()
   })
 
+  it('后端返回 Cookie 失效错误对象时：同时展示 error 和 hint', async () => {
+    mocks.clientPost.mockRejectedValue({
+      response: {
+        data: {
+          detail: {
+            error: 'xiaohongshu Cookie 已失效: 服务端判定未登录（success=false）',
+            hint: '请在「源配置」页重新导入 Cookie，或点击「校验」确认登录态后再创建任务',
+          },
+        },
+      },
+    })
+
+    const wrapper = mountForm()
+    await flushPromises()
+
+    await setKeywords(wrapper, ['穿搭'])
+    const createBtn = wrapper.findAll('button').find((b) => b.text().includes('开始采集'))
+    await createBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.error).toHaveBeenCalledWith(
+      'xiaohongshu Cookie 已失效: 服务端判定未登录（success=false）；' +
+        '请在「源配置」页重新导入 Cookie，或点击「校验」确认登录态后再创建任务',
+    )
+    expect(mocks.warning).not.toHaveBeenCalled()
+  })
+
   it('创建成功：emit created 并提示（父级据此刷新列表）', async () => {
     const wrapper = mountForm()
     await flushPromises()

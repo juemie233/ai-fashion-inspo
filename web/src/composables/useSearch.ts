@@ -346,8 +346,7 @@ export function useSearch() {
       item.rating = value
       Message.success(value > 0 ? `已评分 ${value} 星` : '已清除评分')
     } catch (e) {
-      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      Message.error(detail || '评分失败')
+      Message.error(getApiErrorMessage(e, '评分失败'))
     }
   }
 

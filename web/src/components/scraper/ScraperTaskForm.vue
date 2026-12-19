@@ -219,8 +219,9 @@ async function testCdp() {
       cdpStatus.value = 'fail'
       Message.warning(r.data.detail + '。请启动调试 Chrome。')
     }
-  } catch {
+  } catch (e) {
     cdpStatus.value = 'fail'
+    Message.error(getApiErrorMessage(e, 'CDP 检测失败'))
   } finally {
     cdpChecking.value = false
   }
@@ -274,12 +275,11 @@ async function createTask() {
   } catch (e) {
     // 特殊业务：后端 detail 可能是「带启动命令」的对象（Chrome 未启动时引导复制命令）
     const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-    if (typeof detail === 'object' && detail && (detail as { command?: string }).command) {
-      const d = detail as { error?: string; command: string }
-      Message.error(d.error || '创建失败')
-      setTimeout(() => copyText(d.command), 500)
-    } else {
-      Message.error(getApiErrorMessage(e, '创建失败'))
+    Message.error(getApiErrorMessage(e, '创建失败'))
+    const command =
+      typeof detail === 'object' && detail ? (detail as { command?: string }).command : undefined
+    if (command) {
+      setTimeout(() => copyText(command), 500)
     }
   } finally {
     creating.value = false
