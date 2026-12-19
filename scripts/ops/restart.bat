@@ -209,7 +209,22 @@ rem 任一服务未就绪则返回非零退出码，供自动化判断
 rem （人脸服务未部署时不要求就绪，不阻塞退出码）
 set ALL_CORE_OK=0
 if "!BACKEND_OK!!FRONTEND_OK!"=="11" set ALL_CORE_OK=1
-if !ALL_CORE_OK!==0 exit /b 1
-if !FACE_REQUIRED!==0 exit /b 0
-if "!FACE_OK!"=="1" exit /b 0
-exit /b 1
+set RESTART_EXIT=0
+if !ALL_CORE_OK!==0 set RESTART_EXIT=1
+if !RESTART_EXIT!==0 goto :restart_exit
+if !FACE_REQUIRED!==0 goto :restart_exit
+if "!FACE_OK!"=="1" goto :restart_exit
+set RESTART_EXIT=1
+
+:restart_exit
+rem 从资源管理器双击启动时保留窗口，便于查看结果；从已有终端调用不暂停。
+rem 自动化可设置 RESTART_NO_PAUSE=1 跳过等待。
+if not defined RESTART_NO_PAUSE (
+  echo %cmdcmdline% | find /i "%~0" >nul
+  if not errorlevel 1 (
+    echo.
+    echo 服务已在后台运行，按任意键关闭窗口（关闭窗口不会停止后台服务）...
+    pause >nul
+  )
+)
+exit /b !RESTART_EXIT!
