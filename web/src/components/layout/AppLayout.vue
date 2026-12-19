@@ -27,6 +27,7 @@ import {
   IconStar,
   IconMoonFill,
   IconSun,
+  IconSkin,
 } from '@arco-design/web-vue/es/icon'
 import SchemaVersionBanner from './SchemaVersionBanner.vue'
 import { useUiStore } from '@/stores/ui'
@@ -122,6 +123,7 @@ const currentSection = computed(() => (route.meta.title as string) || '工作台
           <a-menu-item key="home"><IconImage />素材库</a-menu-item>
           <a-menu-item key="upload"><IconUpload />上传素材</a-menu-item>
           <a-menu-item key="generate"><IconRobot />本地出图</a-menu-item>
+          <a-menu-item key="garments"><IconSkin />服饰鞋履</a-menu-item>
           <a-menu-item key="model-photos"><IconCamera />添加模特照片</a-menu-item>
           <a-menu-item key="search"><IconSearch />高级搜索</a-menu-item>
           <a-menu-item key="collections"><IconBookmark />收藏合集</a-menu-item>

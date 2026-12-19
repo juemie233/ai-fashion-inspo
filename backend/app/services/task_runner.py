@@ -112,6 +112,10 @@ from app.services.task_runners.vector_backfill import (
     purge_small_backfill_tasks,
 )
 from app.services.task_runners.image_gen import execute_image_gen
+from app.services.task_runners.garment_extract import (
+    create_garment_extract_task,
+    execute_garment_extract,
+)
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
 
@@ -152,6 +156,9 @@ TASK_REGISTRY: dict[str, TaskSpec] = {
     "tag_cluster_scan": TaskSpec(execute_tag_cluster_scan),
     "tag_network_analyze": TaskSpec(execute_tag_network_analyze),
     "image_gen": TaskSpec(execute_image_gen, gpu_exclusive=True),
+    # 服饰单品提取：ComfyUI Qwen-Image 2.1 重绘占显存，必须与出图/分析任务互斥；
+    # max_retries=0（单张约 30 秒，失败已写 job.error，由用户确认后重新发起）。
+    "garment_extract": TaskSpec(execute_garment_extract, gpu_exclusive=True),
     # 组合分析结果批量应用/回滚：只读写 SQLite + 登记向量回填，不直连 Ollama/GPU，
     # 允许与分析/出图等重负载任务并发；max_retries=0（避免重复应用破坏快照语义）。
     "apply_analysis": TaskSpec(execute_apply_analysis),
@@ -238,4 +245,6 @@ __all__ = [
     "flush_pending_vector_backfills",
     "purge_small_backfill_tasks",
     "execute_image_gen",
+    "create_garment_extract_task",
+    "execute_garment_extract",
 ]

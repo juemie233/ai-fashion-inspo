@@ -26,6 +26,7 @@ import SimilarSection from '@/components/inspiration/SimilarSection.vue'
 import DetailInfoPanel from '@/components/inspiration/DetailInfoPanel.vue'
 import DetailMediaPane from '@/components/inspiration/DetailMediaPane.vue'
 import DetailTrashModal from '@/components/inspiration/DetailTrashModal.vue'
+import GarmentExtractDialog from '@/components/garment/GarmentExtractDialog.vue'
 import { shortenText } from '@/utils/format'
 import { CATEGORY_LABELS } from '@/constants/tag'
 import type { PersonBrief } from '@shared/types/person'
@@ -55,6 +56,8 @@ usePageTitle(() =>
 const lightboxOpen = ref(false)
 /** 裁剪弹窗是否打开（仅图片素材显示入口） */
 const cropOpen = ref(false)
+/** 服饰单品提取弹窗（仅图片素材显示入口） */
+const garmentExtractVisible = ref(false)
 /** 图片版本号：裁剪等原地替换图片后递增，附加 ?v= 绕过浏览器缓存 */
 const fileVersion = ref('')
 /** 正在加载 */
@@ -516,6 +519,15 @@ async function onCorrectionRecorded(result: { applied: boolean }) {
           </a-button>
           <!-- 图生图（未审查权重）：一键切到 Qwen-Image 2.1 未审查版，并把本素材 ID 填进「参考素材 ID」。
                放在 browse-nav 之外——直接从搜索/标签/链接打开详情（不在浏览序列里）时也要能一键过去 -->
+          <a-button
+            v-if="detail.media_type === 'image' && !detail.deleted_at"
+            class="detail-gen-link"
+            size="mini"
+            title="把图里人物穿的单品提取成白底单品图，确认后进入服饰鞋履素材库（需已关联博主且做过 AI 分析）"
+            @click="garmentExtractVisible = true"
+          >
+            提取服饰单品
+          </a-button>
           <a-link
             v-if="detail.media_type === 'image' && !detail.deleted_at"
             class="detail-gen-link"
@@ -664,6 +676,12 @@ async function onCorrectionRecorded(result: { applied: boolean }) {
       v-model:reason="trashReason"
       :submitting="trashSubmitting"
       @confirm="confirmTrash"
+    />
+
+    <!-- 服饰单品提取弹窗（仅图片素材可用；视频由后端/弹窗给出中文提示） -->
+    <GarmentExtractDialog
+      v-model:visible="garmentExtractVisible"
+      :inspiration-id="detail?.id ?? null"
     />
 
     <!-- 图片手动裁剪弹窗（仅图片素材；确认后由后端裁剪并同步派生数据） -->

@@ -39,6 +39,8 @@ const props = withDefaults(
     hoverZoom?: boolean
     /** 显示「浏览详情」按钮：选择模式下点击卡片只能勾选，需单独提供入口跳转详情页 */
     showViewButton?: boolean
+    /** 是否显示「提取服饰单品」按钮（博主详情图片卡片） */
+    showExtract?: boolean
     /** 定位模式：这些素材 id 高亮（金色描边），列表加载后自动滚动到首个目标 */
     focusedIds?: string[]
     /** 主画廊键盘导航：启用 roving tabindex + 方向键/Home/End/F 快捷键 */
@@ -59,6 +61,7 @@ const props = withDefaults(
     showRating: true,
     hoverZoom: false,
     showViewButton: false,
+    showExtract: false,
     focusedIds: () => [],
     keyboardNav: false,
   },
@@ -70,6 +73,7 @@ const emit = defineEmits<{
   (e: 'rate', id: string, value: number): void
   (e: 'approve', id: string): void
   (e: 'toggleSelect', id: string): void
+  (e: 'extract', id: string): void
 }>()
 
 /** 网格根节点：键盘事件与焦点查询的作用域 */
@@ -242,6 +246,8 @@ watch(
             :hover-zoom="hoverZoom"
             :show-view-button="showViewButton"
             :tab-index="keyboardNav ? (activeId === item.id ? 0 : -1) : undefined"
+            :show-extract="showExtract"
+            @extract="emit('extract', item.id)"
             @delete="emit('delete', item.id)"
             @toggle-favorite="emit('toggleFavorite', item.id)"
             @rate="(v: number) => emit('rate', item.id, v)"

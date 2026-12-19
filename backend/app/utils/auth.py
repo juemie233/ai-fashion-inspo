@@ -142,6 +142,11 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     # （DELETE /api/scraper/schedules/{id} 只是删一条可重建的计划配置，
     #  与「配置修改不进清单」同口径，刻意不列入）
     ("DELETE", "/api/generate/runs/{run_id}"),
+    # 服饰单品提取候选丢弃 / 确认入库 / 单品删除：丢弃会删候选目录，删除会物理删除
+    # 独立素材库的单品行与成品图（不可恢复），与出图批次丢弃同口径鉴权。
+    ("DELETE", "/api/garments/extraction-jobs/{job_id}"),
+    ("POST", "/api/garments/extraction-jobs/{job_id}/confirm"),
+    ("DELETE", "/api/garments/{garment_id}"),
     # 合集删除：手动合集会级联删掉全部成员关系（成员清单不可恢复）
     ("DELETE", "/api/collections/{collection_id}"),
     # 合集合并：删除源合集及其成员关系

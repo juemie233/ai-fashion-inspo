@@ -28,11 +28,20 @@ import PersonInsightsCard from '@/components/person/detail/PersonInsightsCard.vu
 import PersonSimilarCard from '@/components/person/detail/PersonSimilarCard.vue'
 import PersonFaceCandidatesModal from '@/components/person/detail/PersonFaceCandidatesModal.vue'
 import PersonRandomBrowseModal from '@/components/person/detail/PersonRandomBrowseModal.vue'
+import GarmentExtractDialog from '@/components/garment/GarmentExtractDialog.vue'
 import { usePersonDetailExtras } from '@/composables/usePersonDetailExtras'
 import { usePersonRandomBrowse } from '@/composables/usePersonRandomBrowse'
 import { useWorksDownload } from '@/composables/useWorksDownload'
 
 const router = useRouter()
+
+/** 服饰单品提取弹窗：单图手动触发（候选确认后进入独立素材库） */
+const garmentExtractVisible = ref(false)
+const garmentExtractId = ref<string | null>(null)
+function openGarmentExtract(id: string) {
+  garmentExtractId.value = id
+  garmentExtractVisible.value = true
+}
 
 const {
   personId,
@@ -408,6 +417,7 @@ watch(
           @rate="handleItemRate"
           @toggle-favorite="handleItemFavorite"
           @delete-inspiration="openTrashModal"
+          @extract-garment="openGarmentExtract"
           @enter-unbind="enterUnbindMode"
           @exit-unbind="exitUnbindMode"
           @toggle-select="toggleUnbindSelect"
@@ -451,6 +461,12 @@ watch(
         />
       </template>
     </a-spin>
+
+    <!-- 提取服饰单品（单图触发；候选确认后进入独立服饰鞋履素材库） -->
+    <GarmentExtractDialog
+      v-model:visible="garmentExtractVisible"
+      :inspiration-id="garmentExtractId"
+    />
 
     <!-- 单张素材移入垃圾桶：原因选择复用素材库 TrashReasonModal -->
     <TrashReasonModal

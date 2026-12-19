@@ -27,6 +27,12 @@ const router = createRouter({
       meta: { title: '本地出图' },
     },
     {
+      path: '/garments',
+      name: 'garments',
+      component: () => import('@/views/GarmentLibraryView.vue'),
+      meta: { title: '服饰鞋履素材库' },
+    },
+    {
       path: '/collections',
       name: 'collections',
       component: () => import('@/views/CollectionsView.vue'),

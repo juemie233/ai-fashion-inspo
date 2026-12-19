@@ -37,6 +37,13 @@ RATCHET: tuple[str, ...] = (
     "app/services/task_runners/f2_import.py",
     "app/services/crop_common.py",
     "app/services/crop_scan.py",
+    # 服饰鞋履单品提取（2026-12-18）：新模块一次通过 mypy
+    "app/models/garment.py",
+    "app/schemas/garment.py",
+    "app/services/garment_service.py",
+    "app/services/garment_redraw.py",
+    "app/services/task_runners/garment_extract.py",
+    "app/routers/garments.py",
 )
 
 

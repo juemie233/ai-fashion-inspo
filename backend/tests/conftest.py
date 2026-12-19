@@ -65,6 +65,10 @@ _ALL_TABLES = [
     # 出图批次：清表隔离「姿势使用次数」等聚合口径（generation_runs 只记历史，
     # 不参与其它用例的前置依赖；候选图目录由下面 storage 清理负责）
     "generation_runs",
+    # 服饰单品提取：garment_items 引用 garment_extraction_jobs / inspirations / bloggers，
+    # 须先于它们清空（2026-12-18）
+    "garment_items",
+    "garment_extraction_jobs",
     "analysis_apply_batches",  # 组合分析批量应用批次：清表隔离快照/计数
     "task_queue",
     "pending_vector_backfills",
@@ -179,6 +183,9 @@ def clean_state(client):
         # 出图候选目录 generated/<run_id>/：generation_runs 清表后 run id 会从头复用，
         # 不一起清会让上一用例的候选图出现在新用例同 id 的批次里（seed 断言串味）
         settings.storage_root / "generated",
+        # 服饰单品提取候选与正式单品图目录（2026-12-18）
+        settings.storage_root / "garment_jobs",
+        settings.storage_root / "garments",
         # 合集导出产物（2026-11-20 P2）：token 目录按用例隔离，避免跨用例残留
         settings.storage_root / "exports",
         settings.lancedb_dir,  # 向量库（LanceDB 落盘目录，含 .text-formula-version 标记）
