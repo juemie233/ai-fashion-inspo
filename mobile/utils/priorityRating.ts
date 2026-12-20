@@ -43,16 +43,25 @@ export function withRatingApplied(
   }
 }
 
-/** 移入垃圾桶后的本地统计：图片 -1、未评 -1、覆盖率重算（返回新对象） */
+/**
+ * 移入垃圾桶后的本地统计：图片 -1、未评 -1、覆盖率重算（返回新对象）。
+ *
+ * wasRated：这张图是否已在本页点过星（rating 已 +1、未评已 -1）。
+ * 刚评完 500ms 自动换图前又被移入垃圾桶时，未评数不能减第二次（否则同一张减两次、计数偏小）。
+ */
 export function withImageRemoved(
   blogger: BloggerRatingPriorityItem,
+  wasRated = false,
 ): BloggerRatingPriorityItem {
   const imageCount = Math.max(0, blogger.image_count - 1)
-  const unratedCount = Math.max(0, blogger.unrated_count - 1)
+  const unratedCount = wasRated
+    ? blogger.unrated_count
+    : Math.max(0, blogger.unrated_count - 1)
   return {
     ...blogger,
     image_count: imageCount,
     unrated_count: unratedCount,
+    // 刚评过星的图评分时已把 rated_count +1；删除只影响分母
     coverage: imageCount > 0 ? blogger.rated_count / imageCount : 0,
   }
 }
