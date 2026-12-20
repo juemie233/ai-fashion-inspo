@@ -30,6 +30,8 @@ set FACE_BOOTSTRAP_LOG=logs\face-service-bootstrap.log
 set LOG_DIR=logs
 
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
+set RESTART_LOG=%LOG_DIR%\restart.log
+>>"%RESTART_LOG%" echo [%date% %time%] 开始一键重启（双击或终端启动）
 
 echo ==============================================
 echo   一键重启前后端 + worker + 人脸识别服务
@@ -125,10 +127,19 @@ echo.
 echo ^>^>^> [5/5] 启动 supervisor ...
 if not exist "web\node_modules" (
   echo   [X] 未检测到 web\node_modules，请先执行: cd web ^&^& npm install
-  exit /b 1
+  >>"%RESTART_LOG%" echo [%date% %time%] 失败：缺少 web\node_modules
+  set RESTART_EXIT=1
+  goto :restart_exit
 )
 python scripts\ops\start_detached.py --log "%CD%\logs\supervisor-bootstrap.log" -- python scripts\ops\supervisor.py
-echo   supervisor 日志: %LOG_DIR%\supervisor.log
+set SUPERVISOR_LAUNCH_RC=!errorlevel!
+if not "!SUPERVISOR_LAUNCH_RC!"=="0" (
+  echo   [X] 启动 supervisor 失败（退出码 !SUPERVISOR_LAUNCH_RC!），请检查 Python 与 scripts\ops\start_detached.py
+  >>"%RESTART_LOG%" echo [%date% %time%] 启动 supervisor 失败 rc=!SUPERVISOR_LAUNCH_RC!
+) else (
+  echo   supervisor 日志: %LOG_DIR%\supervisor.log
+  >>"%RESTART_LOG%" echo [%date% %time%] supervisor 启动命令已提交
+)
 
 rem ── 验证（轮询，最多 60 秒）──
 echo.
@@ -211,20 +222,17 @@ set ALL_CORE_OK=0
 if "!BACKEND_OK!!FRONTEND_OK!"=="11" set ALL_CORE_OK=1
 set RESTART_EXIT=0
 if !ALL_CORE_OK!==0 set RESTART_EXIT=1
-if !RESTART_EXIT!==0 goto :restart_exit
+if !ALL_CORE_OK!==0 goto :restart_exit
 if !FACE_REQUIRED!==0 goto :restart_exit
 if "!FACE_OK!"=="1" goto :restart_exit
 set RESTART_EXIT=1
 
 :restart_exit
-rem 从资源管理器双击启动时保留窗口，便于查看结果；从已有终端调用不暂停。
-rem 自动化可设置 RESTART_NO_PAUSE=1 跳过等待。
+>>"%RESTART_LOG%" echo [%date% %time%] 结束退出码=!RESTART_EXIT!
+rem 默认保留窗口，便于查看就绪结果或失败原因；自动化可设置 RESTART_NO_PAUSE=1 跳过等待。
 if not defined RESTART_NO_PAUSE (
-  echo %cmdcmdline% | find /i "%~0" >nul
-  if not errorlevel 1 (
-    echo.
-    echo 服务已在后台运行，按任意键关闭窗口（关闭窗口不会停止后台服务）...
-    pause >nul
-  )
+  echo.
+  echo 服务已在后台运行，按任意键关闭窗口（关闭窗口不会停止后台服务）...
+  pause >nul
 )
 exit /b !RESTART_EXIT!
