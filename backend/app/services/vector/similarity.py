@@ -229,7 +229,22 @@ async def rebuild_text_vector(db: AsyncSession, inspiration_id: str) -> bool:
     """
     if not vector_store.is_lancedb_available():
         return False
-    insp = await load_live_inspiration(db, inspiration_id)
+    # 同一会话里 Analyzer 可能已加载过 Inspiration（tags 集合在 identity map 中，
+    # 但内层 InspirationTag.tag 是 lazy="raise_on_sql" 且未预加载）。直接复用
+    # load_live_inspiration 的查询会命中 identity map 旧对象，导致
+    # build_inspiration_text 访问 t.tag.name 时抛 "not available due to lazy"。
+    # populate_existing 强制刷新对象并链式加载 tags.tag，确保批量分析完成后的
+    # 文本向量能真正重建成功。
+    result = await db.execute(
+        select(Inspiration)
+        .options(selectinload(Inspiration.tags).selectinload(InspirationTag.tag))
+        .where(
+            Inspiration.id == inspiration_id,
+            Inspiration.deleted_at.is_(None),
+        )
+        .execution_options(populate_existing=True)
+    )
+    insp = result.unique().scalar_one_or_none()
     if insp is None:
         return False
     text = build_inspiration_text(insp)

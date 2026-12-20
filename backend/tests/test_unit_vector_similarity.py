@@ -259,6 +259,33 @@ async def test_rebuild_text_vector_writes_on_success(client, monkeypatch):
         assert await sim.rebuild_text_vector(db, "rb3") is True
 
 
+async def test_rebuild_text_vector_refreshes_stale_identity_map(client, monkeypatch):
+    """同一会话已加载 Inspiration/tags 时，必须刷新链式 tag 关联，不能静默失败。"""
+    monkeypatch.setattr(sim.vector_store, "is_lancedb_available", lambda: True)
+    captured: dict[str, str] = {}
+
+    async def _embed(text):
+        captured["text"] = text
+        return [0.1, 0.2]
+
+    async def _upsert(kind, insp_id, vec):
+        return True
+
+    monkeypatch.setattr(sim, "generate_text_embedding", _embed)
+    monkeypatch.setattr(sim.vector_store, "upsert_vector", _upsert)
+
+    await _insp("rb-identity")
+    await _tag_links("rb-identity", ["针织开衫"])
+    async with async_session() as db:
+        insp = await db.get(Inspiration, "rb-identity")
+        assert insp is not None
+        # 只加载外层 tags 集合，不加载内层 InspirationTag.tag；
+        # 旧实现会命中 identity map 旧对象并在 build_inspiration_text 中抛懒加载错误
+        assert len(insp.tags) == 1
+        assert await sim.rebuild_text_vector(db, "rb-identity") is True
+    assert "针织开衫" in captured["text"]
+
+
 async def test_rebuild_text_vector_returns_false_when_embedding_fails(client, monkeypatch):
     monkeypatch.setattr(sim.vector_store, "is_lancedb_available", lambda: True)
 
