@@ -34,6 +34,62 @@ router = APIRouter(prefix="/api/tags", tags=["tags"])
 _alias_scan_lock = asyncio.Lock()
 
 
+def _int_payload(
+    payload: dict,
+    key: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+    label: str | None = None,
+) -> int:
+    """从 JSON 载荷读取并校验整数字段，非法值返回 400 而不是 500。"""
+    name = label or key
+    raw = payload.get(key, default)
+    if raw is None:
+        raw = default
+    if isinstance(raw, bool):
+        raise HTTPException(status_code=400, detail=f"{name} 必须是整数")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{name} 必须是整数") from None
+    if isinstance(raw, float) and not raw.is_integer():
+        raise HTTPException(status_code=400, detail=f"{name} 必须是整数")
+    if minimum is not None and value < minimum:
+        raise HTTPException(status_code=400, detail=f"{name} 至少为 {minimum}")
+    if maximum is not None and value > maximum:
+        raise HTTPException(status_code=400, detail=f"{name} 不能大于 {maximum}")
+    return value
+
+
+def _float_payload(
+    payload: dict,
+    key: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+    label: str | None = None,
+) -> float:
+    """从 JSON 载荷读取并校验浮点字段，非法值返回 400 而不是 500。"""
+    name = label or key
+    raw = payload.get(key, default)
+    if raw is None:
+        raw = default
+    if isinstance(raw, bool):
+        raise HTTPException(status_code=400, detail=f"{name} 必须是数字")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{name} 必须是数字") from None
+    if minimum is not None and value < minimum:
+        raise HTTPException(status_code=400, detail=f"{name} 需在 {minimum} ~ {maximum} 之间")
+    if maximum is not None and value > maximum:
+        raise HTTPException(status_code=400, detail=f"{name} 需在 {minimum} ~ {maximum} 之间")
+    return value
+
+
 @router.get("")
 async def list_tags(db: AsyncSession = Depends(get_db)) -> list[TagCategoryGroup]:
     """获取所有标签，按类别分组。"""
@@ -182,7 +238,7 @@ async def merge_tags_batch(payload: dict, db: AsyncSession = Depends(get_db)) ->
     target_id = payload.get("target_id")
     if not isinstance(sources, list) or not sources:
         raise HTTPException(status_code=400, detail="请提供 source_ids")
-    if not isinstance(target_id, int):
+    if isinstance(target_id, bool) or not isinstance(target_id, int):
         raise HTTPException(status_code=400, detail="请提供 target_id")
     if target_id in sources:
         raise HTTPException(status_code=400, detail="target_id 不能同时作为 source_ids")
@@ -193,6 +249,12 @@ async def merge_tags_batch(payload: dict, db: AsyncSession = Depends(get_db)) ->
     from sqlalchemy import select as sa_select
 
     from app.models.tag import Tag as TagModel
+
+    target_exists = (
+        await db.execute(sa_select(TagModel.id).where(TagModel.id == target_id))
+    ).scalar_one_or_none()
+    if target_exists is None:
+        raise HTTPException(status_code=404, detail="目标标签不存在")
 
     # 预查存在性：merge_tags 对「源标签不存在」是静默跳过的（它只处理关联与别名），
     # 不预查会把不存在的 id 也算成「合并成功」，结果数字不可信
@@ -222,7 +284,23 @@ async def merge_tags_batch(payload: dict, db: AsyncSession = Depends(get_db)) ->
         except Exception as exc:  # noqa: BLE001 —— 单条失败不阻塞其余
             await db.rollback()
             failed.append({"id": source_id, "reason": f"{type(exc).__name__}: {exc}"})
-    return {"merged": merged, "failed": failed}
+    from sqlalchemy import func as sa_func
+
+    from app.models.inspiration import Inspiration
+    from app.models.tag import InspirationTag
+
+    target_usage = (
+        await db.execute(
+            sa_select(sa_func.count(Inspiration.id))
+            .select_from(InspirationTag)
+            .join(Inspiration, InspirationTag.inspiration_id == Inspiration.id)
+            .where(
+                InspirationTag.tag_id == target_id,
+                Inspiration.deleted_at.is_(None),
+            )
+        )
+    ).scalar() or 0
+    return {"merged": merged, "failed": failed, "target_usage_count": target_usage}
 
 
 @router.get("/suggestions/{name}")
@@ -392,7 +470,7 @@ async def tag_history_list(
     size: int = Query(20, ge=1, le=200),
     operation: str | None = Query(
         None,
-        pattern="^(create|rename|category_change|update|move|merge|alias_add|alias_remove|batch_edit|delete)$",
+        pattern="^(create|rename|category_change|update|move|merge|alias_add|alias_remove|batch_edit|delete|color_strip)$",
     ),
     tag_id: int | None = Query(None, ge=1),
     batch_id: str | None = Query(None),
@@ -435,9 +513,14 @@ async def tag_health_scan(
     """
     from app.services.task_runner import create_tag_health_scan_task
 
-    threshold = float((payload or {}).get("duplicate_threshold", 0.75))
-    if not (0.6 <= threshold <= 0.95):
-        raise HTTPException(status_code=400, detail="duplicate_threshold 需在 0.6 ~ 0.95 之间")
+    threshold = _float_payload(
+        payload or {},
+        "duplicate_threshold",
+        0.75,
+        minimum=0.6,
+        maximum=0.95,
+        label="duplicate_threshold",
+    )
     task = await create_tag_health_scan_task(db, duplicate_threshold=threshold)
     return {"message": f"已提交健康度扫描任务 #{task.id}", "task_id": task.id}
 
@@ -492,12 +575,12 @@ async def tag_clusters_scan(
     from app.services.task_runner import create_tag_cluster_scan_task
 
     payload = payload or {}
-    threshold = float(payload.get("threshold", 0.75))
-    if not (0.6 <= threshold <= 0.95):
-        raise HTTPException(status_code=400, detail="threshold 需在 0.6 ~ 0.95 之间")
-    min_group_size = int(payload.get("min_group_size", 2))
-    if min_group_size < 2:
-        raise HTTPException(status_code=400, detail="min_group_size 至少为 2")
+    threshold = _float_payload(
+        payload, "threshold", 0.75, minimum=0.6, maximum=0.95, label="threshold"
+    )
+    min_group_size = _int_payload(
+        payload, "min_group_size", 2, minimum=2, maximum=50, label="min_group_size"
+    )
     task = await create_tag_cluster_scan_task(
         db,
         threshold=threshold,
@@ -568,12 +651,23 @@ async def tag_network_analyze(
     payload = payload or {}
     task = await create_tag_network_analyze_task(
         db,
-        limit=int(payload.get("limit", 100)),
-        min_count=int(payload.get("min_count", 2)),
+        limit=_int_payload(
+            payload, "limit", 100, minimum=2, maximum=500, label="limit"
+        ),
+        min_count=_int_payload(
+            payload, "min_count", 2, minimum=1, maximum=100, label="min_count"
+        ),
         category=payload.get("category"),
         with_communities=bool(payload.get("with_communities", True)),
         with_centrality=bool(payload.get("with_centrality", True)),
-        max_edges_per_node=int(payload.get("max_edges_per_node", 0)),
+        max_edges_per_node=_int_payload(
+            payload,
+            "max_edges_per_node",
+            0,
+            minimum=0,
+            maximum=1000,
+            label="max_edges_per_node",
+        ),
     )
     return {"message": f"已提交图分析任务 #{task.id}", "task_id": task.id}
 
@@ -606,9 +700,12 @@ async def tag_batch_edit(payload: dict, db: AsyncSession = Depends(get_db)) -> d
     from app.services.tag_batch_edit import batch_edit_tags
 
     rules = payload.get("rules") or []
-    dry_run = bool(payload.get("dry_run", True))
-    if not rules:
+    if not isinstance(rules, list) or not rules:
         raise HTTPException(status_code=400, detail="请至少提供一条规则")
+    raw_dry_run = payload.get("dry_run", True)
+    if not isinstance(raw_dry_run, bool):
+        raise HTTPException(status_code=400, detail="dry_run 必须是布尔值")
+    dry_run = raw_dry_run
     try:
         return await batch_edit_tags(db, rules, dry_run=dry_run)
     except ValueError as e:
@@ -631,8 +728,15 @@ async def tag_color_strip_dry_run(
     from app.services.tag_color_strip import dry_run_color_strip
 
     payload = payload or {}
-    category = str(payload.get("category", "item_type")).strip() or "item_type"
-    limit = int(payload.get("limit", 0) or 0)
+    raw_category = payload.get("category", "item_type")
+    if raw_category is None:
+        raw_category = "item_type"
+    if not isinstance(raw_category, str) or not raw_category.strip():
+        raise HTTPException(status_code=400, detail="category 不能为空")
+    category = raw_category.strip()
+    limit = _int_payload(
+        payload, "limit", 0, minimum=0, maximum=100000, label="limit"
+    )
     return await dry_run_color_strip(db, category=category, limit=limit)
 
 
@@ -650,8 +754,15 @@ async def tag_color_strip_apply(
     from app.services.tag_color_strip import apply_color_strip
 
     payload = payload or {}
-    category = str(payload.get("category", "item_type")).strip() or "item_type"
-    limit = int(payload.get("limit", 0) or 0)
+    raw_category = payload.get("category", "item_type")
+    if raw_category is None:
+        raw_category = "item_type"
+    if not isinstance(raw_category, str) or not raw_category.strip():
+        raise HTTPException(status_code=400, detail="category 不能为空")
+    category = raw_category.strip()
+    limit = _int_payload(
+        payload, "limit", 0, minimum=0, maximum=100000, label="limit"
+    )
     return await apply_color_strip(db, category=category, limit=limit)
 
 
@@ -678,6 +789,8 @@ async def tag_move(payload: dict, db: AsyncSession = Depends(get_db)) -> dict:
     from app.services.tag_crud import move_tags
 
     moves = payload.get("moves") or []
+    if not isinstance(moves, list):
+        raise HTTPException(status_code=400, detail="moves 必须是数组")
     moved, errors = await move_tags(db, moves)
     return {"moved": moved, "errors": errors}
 
@@ -817,7 +930,22 @@ async def tag_watchlist_keep(payload: dict, db: AsyncSession = Depends(get_db)) 
     tag_ids = payload.get("tag_ids") or []
     if not isinstance(tag_ids, list) or not tag_ids:
         raise HTTPException(status_code=400, detail="请提供 tag_ids")
-    kept = await keep_watch_tags(db, [int(i) for i in tag_ids])
+    if len(tag_ids) > 500:
+        raise HTTPException(status_code=400, detail="一次最多操作 500 个标签")
+    parsed_ids: list[int] = []
+    for raw_id in tag_ids:
+        if isinstance(raw_id, bool):
+            raise HTTPException(status_code=400, detail="tag_ids 只能包含正整数")
+        try:
+            parsed = int(raw_id)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400, detail="tag_ids 只能包含正整数"
+            ) from None
+        if parsed <= 0:
+            raise HTTPException(status_code=400, detail="tag_ids 只能包含正整数")
+        parsed_ids.append(parsed)
+    kept = await keep_watch_tags(db, parsed_ids)
     return {"kept": kept}
 
 

@@ -8,6 +8,9 @@ import { formatDateTime } from '@/utils/format'
 import { buildHistoryDiff, formatHistoryValue } from '@/utils/tagHistoryDiff'
 import { fetchHistory, rollbackHistory } from '@/api/tagAdvanced'
 import { HISTORY_OP_LABELS, type HistoryItem, type HistoryOperation } from '@/types/tagAdvanced'
+import { useTagEvents } from '@/composables/useTagEvents'
+
+const { notifyTagChanged } = useTagEvents()
 
 // ── 过滤 ──
 const operation = ref<HistoryOperation | ''>('')
@@ -70,6 +73,7 @@ function confirmRollback(item: HistoryItem) {
       try {
         const data = await rollbackHistory(item.id)
         Message.success(data.message)
+        notifyTagChanged({ type: 'batch-edited', tagIds: item.tag_ids })
         detailVisible.value = false
         loadList(page.value)
       } catch (e) {

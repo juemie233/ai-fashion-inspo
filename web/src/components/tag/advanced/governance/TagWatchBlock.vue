@@ -9,6 +9,7 @@
 import { onMounted } from 'vue'
 import { useWatchList } from '@/composables/useTagGovernance'
 import { CATEGORY_LABELS } from '@/constants/tag'
+import { formatDateTime } from '@/utils/format'
 
 const {
   days,
@@ -74,7 +75,7 @@ onMounted(load)
         </a-button>
       </a-popconfirm>
       <a-popconfirm
-        :content="`删除选中的 ${selected.length} 个标签？相关素材会少这些标签，不可恢复。`"
+        :content="`删除选中的 ${selected.length} 个标签？相关素材会少这些标签，操作会写入历史记录，可回滚。`"
         :disabled="selected.length === 0"
         @ok="doDelete"
       >
@@ -111,7 +112,7 @@ onMounted(load)
           {{ CATEGORY_LABELS[record.category] || record.category }}
         </template>
         <template #created_at="{ record }">
-          <span style="white-space: nowrap">{{ String(record.created_at).slice(0, 19) }}</span>
+          <span style="white-space: nowrap">{{ formatDateTime(record.created_at) }}</span>
         </template>
       </a-table>
       <div v-if="hasMore" class="load-more">
@@ -121,7 +122,7 @@ onMounted(load)
       </div>
       <div v-if="items.length > 0" class="hint">
         共 {{ total }} 个待确认，列表显示前 {{ items.length }} 个（截止时间
-        {{ String(cutoff).slice(0, 19) }}）
+        {{ formatDateTime(cutoff) }}）
       </div>
     </a-spin>
   </div>

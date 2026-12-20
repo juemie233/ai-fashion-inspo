@@ -202,6 +202,10 @@ def test_tag_advanced_destructive_endpoints(client, monkeypatch):
     r = client.post("/api/tags/history/1/rollback")
     assert r.status_code == 401
 
+    # 批量层级移动 / 观察名单批量确认保留同样会批量改标签字段
+    assert client.post("/api/tags/move", json={}).status_code == 401
+    assert client.post("/api/tags/watchlist/keep", json={}).status_code == 401
+
 
 def test_destructive_without_key_allows_loopback_only(client):
     """未配置 API_KEY：回环来源（本机 / TestClient 的 testclient）照常放行。"""

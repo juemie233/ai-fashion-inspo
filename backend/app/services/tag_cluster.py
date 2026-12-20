@@ -155,6 +155,9 @@ async def scan_tag_clusters(
     def _compute_pairs() -> list[tuple[int, int, float, str]]:
         """CPU 密集的候选对计算（放线程池执行，避免阻塞事件循环）。"""
         pairs: list[tuple[int, int, float, str]] = []
+        # 共现加成可以把相似度 +0.1；低于阈值的候选对也可能加成后入围，
+        # 因此开启加成时先按 threshold-0.1 预筛，加成后再按最终阈值过滤。
+        candidate_floor = max(0.0, threshold - 0.1) if use_cooccurrence_boost else threshold
         for _category, cat_tags in by_category.items():
             n = len(cat_tags)
             if n < 2:
@@ -171,13 +174,14 @@ async def scan_tag_clusters(
                         pairs.append((id_a, id_b, 1.0, "名称归一化后一致"))
                         continue
                     sim = _pair_similarity(norm_a, norm_b)
-                    if sim >= threshold:
+                    if sim >= candidate_floor:
                         pairs.append((id_a, id_b, sim, "名称相似"))
         return pairs
 
     pairs = await asyncio.to_thread(_compute_pairs)
     if use_cooccurrence_boost:
         pairs = await _cooccurrence_boost(db, pairs)
+        pairs = [p for p in pairs if p[2] >= threshold]
 
     if not pairs:
         return {
@@ -304,6 +308,8 @@ async def apply_tag_clusters(
                 await merge_tags(db, source_id, target_id, batch_id=batch_id)
                 merged += 1
             except Exception as e:  # noqa: BLE001 单组失败不阻断其余组，错误汇总返回
+                # 若异常导致会话进入失败事务，必须先回滚，否则后续组和收尾 commit 都会失败
+                await db.rollback()
                 errors.append({"group": group_label, "message": f"合并 {source_id}→{target_id} 失败: {e}"})
                 continue
 

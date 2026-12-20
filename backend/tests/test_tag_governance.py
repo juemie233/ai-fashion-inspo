@@ -51,8 +51,8 @@ def test_watchlist_only_recent_ai_low_usage(client, upload):
     import asyncio
 
     fresh = asyncio.run(_make_tag("新造风格A", days_old=1))
-    old = asyncio.run(_make_tag("老造风格B", days_old=60))
-    manual = asyncio.run(_make_tag("手动词C", source="manual", days_old=1))
+    asyncio.run(_make_tag("老造风格B", days_old=60))
+    asyncio.run(_make_tag("手动词C", source="manual", days_old=1))
     used = asyncio.run(_make_tag("被用过D", days_old=1))
     for _ in range(2):  # 用量 2 > max_usage=1
         asyncio.run(_link(used, _upload(client, upload)))
@@ -92,6 +92,22 @@ def test_watchlist_keep_removes_from_list(client):
     assert client.post("/api/tags/watchlist/keep", json={"tag_ids": [tag_id]}).json()["kept"] == 0
     # 参数缺失 → 400
     assert client.post("/api/tags/watchlist/keep", json={}).status_code == 400
+
+
+async def test_watchlist_keep_writes_rollbackable_history(client):
+    """确认保留写 update 历史，before/after 记录 source 变更，可走历史回滚。"""
+    tag_id = await _make_tag("待确认有历史F", days_old=1)
+    resp = client.post("/api/tags/watchlist/keep", json={"tag_ids": [tag_id]})
+    assert resp.status_code == 200, resp.text
+    rows = client.get("/api/tags/history").json()["items"]
+    row = next(
+        item
+        for item in rows
+        if item.get("meta") and item["meta"].get("action") == "watchlist_keep"
+    )
+    assert row["operation"] == "update"
+    assert row["before"][str(tag_id)]["source"] == "ai_generated"
+    assert row["after"][str(tag_id)]["source"] == "manual"
 
 
 def test_tag_cooccurrence_counts_alive_materials_only(client, upload):

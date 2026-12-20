@@ -110,6 +110,9 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     ("PATCH", "/api/tags/batch-category"),
     # 自动聚类应用（批量合并标签，删除源标签）
     ("POST", "/api/tags/clusters/apply"),
+    # 批量层级移动 / 观察名单批量确认保留：批量覆盖写标签字段
+    ("POST", "/api/tags/move"),
+    ("POST", "/api/tags/watchlist/keep"),
     # 标签操作历史回滚（批量写回数据）
     ("POST", "/api/tags/history/{history_id}/rollback"),
     # 分析日志批量删除

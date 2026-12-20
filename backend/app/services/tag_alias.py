@@ -95,8 +95,8 @@ async def delete_alias(db: AsyncSession, alias_id: int) -> bool:
     # 操作前快照（供操作历史与回滚）
     before_snap = await snapshot_tag(db, tag_id) or {}
     await db.delete(obj)
-    await db.commit()
-    # 记录操作历史（delete_alias 已内部提交，此处独立提交 history 行）
+    await db.flush()
+    # 操作历史与删除同事务写入，避免别名已删但历史写失败
     after_snap = await snapshot_tag(db, tag_id) or {}
     await record_history(
         db,

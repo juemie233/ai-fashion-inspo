@@ -6,13 +6,7 @@
 
 import { computed, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
-import {
-  batchDeleteTags,
-  createAlias,
-  fetchTagTrend,
-  fetchTagsGrouped,
-  mergeTags,
-} from '@/api/tags'
+import { batchDeleteTags, fetchTagTrend, fetchTagsGrouped, mergeTags } from '@/api/tags'
 import type { TagItem } from '@/api/tags'
 import {
   fetchAliasSuggestions,
@@ -27,6 +21,7 @@ import {
 } from '@/api/tagAdvanced'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { useTagEvents } from '@/composables/useTagEvents'
+import { useTagMerge } from '@/composables/useTagMerge'
 
 // 标签变更事件是模块级单例总线，四个入口共用一份引用即可
 const { notifyTagChanged } = useTagEvents()
@@ -39,6 +34,11 @@ export function useColorStrip() {
   const previewing = ref(false)
   const applying = ref(false)
   const preview = ref<ColorStripPreview | null>(null)
+
+  // 切换治理类别后，旧类别的预览统计不能再作为执行确认依据
+  watch(category, () => {
+    preview.value = null
+  })
 
   /** 预览里「会动手」的数量（重命名 + 合并） */
   const actionable = computed(() =>
@@ -60,6 +60,10 @@ export function useColorStrip() {
   }
 
   async function runApply(): Promise<boolean> {
+    if (!preview.value) {
+      Message.warning('请先预览当前类别的影响面，再执行剥离')
+      return false
+    }
     applying.value = true
     try {
       const result = await stripColorApply({ category: category.value })
@@ -144,7 +148,12 @@ export function useWatchList() {
       const ids = [...selected.value]
       const result = await keepWatchTags(ids)
       Message.success(`已确认保留 ${result.kept} 个（改为手动标签，不再进观察名单）`)
-      removeLocal(ids)
+      if (result.kept === ids.length) {
+        removeLocal(ids)
+      } else {
+        // 部分标签可能已被并发改成 manual；重拉当前页保证列表/总数准确
+        await load()
+      }
       notifyTagChanged({ type: 'updated', tagIds: ids })
       return true
     } catch (e) {
@@ -202,6 +211,7 @@ export function useAliasSuggestions() {
   const busy = ref(false)
   const pairs = ref<Pair[]>([])
   const dismissed = ref<Set<string>>(new Set())
+  const { merge: mergeAndKeepAlias } = useTagMerge()
 
   function pairKey(pair: Pair): string {
     return `${pair.tag_a.id}-${pair.tag_b.id}`
@@ -232,18 +242,18 @@ export function useAliasSuggestions() {
     dismissed.value = new Set([...dismissed.value, pairKey(pair)])
   }
 
-  /** 把 tag_b 登记为 tag_a 的别名（只影响以后打标的归一化，不动已有素材关联） */
+  /** 把 tag_b 合并进 tag_a 并保留 tag_b 旧名为别名（同时迁移素材关联）。
+   *
+   * 当前数据模型禁止别名与已有标签同名，因此“只登记别名、保留原标签”不可实现；
+   * 要保留旧名归一化，只能在删除 tag_b 的同一流程里将其关联并入 tag_a。
+   */
   async function makeAlias(pair: Pair): Promise<boolean> {
     busy.value = true
     try {
-      await createAlias(pair.tag_a.id, pair.tag_b.name)
-      Message.success(`已把「${pair.tag_b.name}」登记为「${pair.tag_a.name}」的别名`)
+      const { ok } = await mergeAndKeepAlias(pair.tag_b.id, pair.tag_a.id, pair.tag_b.name)
+      if (!ok) return false
       ignore(pair)
-      notifyTagChanged({ type: 'updated', tagIds: [pair.tag_a.id] })
       return true
-    } catch (e) {
-      Message.error(getApiErrorMessage(e, '设别名失败'))
-      return false
     } finally {
       busy.value = false
     }
@@ -407,12 +417,19 @@ export function useLongTailTags() {
             : ''),
       )
       if (result.merged > 0) {
-        // 本地移除已合并的源标签：重拉 22k 标签要 1~2 秒，且没有新增信息
-        const mergedIds = new Set(sources.map((tag) => tag.id))
-        target.usage_count = (target.usage_count ?? 0) + result.merged
+        // 只移除真正合并成功的源标签；失败项必须留在列表里供重试/排查。
+        const failedIds = new Set(result.failed.map((f) => Number(f.id)))
+        const mergedIds = new Set(sources.map((tag) => tag.id).filter((id) => !failedIds.has(id)))
+        if (result.target_usage_count != null) {
+          target.usage_count = result.target_usage_count
+        }
         allTags.value = allTags.value.filter((tag) => !mergedIds.has(tag.id))
-        selected.value = []
-        notifyTagChanged({ type: 'merged', tagIds: [...mergedIds], targetId: target.id })
+        selected.value = selected.value.filter((id) => !mergedIds.has(id))
+        notifyTagChanged({
+          type: 'merged',
+          tagIds: [...mergedIds],
+          targetId: target.id,
+        })
       }
       return result.merged > 0
     } catch (e) {

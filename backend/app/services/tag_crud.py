@@ -250,6 +250,15 @@ async def merge_tags(
     参数:
         batch_id: 操作历史批次 ID；不传时每次合并独立成批（聚类 apply 传共享批次）。
     """
+    source_tag = await db.get(Tag, source_id)
+    target_tag = await db.get(Tag, target_id)
+    if source_tag is None:
+        raise TagNotFoundError(f"源标签 {source_id} 未找到")
+    if target_tag is None:
+        raise TagNotFoundError(f"目标标签 {target_id} 未找到")
+    if source_id == target_id:
+        raise TagConflictError("不能将标签合并到自身")
+
     # 查找源标签的所有关联
     result = await db.execute(
         select(InspirationTag).where(InspirationTag.tag_id == source_id)
@@ -289,18 +298,24 @@ async def merge_tags(
                     await db.flush()
             except IntegrityError:
                 # SAVEPOINT 已回滚，重查后按「已关联」处理（跳过本条）
+                conflict_insp_id = link.inspiration_id
                 db.expunge(link)
                 existing_link = await db.execute(
-                    select(InspirationTag.id).where(
+                    select(InspirationTag.inspiration_id).where(
                         InspirationTag.inspiration_id == link.inspiration_id,
                         InspirationTag.tag_id == target_id,
                     )
                 )
                 if existing_link.scalar_one_or_none() is None:
                     raise
+                # 并发期间目标标签已被别人关联：源关联随后随源标签级联删除，
+                # 回滚时应按“重复关联”重新插回源标签，而不是移回目标关联。
+                if conflict_insp_id in merged_link_ids:
+                    merged_link_ids.remove(conflict_insp_id)
+                if conflict_insp_id not in duplicate_link_ids:
+                    duplicate_link_ids.append(conflict_insp_id)
 
-    # 删除源标签
-    source_tag = await db.get(Tag, source_id)
+    # 删除源标签（source_tag 已在入口校验并加载）
     moved_alias_ids: list[int] = []
     if source_tag:
         # 注意：Tag.aliases 关系声明了 cascade="all, delete-orphan"，
@@ -333,26 +348,7 @@ async def merge_tags(
     await db.flush()
 
     # 合并后为受影响素材重建文本向量（异步入队，由 worker 执行）
-    await _rebuild_vectors_for_tag_change(db, affected_ids)
-
-    # 先提交主事务再写审计：audit 用独立会话写库，若在未提交事务内调用，
-    # 独立会话会被本事务持有的 SQLite 写锁阻塞到 busy_timeout（30s）→ 请求超时。
-    # 与 batch_delete_tags / delete_unused_tags 的「先提交、后留痕」模式保持一致。
-    await db.commit()
-
-    # 记录审计：合并标签属破坏性批量操作（删除源标签、重定向关联），留痕便于追溯
-    await record_audit_log(
-        action="merge_tags",
-        target_type="tags",
-        count=len(affected_ids),
-        detail=f"标签 {source_id} 合并到 {target_id}",
-    )
-
-    # 清除重复扫描缓存（标签数据已变更）
-    from app.services.tag_dedupe_cache import clear_all
-    clear_all()
-
-    # 记录操作历史（merge 已内部提交，此处独立提交 history 行）
+    # 操作历史与主数据同事务写入，避免「数据已合并但历史写失败」导致无法回滚。
     after_snap = await snapshot_tags(db, [target_id])
     after_snap[source_id] = {
         "deleted": True,
@@ -372,7 +368,23 @@ async def merge_tags(
             "moved_alias_ids": moved_alias_ids,
         },
     )
+
+    # 受影响素材登记文本向量重建（内部门槛触发时会把历史与主数据一起提交）
+    await _rebuild_vectors_for_tag_change(db, affected_ids)
     await db.commit()
+
+    # 提交后再写审计：audit 用独立会话写库，未提交事务会持有 SQLite 写锁。
+    await record_audit_log(
+        action="merge_tags",
+        target_type="tags",
+        count=len(affected_ids),
+        detail=f"标签 {source_id} 合并到 {target_id}",
+    )
+
+    # 清除重复扫描缓存（标签数据已变更）
+    from app.services.tag_dedupe_cache import clear_all
+
+    clear_all()
 
 
 async def create_tag(db: AsyncSession, name: str, category: str = "free") -> Tag:
@@ -538,9 +550,19 @@ async def delete_unused_tags(db: AsyncSession) -> list[Tag]:
         delete(InspirationTag).where(InspirationTag.tag_id.in_(unused_ids))
     )
     await db.execute(delete(Tag).where(Tag.id.in_(unused_ids)))
-    await db.commit()
-
-    # 受影响素材的标签集合变了，重建其文本向量（异步入队，显式提交登记行）
+    # 操作历史与删除同事务写入，避免数据已删但历史写失败
+    after_snap = {
+        tid: {"deleted": True, "name": before_snap[tid]["name"]} for tid in before_snap
+    }
+    await record_history(
+        db,
+        operation="delete",
+        before=before_snap,
+        after=after_snap,
+        batch_id=new_batch_id("delete"),
+        meta={"deleted_links": deleted_links},
+    )
+    # 受影响素材的标签集合变了，重建其文本向量（异步入队，随事务提交）
     await _rebuild_vectors_for_tag_change(db, affected_ids)
     await db.commit()
 
@@ -554,19 +576,6 @@ async def delete_unused_tags(db: AsyncSession) -> list[Tag]:
     # 清除重复扫描缓存（标签数据已变更）
     from app.services.tag_dedupe_cache import clear_all
     clear_all()
-    # 记录操作历史（删除为破坏性操作，写快照支持回滚重建）
-    after_snap = {
-        tid: {"deleted": True, "name": before_snap[tid]["name"]} for tid in before_snap
-    }
-    await record_history(
-        db,
-        operation="delete",
-        before=before_snap,
-        after=after_snap,
-        batch_id=new_batch_id("delete"),
-        meta={"deleted_links": deleted_links},
-    )
-    await db.commit()
     return unused
 
 
@@ -589,20 +598,7 @@ async def batch_delete_tags(db: AsyncSession, tag_ids: list[int]) -> list[Tag]:
     for tag in tags:
         await db.delete(tag)
     await db.flush()
-    # 删除标签后素材标签集合变了，重建其文本向量（异步入队）
-    await _rebuild_vectors_for_tag_change(db, affected_ids)
-    await db.commit()
-    # 记录审计：批量删除标签属破坏性批量操作，留痕便于追溯
-    await record_audit_log(
-        action="batch_delete_tags",
-        target_type="tags",
-        count=len(tags),
-        detail=f"删除标签 {[t.name for t in tags]}",
-    )
-    # 清除重复扫描缓存（标签数据已变更）
-    from app.services.tag_dedupe_cache import clear_all
-    clear_all()
-    # 记录操作历史（删除为破坏性操作，写快照支持回滚重建）
+    # 操作历史与删除同事务写入，避免数据已删但历史写失败
     after_snap = {
         tid: {"deleted": True, "name": before_snap[tid]["name"]} for tid in before_snap
     }
@@ -614,7 +610,20 @@ async def batch_delete_tags(db: AsyncSession, tag_ids: list[int]) -> list[Tag]:
         batch_id=new_batch_id("delete"),
         meta={"deleted_links": deleted_links},
     )
+    # 删除标签后素材标签集合变了，重建其文本向量（异步入队，随事务提交）
+    await _rebuild_vectors_for_tag_change(db, affected_ids)
     await db.commit()
+
+    # 记录审计：批量删除标签属破坏性批量操作，留痕便于追溯
+    await record_audit_log(
+        action="batch_delete_tags",
+        target_type="tags",
+        count=len(tags),
+        detail=f"删除标签 {[t.name for t in tags]}",
+    )
+    # 清除重复扫描缓存（标签数据已变更）
+    from app.services.tag_dedupe_cache import clear_all
+    clear_all()
     return tags
 
 
@@ -649,7 +658,7 @@ async def batch_change_category(
     result = await db.execute(
         update(Tag).where(Tag.id.in_(tag_ids)).values(category=category)
     )
-    await db.commit()
+    updated = result.rowcount
 
     # 记录操作历史（随批次分组）
     if before_snap:
@@ -661,8 +670,8 @@ async def batch_change_category(
             after=after_snap,
             batch_id=new_batch_id("cat"),
         )
-        await db.commit()
-    return result.rowcount
+    await db.commit()
+    return updated
 
 
 async def batch_rename_tags(
@@ -724,10 +733,23 @@ async def batch_rename_tags(
             tag.name = rename_map[tag.id]
             renamed_tag_ids.append(tag.id)
             updated += 1
+    await db.flush()
+    # 操作历史与改名同事务写入，避免改名成功但历史写失败
+    if rename_map:
+        after_snap = {
+            tid: {**before_snap[tid], "name": rename_map[tid]} for tid in rename_map
+        }
+        await record_history(
+            db,
+            operation="rename",
+            before={tid: before_snap[tid] for tid in rename_map},
+            after=after_snap,
+            batch_id=new_batch_id("rename"),
+            meta={"find": find_str, "replace": replace_str},
+        )
     await db.commit()
 
     # 重命名后标签名变了，文本向量（基于标签名拼接）需重建，异步入队
-    # （enqueue 不内部提交，此处登记行需显式提交；素材变更已在上方 commit）
     if renamed_tag_ids:
         affected_ids = (
             await db.execute(
@@ -742,20 +764,6 @@ async def batch_rename_tags(
     if renamed_tag_ids:
         from app.services.tag_dedupe_cache import clear_all
         clear_all()
-    # 记录操作历史（批量查找替换重命名，随批次分组）
-    if rename_map:
-        after_snap = {
-            tid: {**before_snap[tid], "name": rename_map[tid]} for tid in rename_map
-        }
-        await record_history(
-            db,
-            operation="rename",
-            before={tid: before_snap[tid] for tid in rename_map},
-            after=after_snap,
-            batch_id=new_batch_id("rename"),
-            meta={"find": find_str, "replace": replace_str},
-        )
-        await db.commit()
     return updated
 
 
@@ -827,10 +835,16 @@ async def move_tags(
     返回:
         (移动成功数, 错误列表 [{"tag_id", "message"}])
     """
-    if not moves:
+    if not isinstance(moves, list) or not moves:
         return 0, [{"tag_id": None, "message": "未提供移动项"}]
 
-    tag_ids = [m["tag_id"] for m in moves]
+    tag_ids = [
+        m["tag_id"]
+        for m in moves
+        if isinstance(m, dict)
+        and isinstance(m.get("tag_id"), int)
+        and not isinstance(m.get("tag_id"), bool)
+    ]
     result = await db.execute(select(Tag).where(Tag.id.in_(tag_ids)))
     tag_map = {t.id: t for t in result.scalars().all()}
 
@@ -845,8 +859,17 @@ async def move_tags(
     valid: list[dict] = []
     errors: list[dict] = []
     for m in moves:
-        tid = m["tag_id"]
+        if not isinstance(m, dict):
+            errors.append({"tag_id": None, "message": "移动项必须是对象"})
+            continue
+        tid = m.get("tag_id")
         pid = m.get("parent_id")
+        if isinstance(tid, bool) or not isinstance(tid, int):
+            errors.append({"tag_id": tid, "message": "tag_id 非法"})
+            continue
+        if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int)):
+            errors.append({"tag_id": tid, "message": "parent_id 非法"})
+            continue
         if tid not in tag_map:
             errors.append({"tag_id": tid, "message": "标签不存在"})
             continue

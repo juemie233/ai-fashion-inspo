@@ -8,7 +8,8 @@
   标签数、预计重指向的关联行数、预计新增的颜色关联行数与「旧名→新名」样例；
 - ``apply_color_strip``：单事务执行——剥离颜色前缀重命名；剥离后为空名跳过；
   新名与已有标签撞名时合并（关联行重指向、同素材双关联去重）；重命名/合并
-  涉及的素材补建对应颜色标签的关联（去重，source=ai_generated）。
+  涉及的素材补建对应颜色标签的关联（去重，source=ai_generated）；整批写一条
+  color_strip 操作历史（含关联/别名/颜色关联明细），可在历史记录整批回滚。
 
 颜色前缀词表来自 color 类别标签名（长词优先匹配，如「米白色」先于「白色」），
 与 AI 打标保存器（ai_tag_saver）把 items[].color 归入 color 类别的口径一致。
@@ -19,7 +20,7 @@
 
 import logging
 
-from sqlalchemy import delete, func, literal, select
+from sqlalchemy import delete, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -376,34 +377,41 @@ async def dry_run_color_strip(
     }
 
 
-async def _merge_into(db: AsyncSession, source: Tag, target_id: int) -> int:
+async def _merge_into(db: AsyncSession, source: Tag, target_id: int) -> dict:
     """把源标签合并进目标标签（单事务版，不提交）：重指向关联、搬迁别名、删源标签。
 
-    返回实际重指向的关联行数（同素材双关联直接删除，不计入）。
+    返回合并明细（重指向数、关联/别名 ID），供颜色剥离整批回滚精确恢复。
     """
+    source_link_ids = list(
+        (
+            await db.execute(
+                select(InspirationTag.inspiration_id).where(
+                    InspirationTag.tag_id == source.id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    target_link_ids = set(
+        (
+            await db.execute(
+                select(InspirationTag.inspiration_id).where(
+                    InspirationTag.tag_id == target_id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    merged_link_ids = [iid for iid in source_link_ids if iid not in target_link_ids]
+    duplicate_link_ids = [iid for iid in source_link_ids if iid in target_link_ids]
+
     # 批量重指向：INSERT ... SELECT ... ON CONFLICT DO NOTHING + DELETE 源关联。
     # 逐行 flush/SAVEPOINT 在 10 万+ 关联的实际库上会跑数分钟；整表 SQL 一次完成，
     # 同素材双关联保留目标行、删除源行，语义与逐行版一致。
-    source_count = (
-        await db.execute(
-            select(func.count())
-            .select_from(InspirationTag)
-            .where(InspirationTag.tag_id == source.id)
-        )
-    ).scalar() or 0
-    target_inspirations = select(InspirationTag.inspiration_id).where(
-        InspirationTag.tag_id == target_id
-    )
-    duplicate_count = (
-        await db.execute(
-            select(func.count())
-            .select_from(InspirationTag)
-            .where(
-                InspirationTag.tag_id == source.id,
-                InspirationTag.inspiration_id.in_(target_inspirations),
-            )
-        )
-    ).scalar() or 0
+    source_count = len(source_link_ids)
+    duplicate_count = len(duplicate_link_ids)
     if source_count:
         await db.execute(
             sqlite_insert(InspirationTag)
@@ -429,24 +437,36 @@ async def _merge_into(db: AsyncSession, source: Tag, target_id: int) -> int:
         (await db.execute(select(TagAlias.alias).where(TagAlias.tag_id == target_id))).scalars().all()
     )
     source_aliases = (await db.execute(select(TagAlias).where(TagAlias.tag_id == source.id))).scalars().all()
+    moved_alias_ids: list[int] = []
     for alias in source_aliases:
         if alias.alias in target_alias_set:
             await db.delete(alias)
         else:
             alias.tag_id = target_id
+            moved_alias_ids.append(alias.id)
             target_alias_set.add(alias.alias)
     await db.flush()
 
     await db.delete(source)
     await db.flush()
-    return repointed
+    return {
+        "source_tag_id": source.id,
+        "target_tag_id": target_id,
+        "repointed": repointed,
+        "merged_link_ids": merged_link_ids,
+        "duplicate_link_ids": duplicate_link_ids,
+        "moved_alias_ids": moved_alias_ids,
+    }
 
 
-async def _ensure_color_links(db: AsyncSession, plans: list[dict], link_map: dict[int, list[str]]) -> int:
-    """为重命名/合并源的关联素材补建颜色标签关联（去重），返回新增关联行数。
+async def _ensure_color_links(
+    db: AsyncSession, plans: list[dict], link_map: dict[int, list[str]]
+) -> dict:
+    """为重命名/合并源的关联素材补建颜色标签关联（去重）。
 
     颜色标签不存在时创建（复用 get_or_create_tag 的别名归一化与竞态处理），
     新关联 source=ai_generated、置信度与 ai_tag_saver 的颜色落库口径一致。
+    返回新增行数、触及/新建的颜色标签与新增关联明细，供整批回滚精确撤销。
     """
     from app.services.tag_crud import get_or_create_tag
 
@@ -457,12 +477,30 @@ async def _ensure_color_links(db: AsyncSession, plans: list[dict], link_map: dic
             continue
         pairs.setdefault(p["color"], set()).update(link_map.get(p["tag"].id, []))
     if not pairs:
-        return 0
+        return {
+            "added": 0,
+            "color_tag_ids": [],
+            "created_tag_ids": [],
+            "added_pairs": [],
+        }
 
     color_tag_ids: dict[str, int] = {}
+    # 取调用前全部 color 标签 ID，避免别名归一化把已有颜色标签误判为本次新建
+    existing_ids = set(
+        (
+            await db.execute(
+                select(Tag.id).where(Tag.category == "color")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    created_tag_ids: list[int] = []
     for name in pairs:
         tag = await get_or_create_tag(db, name, "color", _COLOR_LINK_SOURCE)
         color_tag_ids[name] = tag.id
+        if tag.id not in existing_ids:
+            created_tag_ids.append(tag.id)
 
     # 一次查出已存在的颜色关联（避免逐条判重）
     all_ids = [iid for ids in pairs.values() for iid in ids]
@@ -494,7 +532,12 @@ async def _ensure_color_links(db: AsyncSession, plans: list[dict], link_map: dic
                 }
             )
     if not new_rows:
-        return 0
+        return {
+            "added": 0,
+            "color_tag_ids": sorted(set(color_tag_ids.values())),
+            "created_tag_ids": sorted(set(created_tag_ids)),
+            "added_pairs": [],
+        }
     # 批量 INSERT OR IGNORE（每批 200 行，避免 SQLite 变量上限与逐行 flush 开销）；
     # 同一批内/并发重复的 (素材, 颜色标签) 由唯一约束忽略。
     added = 0
@@ -506,7 +549,15 @@ async def _ensure_color_links(db: AsyncSession, plans: list[dict], link_map: dic
         )
         added += result.rowcount if result.rowcount and result.rowcount > 0 else 0
     await db.flush()
-    return added
+    return {
+        "added": added,
+        "color_tag_ids": sorted(set(color_tag_ids.values())),
+        "created_tag_ids": sorted(set(created_tag_ids)),
+        "added_pairs": [
+            {"inspiration_id": row["inspiration_id"], "tag_id": row["tag_id"]}
+            for row in new_rows
+        ],
+    }
 
 
 async def apply_color_strip(
@@ -522,7 +573,8 @@ async def apply_color_strip(
     - 剥离后名称为空的标签跳过（不产生空名标签）；
     - 新名与已有标签撞名 → 合并（关联行重指向 + 同素材双关联去重 + 别名搬迁）；
     - 重命名/合并涉及的素材补建对应颜色标签的关联（去重，source=ai_generated）；
-    - 写操作历史（rename/merge 两类，共享同一批次）与审计日志。
+    - 写一条整批可回滚的 color_strip 操作历史（含合并关联明细、颜色标签/关联新增明细）
+      与审计日志。
 
     返回:
         {"category", "total_scanned", "renamed", "merged", "skipped",
@@ -554,9 +606,40 @@ async def apply_color_strip(
             "batch_id": None,
         }
 
+    # 本批会触及的颜色标签也要进快照：回滚时需要确认颜色标签的链接数未再变化。
+    plan_colors = {
+        p["color"]
+        for p in plans
+        if p["action"] != "skip" and p.get("color")
+    }
+    from app.utils.tag_normalizer import normalize_tag_name_async
+
+    canonical_colors = {
+        (await normalize_tag_name_async(db, name)).strip()
+        for name in plan_colors
+        if name
+    }
+    canonical_colors.discard("")
+    existing_color_ids = (
+        list(
+            (
+                await db.execute(
+                    select(Tag.id).where(
+                        Tag.category == "color", Tag.name.in_(canonical_colors)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if canonical_colors
+        else []
+    )
+
     # 操作前快照（供操作历史与回滚）
     snap_ids = [p["tag"].id for p in rename_plans + merge_plans]
     snap_ids += [p["target_id"] for p in merge_plans]
+    snap_ids += existing_color_ids
     before_snap = await snapshot_tags(db, list(set(snap_ids)))
 
     # 合并前先缓存改名/合并源标签的关联素材（合并源随后被删除，无法事后反查），
@@ -571,8 +654,11 @@ async def apply_color_strip(
     # 1) 先合并：合并会删除源标签并释放其名称，
     #    避免改名先落库时与尚未删除的合并源旧名触发唯一约束冲突
     links_repointed = 0
+    merge_details: list[dict] = []
     for p in merge_plans:
-        links_repointed += await _merge_into(db, p["tag"], p["target_id"])
+        detail = await _merge_into(db, p["tag"], p["target_id"])
+        links_repointed += detail["repointed"]
+        merge_details.append(detail)
 
     # 2) 再改名（合并源已删除，目标名已腾空）
     for p in rename_plans:
@@ -580,57 +666,44 @@ async def apply_color_strip(
     await db.flush()
 
     # 3) 补建颜色关联（去重，source=ai_generated）
-    color_links_added = await _ensure_color_links(db, plans, link_map)
+    color_info = await _ensure_color_links(db, plans, link_map)
+    color_links_added = color_info["added"]
 
-    # 4) 受影响素材的标签集合/名称变了，登记文本向量重建（攒批，随事务落库）
+    # 4) 生成操作后快照并写整批历史（与主数据同一事务，避免历史/数据分裂）
+    after_ids = [p["tag"].id for p in rename_plans]
+    after_ids += [p["target_id"] for p in merge_plans]
+    after_ids += existing_color_ids
+    after_ids += color_info["created_tag_ids"]
+    after_snap = await snapshot_tags(db, list(set(after_ids)))
+    for p in merge_plans:
+        after_snap[p["tag"].id] = {
+            "deleted": True,
+            "name": before_snap.get(p["tag"].id, {}).get("name", ""),
+        }
+    await record_history(
+        db,
+        operation="color_strip",
+        before=before_snap,
+        after=after_snap,
+        batch_id=batch_id,
+        meta={
+            "origin": "color_strip",
+            "category": category,
+            "renames": [p["tag"].id for p in rename_plans],
+            "merges": merge_details,
+            "created_color_tag_ids": color_info["created_tag_ids"],
+            "color_tag_ids": color_info["color_tag_ids"],
+            "color_links_added": color_info["added_pairs"],
+        },
+    )
+
+    # 5) 受影响素材的标签集合/名称变了，登记文本向量重建（攒批，随事务落库）
     if affected_ids:
         from app.services.tag_crud import _rebuild_vectors_for_tag_change
 
         await _rebuild_vectors_for_tag_change(db, list(set(affected_ids)))
 
     await db.commit()
-
-    # 5) 操作历史（改名 + 合并两类，共享批次，随调用方事务落库）
-    if rename_plans:
-        rename_before = {p["tag"].id: before_snap[p["tag"].id] for p in rename_plans}
-        rename_after = {}
-        for p in rename_plans:
-            rename_after[p["tag"].id] = {
-                **before_snap[p["tag"].id],
-                "name": p["new"],
-            }
-        await record_history(
-            db,
-            operation="rename",
-            before=rename_before,
-            after=rename_after,
-            batch_id=batch_id,
-            meta={"origin": "color_strip", "find": "颜色前缀", "replace": ""},
-        )
-        await db.commit()
-    if merge_plans:
-        merge_after: dict[int, dict] = {
-            p["target_id"]: before_snap.get(p["target_id"], {}) for p in merge_plans
-        }
-        for p in merge_plans:
-            merge_after[p["tag"].id] = {
-                "deleted": True,
-                "name": before_snap.get(p["tag"].id, {}).get("name", ""),
-            }
-        await record_history(
-            db,
-            operation="merge",
-            before=before_snap,
-            after=merge_after,
-            batch_id=batch_id,
-            meta={
-                "origin": "color_strip",
-                "merged": [
-                    {"source_tag_id": p["tag"].id, "target_tag_id": p["target_id"]} for p in merge_plans
-                ],
-            },
-        )
-        await db.commit()
 
     # 6) 审计留痕 + 清除重复扫描缓存（标签数据已变更）
     from app.services.audit_service import record_audit_log

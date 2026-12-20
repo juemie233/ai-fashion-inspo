@@ -335,3 +335,31 @@ async def test_network_cancel(client, upload):
     async with async_session() as db:
         task = await db.get(TaskQueue, task_id)
         assert task.status == "cancelled"
+
+
+async def test_network_execute_stops_when_paused_before_run(client, upload):
+    """执行器在暂停状态下不覆盖状态：analyze 返回 None，任务保持 paused 等待恢复。"""
+    _create_tag(client, "JK制服", "style")
+    _create_tag(client, "百褶裙", "item_type")
+    for _ in range(2):
+        insp_id = upload().json()["id"]
+        _link(client, insp_id, ["JK制服", "百褶裙"])
+
+    r = client.post("/api/tags/network/analyze")
+    assert r.status_code == 200
+    task_id = r.json()["task_id"]
+    async with async_session() as db:
+        task = await db.get(TaskQueue, task_id)
+        task.status = "running"
+        await db.commit()
+    assert client.post(f"/api/tasks/{task_id}/pause").status_code == 200
+
+    async with async_session() as db:
+        task = await db.get(TaskQueue, task_id)
+        await execute_tag_network_analyze(db, task)
+
+    async with async_session() as db:
+        task = await db.get(TaskQueue, task_id)
+        assert task.status == "paused"
+        assert task.result is not None
+        assert "nodes" not in task.result

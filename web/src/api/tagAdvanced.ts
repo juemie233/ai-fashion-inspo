@@ -97,7 +97,10 @@ export async function analyzeNetwork(
 
 /** 批量高级编辑（dry_run=true 预览；false 执行） */
 export async function batchEditTags(body: { dry_run: boolean; rules: BatchEditRule[] }) {
-  const { data } = await apiClient.post<BatchEditResult>('/tags/batch-edit', body)
+  const { data } = await apiClient.post<BatchEditResult>('/tags/batch-edit', body, {
+    // 全库规则 + 预览/执行可能超过 30 秒默认超时，避免服务端已执行而前端误报失败
+    timeout: 120000,
+  })
   return data
 }
 
@@ -233,7 +236,9 @@ export interface ColorStripPreview extends ColorStripSummary {
 export async function stripColorDryRun(
   body: { category?: string; limit?: number } = {},
 ): Promise<ColorStripPreview> {
-  const { data } = await apiClient.post<ColorStripPreview>('/tags/color-strip/dry-run', body)
+  const { data } = await apiClient.post<ColorStripPreview>('/tags/color-strip/dry-run', body, {
+    timeout: 120000,
+  })
   return data
 }
 
@@ -244,6 +249,7 @@ export async function stripColorApply(
   const { data } = await apiClient.post<ColorStripSummary & { batch_id: string }>(
     '/tags/color-strip/apply',
     body,
+    { timeout: 120000 },
   )
   return data
 }
@@ -340,10 +346,15 @@ export async function fetchAliasSuggestions(
 export async function mergeTagsBatch(
   sourceIds: number[],
   targetId: number,
-): Promise<{ merged: number; failed: Array<{ id: number; reason: string }> }> {
+): Promise<{
+  merged: number
+  failed: Array<{ id: number; reason: string }>
+  target_usage_count?: number
+}> {
   const { data } = await apiClient.post<{
     merged: number
     failed: Array<{ id: number; reason: string }>
-  }>('/tags/merge-batch', { source_ids: sourceIds, target_id: targetId })
+    target_usage_count?: number
+  }>('/tags/merge-batch', { source_ids: sourceIds, target_id: targetId }, { timeout: 120000 })
   return data
 }

@@ -5,10 +5,12 @@ import { computed, ref, watch } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { batchEditTags } from '@/api/tagAdvanced'
+import { useTagEvents } from '@/composables/useTagEvents'
 import TagRuleForm from './TagRuleForm.vue'
 import type { BatchEditPreviewItem, BatchEditResult, BatchEditRule } from '@/types/tagAdvanced'
 
 const visible = defineModel<boolean>('visible', { required: true })
+const { notifyTagChanged } = useTagEvents()
 
 const props = defineProps<{
   initialTagIds?: number[]
@@ -23,15 +25,49 @@ function emptyRule(): BatchEditRule {
 }
 
 function addRule() {
+  invalidatePreview()
   rules.value.push(emptyRule())
 }
 
 function removeRule(index: number) {
+  invalidatePreview()
   rules.value.splice(index, 1)
 }
 
 function onRuleChange(index: number, rule: BatchEditRule) {
+  invalidatePreview()
   rules.value[index] = rule
+}
+
+/** 规则/范围变化后旧预览立即作废，防止确认框显示旧数量而执行新规则 */
+function invalidatePreview() {
+  preview.value = []
+  previewResult.value = null
+}
+
+/** 选择“指定标签/类别/来源/关键词”但尚未填值：禁止拿旧预览或空范围执行 */
+function hasIncompleteScope(rule: BatchEditRule): boolean {
+  const scope = rule.scope
+  if (!scope) return false
+  const keys = Object.keys(scope)
+  if (keys.length === 0) return false
+  if ('tag_ids' in scope) return !scope.tag_ids?.length
+  if ('category' in scope) return !String(scope.category ?? '').trim()
+  if ('source' in scope) return !String(scope.source ?? '').trim()
+  if ('search' in scope) return !String(scope.search ?? '').trim()
+  return false
+}
+
+function checkRulesReady(): boolean {
+  if (!rules.value.length) {
+    Message.warning('请先添加规则')
+    return false
+  }
+  if (rules.value.some(hasIncompleteScope)) {
+    Message.warning('请补全每条规则的作用范围，或选择「全部标签」后再操作')
+    return false
+  }
+  return true
 }
 
 // ── 打开时按初始范围预填首条规则 ──
@@ -63,10 +99,7 @@ const executing = ref(false)
 const ACTION_LABELS: Record<string, string> = { rename: '改名', merge: '合并', skip: '跳过' }
 
 async function runPreview() {
-  if (!rules.value.length) {
-    Message.warning('请先添加规则')
-    return
-  }
+  if (!checkRulesReady()) return
   previewing.value = true
   try {
     const data = await batchEditTags({ dry_run: true, rules: rules.value })
@@ -87,6 +120,7 @@ function confirmExecute() {
     Message.warning('请先预览确认影响范围')
     return
   }
+  if (!checkRulesReady()) return
   const s = previewResult.value.summary
   Modal.confirm({
     title: '确认执行',
@@ -109,6 +143,10 @@ function confirmExecute() {
               (data.batch_id ? `（批次 ${data.batch_id}）` : ''),
           )
         }
+        notifyTagChanged({
+          type: 'batch-edited',
+          tagIds: preview.value.map((item) => item.tag_id),
+        })
         preview.value = []
         previewResult.value = null
         rules.value = []
@@ -126,6 +164,13 @@ const summaryText = computed(() => {
   const s = previewResult.value?.summary
   if (!s) return ''
   return `改名 ${s.renamed} · 合并 ${s.merged} · 跳过 ${s.skipped}`
+})
+
+const previewTitle = computed(() => {
+  const total = previewResult.value?.preview_total ?? preview.value.length
+  return total > preview.value.length
+    ? `影响预览（前 ${preview.value.length} / 共 ${total} 条）`
+    : `影响预览（${preview.value.length} 条）`
 })
 </script>
 
@@ -148,7 +193,7 @@ const summaryText = computed(() => {
       <!-- 预览结果 -->
       <div v-if="preview.length || previewing" class="preview-area">
         <div class="preview-head">
-          <span>影响预览（{{ preview.length }} 条）</span>
+          <span>{{ previewTitle }}</span>
           <span v-if="summaryText" class="summary-text">{{ summaryText }}</span>
         </div>
         <a-spin :loading="previewing">

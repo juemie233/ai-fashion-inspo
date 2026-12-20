@@ -15,6 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.inspiration import Inspiration
 from app.models.tag import Tag, InspirationTag
 from app.services.tag_crud import _alive_tag_links_subquery, _similarity
+from app.services.tag_history_service import (
+    new_batch_id,
+    record_history,
+    snapshot_tags,
+)
 
 
 async def get_all_tags_grouped(db: AsyncSession) -> dict[str, list[dict]]:
@@ -277,10 +282,17 @@ async def get_tag_tree_children(
     result = await db.execute(query.offset((page - 1) * size).limit(size))
     rows = result.all()
 
-    # 本层节点是否还有子节点（一次性查出所有非空 parent_id）
+    # 本层节点是否还有子节点：只查当前分页节点，避免每次懒加载都扫描全表 parent_id
+    page_ids = [row[0].id for row in rows]
     parent_ids = set(
-        (await db.execute(select(Tag.parent_id).where(Tag.parent_id.isnot(None)))).scalars().all()
-    )
+        (
+            await db.execute(
+                select(Tag.parent_id).where(Tag.parent_id.in_(page_ids))
+            )
+        )
+        .scalars()
+        .all()
+    ) if page_ids else set()
     return {
         "items": [
             {
@@ -503,12 +515,50 @@ async def keep_watch_tags(db: AsyncSession, tag_ids: list[int]) -> int:
     """
     if not tag_ids:
         return 0
-    result = await db.execute(select(Tag).where(Tag.id.in_(tag_ids), Tag.source == "ai_generated"))
-    tags = result.scalars().all()
+    ids = list(dict.fromkeys(tag_ids))
+    tags: list[Tag] = []
+    for chunk in _chunked(ids):
+        result = await db.execute(
+            select(Tag).where(
+                Tag.id.in_(chunk),
+                Tag.source == "ai_generated",
+            )
+        )
+        tags.extend(result.scalars().all())
+    if not tags:
+        return 0
+
+    tag_ids_changed = [tag.id for tag in tags]
+    before_snap = await snapshot_tags(db, tag_ids_changed)
     for tag in tags:
         tag.source = "manual"
         # 不动「最后修改时间」：updated_at 是聚类/别名扫描缓存的 key，改 source 不影响
         # 名称与相似度，却会让 30 秒的重算白跑一遍（观察名单里连续点保留尤其明显）
         tag.updated_at = Tag.updated_at
+    await db.flush()
+    after_snap = await snapshot_tags(db, tag_ids_changed)
+    # 确认保留同样写操作历史，保证 source 变更可追溯/可回滚
+    await record_history(
+        db,
+        operation="update",
+        before=before_snap,
+        after=after_snap,
+        batch_id=new_batch_id("watchlist"),
+        meta={"action": "watchlist_keep"},
+    )
     await db.commit()
+    from app.services.audit_service import record_audit_log
+
+    await record_audit_log(
+        action="watchlist_keep",
+        target_type="tags",
+        count=len(tags),
+        detail=f"观察名单确认保留: {[tag.name for tag in tags]}",
+    )
     return len(tags)
+
+
+def _chunked(values: list[int], size: int = 500):
+    """按 SQLite IN 参数上限切分列表。"""
+    for i in range(0, len(values), size):
+        yield values[i : i + size]

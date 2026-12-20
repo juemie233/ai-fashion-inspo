@@ -17,15 +17,18 @@
 """
 
 import json
+import logging
 import uuid
 from datetime import datetime, UTC
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.tag import InspirationTag, Tag, TagAlias
 from app.models.tag_history import TagHistory
 from app.utils.time import format_utc
+
+logger = logging.getLogger(__name__)
 
 # 冲突检测/回滚需要比较的「可编辑」字段（不含派生计数）
 _EDITABLE_FIELDS = (
@@ -50,6 +53,7 @@ _OP_LABELS = {
     "batch_edit": "批量编辑",
     "delete": "删除标签",
     "update": "更新标签",
+    "color_strip": "颜色剥离",
 }
 
 
@@ -63,6 +67,12 @@ class TagHistoryRollbackError(Exception):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+def _chunks(values, size: int = 500):
+    """按 SQLite 参数上限切分 IN 查询列表。"""
+    for i in range(0, len(values), size):
+        yield values[i : i + size]
 
 
 def new_batch_id(prefix: str = "b") -> str:
@@ -144,7 +154,7 @@ async def record_history(
 
     参数:
         operation: 操作类型（create/rename/category_change/update/move/merge/
-            alias_add/alias_remove/batch_edit/delete）
+            alias_add/alias_remove/batch_edit/delete/color_strip）
         before: 操作前快照 {tag_id: snapshot}
         after: 操作后快照 {tag_id: snapshot}；被删除的标签用
             {"deleted": True, "name": ...} 表示
@@ -236,6 +246,45 @@ def _diff_fields(before_snap: dict, after_snap: dict) -> list[str]:
     return [f for f in _EDITABLE_FIELDS if before_snap.get(f) != after_snap.get(f)]
 
 
+async def _check_color_strip_conflicts(
+    db: AsyncSession, before: dict, after: dict
+) -> None:
+    """颜色剥离整批回滚的严格冲突检测。
+
+    颜色剥离会同时改标签名、合并标签、补建颜色标签与关联；只要任一受影响
+    标签（含颜色标签）在操作后又被改过，就不能安全整批回滚。
+    """
+    conflicts: list[str] = []
+    for tid_str, after_snap in after.items():
+        tid = int(tid_str)
+        cur = await snapshot_tag(db, tid)
+        if after_snap.get("deleted"):
+            if cur is not None:
+                conflicts.append(
+                    f"标签「{after_snap.get('name', tid)}」在颜色剥离后又被重新创建"
+                )
+            continue
+        if cur is None:
+            conflicts.append(f"标签「{after_snap.get('name', tid)}」已不存在")
+            continue
+        diffs: list[str] = []
+        for field in _EDITABLE_FIELDS:
+            if cur.get(field) != after_snap.get(field):
+                diffs.append(field)
+        if sorted(cur.get("aliases") or []) != sorted(
+            after_snap.get("aliases") or []
+        ):
+            diffs.append("别名")
+        if (cur.get("link_count") or 0) != (after_snap.get("link_count") or 0):
+            diffs.append("关联数")
+        if diffs:
+            conflicts.append(
+                f"标签「{cur.get('name', tid)}」自操作后已被修改（{', '.join(diffs)}）"
+            )
+    if conflicts:
+        raise TagHistoryRollbackError("；".join(conflicts))
+
+
 async def _check_conflicts(
     db: AsyncSession, operation: str, before: dict, after: dict
 ) -> None:
@@ -243,6 +292,10 @@ async def _check_conflicts(
 
     冲突时抛 TagHistoryRollbackError，汇总全部冲突项。
     """
+    if operation == "color_strip":
+        await _check_color_strip_conflicts(db, before, after)
+        return
+
     conflicts: list[str] = []
     for tid_str, after_snap in after.items():
         tid = int(tid_str)
@@ -263,8 +316,9 @@ async def _check_conflicts(
         elif operation in ("alias_add", "alias_remove"):
             changed = ["aliases"]
         elif operation == "merge":
-            # 合并不修改目标字段，仅比较字段（关联增减不阻断回滚）
-            changed = list(_EDITABLE_FIELDS)
+            # 合并不修改目标可编辑字段，但会改目标别名/关联数；后续增删关联时
+            # 若不阻断回滚，会把合并后新增的关联误移回源标签。
+            changed = list(_EDITABLE_FIELDS) + ["aliases", "link_count"]
         else:
             # rename / category_change / update / move / batch_edit：
             # 只比较本次操作实际变更的字段
@@ -300,12 +354,17 @@ async def _restore_aliases(db: AsyncSession, tag_id: int, before_aliases: list[s
         # 别名全局唯一：若已被其它标签占用则跳过（正常回滚场景不会发生）
         occupied = await db.execute(select(TagAlias.id).where(TagAlias.alias == alias))
         if occupied.scalar_one_or_none() is not None:
-            continue
+            raise TagHistoryRollbackError(
+                f"无法回滚：别名「{alias}」已被其它标签占用"
+            )
         # 别名不能与任何主标签同名（与 create_alias 规则一致；回滚时操作后可能
         # 新建了同名的标签，直接插入会留下与主标签歧义的别名）
         tag_occupied = await db.execute(select(Tag.id).where(Tag.name == alias))
-        if tag_occupied.scalar_one_or_none() is None:
-            db.add(TagAlias(tag_id=tag_id, alias=alias))
+        if tag_occupied.scalar_one_or_none() is not None:
+            raise TagHistoryRollbackError(
+                f"无法回滚：别名「{alias}」与已有标签同名"
+            )
+        db.add(TagAlias(tag_id=tag_id, alias=alias))
 
 
 async def _restore_tag_fields(db: AsyncSession, tid: int, before_snap: dict) -> None:
@@ -376,6 +435,20 @@ async def _restore_deleted_tags(
             )
         )
         for alias in before_snap.get("aliases", []):
+            alias_occupied = await db.execute(
+                select(TagAlias.id).where(TagAlias.alias == alias)
+            )
+            if alias_occupied.scalar_one_or_none() is not None:
+                raise TagHistoryRollbackError(
+                    f"无法回滚：别名「{alias}」已被其它标签占用"
+                )
+            tag_name_occupied = await db.execute(
+                select(Tag.id).where(Tag.name == alias)
+            )
+            if tag_name_occupied.scalar_one_or_none() is not None:
+                raise TagHistoryRollbackError(
+                    f"无法回滚：别名「{alias}」与已有标签同名"
+                )
             db.add(TagAlias(tag_id=tid, alias=alias))
         # 恢复素材关联（回滚前先校验素材/关联是否仍存在，避免 FK/唯一冲突）
         for link in links_by_tag.get(tid, []):
@@ -398,10 +471,133 @@ async def _restore_deleted_tags(
             )
 
 
+async def _rollback_color_strip(
+    db: AsyncSession, before: dict, after: dict, meta: dict
+) -> None:
+    """颜色剥离整批回滚：撤销颜色关联/新建颜色标签，恢复改名与合并。"""
+    merges = meta.get("merges")
+    if not isinstance(merges, list) or "color_links_added" not in meta:
+        raise TagHistoryRollbackError(
+            "旧版颜色剥离历史缺少关联明细，无法自动回滚；请使用操作前数据库备份恢复"
+        )
+
+    # 1) 删除本次新建的颜色标签（其关联随标签级联删除），并移除既有颜色标签上
+    #    本次新增的关联。冲突检测已保证这些颜色标签/关联在操作后未被改动。
+    created_color_ids = {
+        int(tid) for tid in (meta.get("created_color_tag_ids") or [])
+    }
+    for cid in sorted(created_color_ids):
+        tag = await db.get(Tag, cid)
+        if tag is not None:
+            await db.delete(tag)
+
+    added_by_color: dict[int, list[str]] = {}
+    for pair in meta.get("color_links_added") or []:
+        try:
+            tid = int(pair["tag_id"])
+            iid = str(pair["inspiration_id"])
+        except (KeyError, TypeError, ValueError):
+            logger.debug("颜色剥离历史含无法解析的颜色关联明细，跳过: %r", pair)
+            continue
+        if tid not in created_color_ids:
+            added_by_color.setdefault(tid, []).append(iid)
+    for tid, ids in added_by_color.items():
+        for chunk in _chunks(list(set(ids))):
+            await db.execute(
+                delete(InspirationTag).where(
+                    InspirationTag.tag_id == tid,
+                    InspirationTag.inspiration_id.in_(chunk),
+                )
+            )
+
+    # 2) 先恢复改名的标签（回到旧名，释放新名）；合并目标不按 before 快照整字段
+    #    还原，否则会把刚并入的源标签别名/关联错误删掉，仅恢复源标签即可。
+    for tid_value in meta.get("renames") or []:
+        tid = int(tid_value)
+        before_snap = before.get(str(tid))
+        if not before_snap:
+            continue
+        await _restore_tag_fields(db, tid, before_snap)
+        await _restore_aliases(db, tid, before_snap.get("aliases", []))
+
+    # 3) 重建合并源标签、恢复别名与关联（多源合并到同一目标时按各自明细恢复）
+    for merge in merges:
+        try:
+            source_id = int(merge["source_tag_id"])
+            target_id = int(merge["target_tag_id"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TagHistoryRollbackError(
+                "颜色剥离历史缺少源/目标标签信息，无法回滚"
+            ) from exc
+        src_before = before.get(str(source_id))
+        if not src_before:
+            raise TagHistoryRollbackError(
+                f"颜色剥离历史缺少源标签 {source_id} 的快照，无法回滚"
+            )
+        if await db.get(Tag, source_id) is None:
+            await _ensure_name_available(db, src_before["name"], source_id)
+            db.add(
+                Tag(
+                    id=source_id,
+                    name=src_before["name"],
+                    category=src_before["category"],
+                    source=src_before.get("source", "manual"),
+                    pinned=src_before.get("pinned", False),
+                    sort_order=src_before.get("sort_order", 0),
+                    description=src_before.get("description"),
+                    parent_id=src_before.get("parent_id"),
+                )
+            )
+        for alias in src_before.get("aliases", []):
+            row = (
+                await db.execute(select(TagAlias).where(TagAlias.alias == alias))
+            ).scalar_one_or_none()
+            if row is None:
+                db.add(TagAlias(tag_id=source_id, alias=alias))
+            elif row.tag_id == target_id:
+                row.tag_id = source_id
+            elif row.tag_id != source_id:
+                raise TagHistoryRollbackError(
+                    f"无法回滚：别名「{alias}」已被其它标签占用"
+                )
+
+    await db.flush()
+
+    # 4) 恢复关联：源标签合并前独有的关联从目标移回，重复关联重新插入源标签。
+    #    多源合并到同一目标时，各源 merged_link_ids 在合并时互不重叠，可依次移回。
+    for merge in merges:
+        source_id = int(merge["source_tag_id"])
+        target_id = int(merge["target_tag_id"])
+        merged_ids = list(merge.get("merged_link_ids") or [])
+        for chunk in _chunks(merged_ids):
+            await db.execute(
+                update(InspirationTag)
+                .where(
+                    InspirationTag.tag_id == target_id,
+                    InspirationTag.inspiration_id.in_(chunk),
+                )
+                .values(tag_id=source_id)
+            )
+        for insp_id in merge.get("duplicate_link_ids") or []:
+            exists = await db.execute(
+                select(InspirationTag.inspiration_id).where(
+                    InspirationTag.tag_id == source_id,
+                    InspirationTag.inspiration_id == insp_id,
+                )
+            )
+            if exists.scalar_one_or_none() is None:
+                db.add(InspirationTag(inspiration_id=insp_id, tag_id=source_id))
+    await db.flush()
+
+
 async def _rollback_merge(
     db: AsyncSession, before: dict, after: dict, meta: dict
 ) -> None:
     """merge 回滚：重建源标签行、恢复别名归属、把关联移回源标签。"""
+    if "source_tag_id" not in meta or "target_tag_id" not in meta:
+        raise TagHistoryRollbackError(
+            "旧版颜色剥离合并历史缺少关联明细，无法自动回滚；请使用操作前数据库备份恢复"
+        )
     source_id = int(meta["source_tag_id"])
     target_id = int(meta["target_tag_id"])
     src_before = before.get(str(source_id), {})
@@ -492,11 +688,29 @@ async def _apply_rollback(
                 select(TagAlias.id).where(TagAlias.tag_id == tid, TagAlias.alias == alias)
             )
             if exists.scalar_one_or_none() is None:
+                alias_occupied = await db.execute(
+                    select(TagAlias.id).where(TagAlias.alias == alias)
+                )
+                if alias_occupied.scalar_one_or_none() is not None:
+                    raise TagHistoryRollbackError(
+                        f"无法回滚：别名「{alias}」已被其它标签占用"
+                    )
+                tag_occupied = await db.execute(
+                    select(Tag.id).where(Tag.name == alias)
+                )
+                if tag_occupied.scalar_one_or_none() is not None:
+                    raise TagHistoryRollbackError(
+                        f"无法回滚：别名「{alias}」与已有标签同名"
+                    )
                 db.add(TagAlias(tag_id=tid, alias=alias))
         return
 
     if operation == "merge":
         await _rollback_merge(db, before, after, meta)
+        return
+
+    if operation == "color_strip":
+        await _rollback_color_strip(db, before, after, meta)
         return
 
     if operation == "delete":
@@ -523,8 +737,42 @@ async def rollback_history(db: AsyncSession, history_id: int) -> dict:
     after = json.loads(row.after_snapshot)
     meta = json.loads(row.meta) if row.meta else {}
 
+    # 旧版颜色剥离的 merge 历史缺少关联/别名明细，只能明确拒绝，不能 500 或猜测恢复
+    if (
+        row.operation == "merge"
+        and meta.get("origin") == "color_strip"
+        and "source_tag_id" not in meta
+    ):
+        raise TagHistoryRollbackError(
+            "旧版颜色剥离合并历史缺少关联明细，无法自动回滚；请使用操作前数据库备份恢复"
+        )
+    if row.operation == "color_strip" and (
+        not isinstance(meta.get("merges"), list)
+        or "color_links_added" not in meta
+    ):
+        raise TagHistoryRollbackError(
+            "颜色剥离历史缺少回滚明细，无法自动回滚"
+        )
+
     await _check_conflicts(db, row.operation, before, after)
     await _apply_rollback(db, row.operation, before, after, meta)
+
+    # 回滚同样改变标签名/关联关系，登记受影响素材的文本向量重建，避免语义搜索陈旧
+    affected_tag_ids = sorted(
+        {int(tid) for tid in before} | {int(tid) for tid in after}
+    )
+    affected_ids: list[str] = []
+    for chunk in _chunks(affected_tag_ids):
+        rows = await db.execute(
+            select(InspirationTag.inspiration_id)
+            .where(InspirationTag.tag_id.in_(chunk))
+            .distinct()
+        )
+        affected_ids.extend(rows.scalars().all())
+    if affected_ids:
+        from app.services.tag_crud import _rebuild_vectors_for_tag_change
+
+        await _rebuild_vectors_for_tag_change(db, list(dict.fromkeys(affected_ids)))
     await db.commit()
     return {
         "rolled_back": True,

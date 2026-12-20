@@ -145,7 +145,7 @@ function doMerge(target: 'tag_a' | 'tag_b') {
   const aliasHint = keepAlias.value ? `，并将「${source.name}」保留为别名` : ''
   Modal.confirm({
     title: '确认合并',
-    content: `将「${source.name}」合并到「${dest.name}」${aliasHint}？合并后素材归入后者，前者删除且不可恢复。`,
+    content: `将「${source.name}」合并到「${dest.name}」${aliasHint}？合并后素材归入后者，前者删除（可在历史记录中回滚）。`,
     onOk: async () => {
       busy.value = true
       const { ok } = await merge(source.id, dest.id, keepAlias.value ? source.name : undefined)

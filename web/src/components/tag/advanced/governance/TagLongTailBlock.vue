@@ -74,7 +74,7 @@ onMounted(load)
           </a-button>
         </a-popconfirm>
         <a-popconfirm
-          :content="`删除选中的 ${selected.length} 个标签？这些素材会少一个标签，操作不可恢复。`"
+          :content="`删除选中的 ${selected.length} 个标签？这些素材会少一个标签，操作会写入历史记录，可回滚。`"
           :disabled="selected.length === 0"
           @ok="doDelete"
         >

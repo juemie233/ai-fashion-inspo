@@ -91,6 +91,30 @@ async def test_resolve_scope_union(client):
     assert len(everything) == 3
 
 
+async def test_resolve_scope_multi_field_union_and_empty_rejected(client):
+    """多字段 scope 取并集；显式空范围字段必须报错，不能退化成全库。"""
+    white = await _tag("白色毛衣", "item_type", "seed")
+    black = await _tag("黑色毛衣", "item_type", "ai_generated")
+    skirt = await _tag("半身裙", "category_other", "ai_generated")
+
+    async with async_session() as db:
+        union = await svc._resolve_scope_tags(
+            db, {"category": "item_type", "source": "seed"}
+        )
+        assert {t.id for t in union} == {white.id, black.id}
+        assert skirt.id not in {t.id for t in union}
+        for bad in (
+            {"tag_ids": []},
+            {"tag_ids": [0]},
+            {"category": ""},
+            {"source": None},
+            {"search": "  "},
+            {"unknown": "x"},
+        ):
+            with pytest.raises(ValueError):
+                await svc._resolve_scope_tags(db, bad)
+
+
 def test_evaluate_rules_scope_skip_and_merge_terminates_pipeline():
     """不在规则 scope 内跳过；regex_merge 命中后终止管道；空/同名目标视为无效果。"""
     rules = [

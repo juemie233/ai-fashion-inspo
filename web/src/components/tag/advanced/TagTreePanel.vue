@@ -8,7 +8,10 @@ import { IconFolder, IconTag } from '@arco-design/web-vue/es/icon'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { fetchTree, moveTags } from '@/api/tagAdvanced'
 import { CATEGORY_LABELS } from '@/constants/tag'
+import { useTagEvents } from '@/composables/useTagEvents'
 import type { TreeItem } from '@/types/tagAdvanced'
+
+const { notifyTagChanged } = useTagEvents()
 
 /** 树节点（Arco a-tree 结构 + 自定义字段） */
 interface TreeNode {
@@ -22,7 +25,11 @@ interface TreeNode {
 
 const treeData = ref<TreeNode[]>([])
 const loadingRoot = ref(false)
+const loadingMoreRoot = ref(false)
 const expandedKeys = ref<number[]>([])
+const ROOT_PAGE_SIZE = 500
+const rootPage = ref(1)
+const rootTotal = ref(0)
 
 function toTreeNode(item: TreeItem): TreeNode {
   return {
@@ -44,8 +51,11 @@ function nodeTitle(node: TreeNode): string {
 async function loadRoot() {
   loadingRoot.value = true
   try {
-    const data = await fetchTree(null, 1, 500)
+    const data = await fetchTree(null, 1, ROOT_PAGE_SIZE)
     treeData.value = data.items.map((i) => toTreeNode(i))
+    rootPage.value = 1
+    rootTotal.value = data.total
+    expandedKeys.value = []
   } catch (e) {
     Message.error(getApiErrorMessage(e, '加载层级树失败'))
   } finally {
@@ -53,15 +63,44 @@ async function loadRoot() {
   }
 }
 
+/** 根节点按页加载，避免 1.9 万根标签只显示前 500 个且无任何提示 */
+async function loadMoreRoot() {
+  if (loadingMoreRoot.value || treeData.value.length >= rootTotal.value) return
+  loadingMoreRoot.value = true
+  try {
+    const nextPage = rootPage.value + 1
+    const data = await fetchTree(null, nextPage, ROOT_PAGE_SIZE)
+    const existing = new Set(treeData.value.map((i) => i.key))
+    const appended = data.items.filter((i) => !existing.has(i.id)).map((i) => toTreeNode(i))
+    treeData.value = [...treeData.value, ...appended]
+    rootPage.value = nextPage
+    rootTotal.value = data.total
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '加载更多根节点失败'))
+  } finally {
+    loadingMoreRoot.value = false
+  }
+}
+
 /** 懒加载子节点（Arco load-more：返回 Promise 自动处理加载态） */
 async function onLoadMore(node: TreeNodeData) {
   const t = node as unknown as TreeNode
   try {
-    const data = await fetchTree(t.key, 1, 500)
-    t.children = data.items.map((i) => toTreeNode(i))
-    t.isLeaf = data.items.length === 0
-  } catch {
-    t.isLeaf = true
+    // 子节点接口单页上限 500；一次展开可能超过一页，循环取全，避免只剩前 500 个
+    const all: TreeItem[] = []
+    let page = 1
+    while (true) {
+      const data = await fetchTree(t.key, page, 500)
+      all.push(...data.items)
+      if (all.length >= data.total || data.items.length === 0) break
+      page += 1
+    }
+    t.children = all.map((i) => toTreeNode(i))
+    t.isLeaf = all.length === 0
+  } catch (e) {
+    // 加载失败不能把非叶子误标成叶子，否则用户永远无法重试展开
+    Message.error(getApiErrorMessage(e, '加载子标签失败'))
+    throw e
   }
 }
 
@@ -112,6 +151,7 @@ async function onDrop(info: {
     const data = await moveTags([{ tag_id: dragKey, parent_id: newParent }])
     if (data.moved === 1) {
       Message.success('已移动')
+      notifyTagChanged({ type: 'updated', tagIds: [dragKey] })
       loadRoot()
     } else if (data.errors.length) {
       Message.warning(data.errors.map((e) => e.message).join('；'))
@@ -122,17 +162,21 @@ async function onDrop(info: {
 }
 
 function expandAll() {
-  expandedKeys.value = []
+  if (expandedKeys.value.length > 0) {
+    expandedKeys.value = []
+    return
+  }
+  const keys: number[] = []
   const collect = (nodes: TreeNode[]) => {
     for (const n of nodes) {
       if (!n.isLeaf) {
-        expandedKeys.value.push(n.key)
+        keys.push(n.key)
         collect(n.children ?? [])
       }
     }
   }
   collect(treeData.value)
-  loadRoot()
+  expandedKeys.value = keys
 }
 
 // ── 触屏替代：选中节点后用下拉选择新父级（不依赖 HTML5 拖拽）──
@@ -193,6 +237,7 @@ async function moveSelected() {
     const data = await moveTags([{ tag_id: selectedKey.value, parent_id: parentId }])
     if (data.moved === 1) {
       Message.success('已移动')
+      notifyTagChanged({ type: 'updated', tagIds: [selectedKey.value] })
       selectedKey.value = null
       loadRoot()
     } else if (data.errors.length) {
@@ -213,7 +258,9 @@ onMounted(() => {
     <div class="tree-toolbar">
       <a-space wrap>
         <a-button size="small" :loading="loadingRoot" @click="loadRoot">刷新</a-button>
-        <a-button size="small" @click="expandAll">展开/收起</a-button>
+        <a-button size="small" @click="expandAll">
+          {{ expandedKeys.length ? '收起全部' : '展开全部' }}
+        </a-button>
         <a-select
           v-model="moveParentId"
           size="small"
@@ -237,7 +284,7 @@ onMounted(() => {
         v-else
         :data="treeData"
         :load-more="onLoadMore"
-        :expanded-keys="expandedKeys"
+        v-model:expanded-keys="expandedKeys"
         :selected-keys="selectedKey == null ? [] : [selectedKey]"
         draggable
         block-node
@@ -254,6 +301,12 @@ onMounted(() => {
         </template>
       </a-tree>
     </a-spin>
+    <div v-if="treeData.length < rootTotal" class="load-more-root">
+      <a-button size="small" :loading="loadingMoreRoot" @click="loadMoreRoot">
+        加载更多根节点（已显示 {{ treeData.length }} / {{ rootTotal }}）
+      </a-button>
+    </div>
+    <div v-else-if="rootTotal > 0" class="tree-hint">根节点共 {{ rootTotal }} 个</div>
   </div>
 </template>
 
@@ -278,6 +331,11 @@ onMounted(() => {
 .tree-spin {
   flex: 1;
   min-height: 0;
+}
+.load-more-root {
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
 }
 .empty-tip {
   padding: 40px;

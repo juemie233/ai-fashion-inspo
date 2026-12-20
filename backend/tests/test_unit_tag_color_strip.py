@@ -10,6 +10,9 @@
 5. 袜类/丝袜与鞋靴保留「颜色+单品」完整名，治理跳过（见 test_tag_category）。
 """
 
+import json
+
+import pytest
 from sqlalchemy import select
 
 from app.database import async_session
@@ -21,6 +24,10 @@ from app.services.tag_color_strip import (
     apply_color_strip,
     build_color_prefixes,
     dry_run_color_strip,
+)
+from app.services.tag_history_service import (
+    TagHistoryRollbackError,
+    rollback_history,
 )
 
 
@@ -248,6 +255,82 @@ async def test_apply_writes_history(client):
         rows = (await db.execute(select(TagHistory).where(TagHistory.batch_id == batch_id))).scalars().all()
 
     assert rows, "颜色剥离必须留下可回滚的操作历史"
+
+
+async def test_color_strip_history_rollback_restores_names_links_and_color_links(client):
+    """整批颜色剥离历史回滚：恢复改名/合并标签、素材关联，并撤销新增颜色关联。"""
+    ids = await _prepare_scene()
+    async with async_session() as db:
+        result = await apply_color_strip(db, category="item_type")
+    batch_id = result["batch_id"]
+
+    async with async_session() as db:
+        row = (
+            await db.execute(
+                select(TagHistory).where(
+                    TagHistory.batch_id == batch_id,
+                    TagHistory.operation == "color_strip",
+                )
+            )
+        ).scalar_one()
+        await rollback_history(db, row.id)
+
+    async with async_session() as db:
+        tags = {
+            tag.id: tag.name
+            for tag in (await db.execute(select(Tag))).scalars().all()
+        }
+        assert tags[ids["strip_a"]] == "白色针织开衫"
+        assert tags.get(ids["strip_b"]) == "蓝色针织开衫"
+        ci1_links = (
+            await db.execute(
+                select(InspirationTag.tag_id).where(
+                    InspirationTag.inspiration_id == "ci1"
+                )
+            )
+        ).scalars().all()
+        ci2_links = (
+            await db.execute(
+                select(InspirationTag.tag_id).where(
+                    InspirationTag.inspiration_id == "ci2"
+                )
+            )
+        ).scalars().all()
+        assert ci1_links == [ids["strip_a"]]
+        assert ci2_links == [ids["strip_b"]]
+        color_links = (
+            await db.execute(
+                select(InspirationTag.tag_id)
+                .join(Tag, Tag.id == InspirationTag.tag_id)
+                .where(
+                    InspirationTag.inspiration_id.in_(["ci1", "ci2"]),
+                    Tag.category == "color",
+                )
+            )
+        ).scalars().all()
+        assert color_links == []
+
+
+async def test_legacy_color_strip_merge_history_rejected_friendly(client):
+    """旧版颜色剥离 merge 历史缺明细：返回可读回滚错误，不再 KeyError 500。"""
+    async with async_session() as db:
+        row = TagHistory(
+            operation="merge",
+            tag_ids="[1]",
+            before_snapshot="{}",
+            after_snapshot="{}",
+            meta=json.dumps(
+                {"origin": "color_strip", "merged": [{"source_tag_id": 1, "target_tag_id": 2}]},
+                ensure_ascii=False,
+            ),
+        )
+        db.add(row)
+        await db.commit()
+        row_id = row.id
+
+    async with async_session() as db:
+        with pytest.raises(TagHistoryRollbackError, match="旧版颜色剥离"):
+            await rollback_history(db, row_id)
 
 
 async def test_apply_preserves_ai_extracted_snapshots_on_merge(client):

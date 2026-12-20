@@ -159,6 +159,47 @@ def test_batch_edit_empty_rules_400(client):
     assert r.status_code == 400
 
 
+def test_batch_edit_empty_scope_rejected_instead_of_all_tags(client):
+    """显式选择了范围但值为空：必须 400，不能退化成全库编辑。"""
+    _create_tag(client, "范围测试标签", "item_type")
+    for scope in ({"tag_ids": []}, {"category": ""}, {"search": "  "}):
+        r = client.post(
+            "/api/tags/batch-edit",
+            json={
+                "dry_run": True,
+                "rules": [
+                    {
+                        "type": "regex_replace",
+                        "pattern": "范围$",
+                        "replacement": "",
+                        "scope": scope,
+                    }
+                ],
+            },
+        )
+        assert r.status_code == 400, r.text
+        assert "范围" in r.json()["detail"]
+
+
+def test_batch_edit_rejects_rename_to_existing_alias(client):
+    """批量编辑改名目标与已有别名同名 → 400（与单条更新/批量改名口径一致）。"""
+    base = _create_tag(client, "别名宿主", "free")
+    alias_resp = client.post(
+        f"/api/tags/{base['id']}/aliases", json={"alias": "纯白"}
+    )
+    assert alias_resp.status_code == 201, alias_resp.text
+    tag = _create_tag(client, "纯白毛衣", "item_type")
+    rule = {
+        "type": "regex_replace",
+        "pattern": "毛衣$",
+        "replacement": "",
+        "scope": {"tag_ids": [tag["id"]]},
+    }
+    r = client.post("/api/tags/batch-edit", json={"dry_run": True, "rules": [rule]})
+    assert r.status_code == 400, r.text
+    assert "别名" in r.json()["detail"]
+
+
 def test_batch_edit_intrabatch_collision(client):
     """批内撞名：两条规则让两个标签改成同名 → 后者合并进前者。"""
     a = _create_tag(client, "白T恤", "item_type")

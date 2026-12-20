@@ -58,6 +58,27 @@ async def test_cluster_scan_finds_group(client, upload):
     assert "相似度" in group["reason"]
 
 
+async def test_cluster_cooccurrence_boost_can_promote_borderline_pair(client, upload):
+    """共现加成必须能真正改变候选组成员，而不只是修改展示相似度。"""
+    _create_tag(client, "法式", category="style")
+    _create_tag(client, "法式风", category="style")
+    for _ in range(2):
+        insp_id = upload().json()["id"]
+        client.post(f"/api/inspirations/{insp_id}/tags", json={"names": ["法式", "法式风"]})
+
+    async with async_session() as db:
+        without_boost = await scan_tag_clusters(
+            db, threshold=0.9, use_cooccurrence_boost=False
+        )
+        with_boost = await scan_tag_clusters(
+            db, threshold=0.9, use_cooccurrence_boost=True
+        )
+
+    assert without_boost["total"] == 0
+    assert with_boost["total"] == 1
+    assert {m["name"] for m in with_boost["groups"][0]["members"]} == {"法式", "法式风"}
+
+
 async def test_cluster_apply_merges_with_alias(client):
     """apply 显式指定 target/source：合并 + 保留源名为别名，历史同批次。"""
     target = _create_tag(client, "目标甲")

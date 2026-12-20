@@ -13,14 +13,17 @@
 
 import re
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.tag import Tag
+from app.models.tag import Tag, TagAlias
 from app.services.tag_history_service import new_batch_id, record_history, snapshot_tags
 
 # 连续重复字符（去重字用）
 _DUP_RE = re.compile(r"(.)\1+")
+
+# dry-run 预览最多返回多少条（全库规则可能命中 1.9 万标签，避免响应和渲染卡死）
+PREVIEW_LIMIT = 500
 
 # 全角 → 半角映射（全角标点/字母/数字区间 + 全角空格）
 _FULLWIDTH_MAP = {i: chr(i - 0xFEE0) for i in range(0xFF01, 0xFF5F)}
@@ -74,15 +77,46 @@ def _expand_target_template(template: str, m: re.Match) -> str:
 
 async def _resolve_scope_tags(db: AsyncSession, scope: dict) -> list[Tag]:
     """解析规则作用范围（tag_ids / category / source / search 取并集）。"""
+    if scope is None:
+        scope = {}
+    if not isinstance(scope, dict):
+        raise ValueError("作用范围必须是对象")
+
+    allowed = {"tag_ids", "category", "source", "search"}
+    unknown = sorted(set(scope) - allowed)
+    if unknown:
+        raise ValueError(f"未知作用范围字段: {', '.join(unknown)}")
+
+    conditions = []
+    if "tag_ids" in scope:
+        tag_ids = scope["tag_ids"]
+        if not isinstance(tag_ids, list) or not tag_ids:
+            raise ValueError("指定标签范围不能为空")
+        if any(
+            isinstance(tag_id, bool) or not isinstance(tag_id, int) or tag_id <= 0
+            for tag_id in tag_ids
+        ):
+            raise ValueError("标签 ID 必须是正整数")
+        conditions.append(Tag.id.in_(tag_ids))
+    for key, column in (
+        ("category", Tag.category),
+        ("source", Tag.source),
+        ("search", Tag.name),
+    ):
+        if key not in scope:
+            continue
+        value = scope[key]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"作用范围字段 {key} 不能为空")
+        value = value.strip()
+        conditions.append(
+            Tag.name.contains(value) if key == "search" else column == value
+        )
+
     query = select(Tag)
-    if scope.get("tag_ids"):
-        query = query.where(Tag.id.in_(scope["tag_ids"]))
-    if scope.get("category"):
-        query = query.where(Tag.category == scope["category"])
-    if scope.get("source"):
-        query = query.where(Tag.source == scope["source"])
-    if scope.get("search"):
-        query = query.where(Tag.name.contains(scope["search"]))
+    if conditions:
+        # scope 多字段取并集，与接口文档和服务注释保持一致
+        query = query.where(or_(*conditions))
     result = await db.execute(query)
     return list(result.scalars().all())
 
@@ -226,16 +260,44 @@ async def batch_edit_tags(
         dry_run=True: {"dry_run", "preview", "summary"}
         dry_run=False: {"dry_run", "batch_id", "summary", "errors"}
     """
-    if not rules:
+    if not isinstance(rules, list) or not rules:
         raise ValueError("请至少提供一条规则")
 
-    # 预编译校验正则（提前报错，避免执行到一半失败）
-    try:
-        for rule in rules:
-            if rule.get("type") in ("regex_replace", "regex_merge"):
-                re.compile(rule.get("pattern", ""))
-    except re.error as e:
-        raise ValueError(f"正则表达式无效: {e}") from None
+    # 校验规则结构（提前报错，避免执行到一半失败）
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError("规则必须是对象")
+        rtype = rule.get("type")
+        if rtype not in ("regex_replace", "affix", "normalize", "regex_merge"):
+            raise ValueError(f"不支持的规则类型: {rtype}")
+        scope = rule.get("scope")
+        if scope is not None and not isinstance(scope, dict):
+            raise ValueError("作用范围必须是对象")
+        if rtype in ("regex_replace", "regex_merge"):
+            pattern = rule.get("pattern")
+            if not isinstance(pattern, str) or not pattern.strip():
+                raise ValueError("正则表达式不能为空")
+            try:
+                re.compile(pattern)
+            except re.error as e:
+                raise ValueError(f"正则表达式无效: {e}") from None
+        elif rtype == "affix":
+            if rule.get("mode") not in (
+                "add_prefix",
+                "remove_prefix",
+                "add_suffix",
+                "remove_suffix",
+            ):
+                raise ValueError("前后缀操作模式无效")
+            if not isinstance(rule.get("text", ""), str):
+                raise ValueError("前后缀文本必须是字符串")
+        else:
+            ops = rule.get("ops", [])
+            if not isinstance(ops, list) or any(
+                op not in ("fullwidth_to_halfwidth", "trim", "dedup_chars")
+                for op in ops
+            ):
+                raise ValueError("格式归一化操作无效")
 
     # 收集全部作用标签（各规则 scope 取并集），并记录每条规则的 scope 标签集合
     # （规则管道按各自 scope 过滤，避免误作用于其它规则的标签）
@@ -252,14 +314,38 @@ async def batch_edit_tags(
     name_to_id = {t.name: t.id for t in all_tags}
 
     plans = _build_plans(list(scope_tags.values()), rules, rule_scopes, name_to_id)
-    preview = _format_preview(plans, scope_tags)
+    preview_all = _format_preview(plans, scope_tags)
+    preview = preview_all[:PREVIEW_LIMIT]
+    preview_total = len(preview_all)
     renamed = sum(1 for p in plans if p["action"] == "rename")
     merged = sum(1 for p in plans if p["action"] == "merge")
     skipped = sum(1 for p in plans if p["action"] == "skip")
     summary = {"renamed": renamed, "merged": merged, "skipped": skipped, "errors": 0}
 
+    # 改名目标不能与任何标签别名同名（create/update/batch-rename 均有同样约束）
+    rename_names = {p["to"] for p in plans if p["action"] == "rename" and p["to"]}
+    if rename_names:
+        alias_conflicts = sorted(
+            (
+                await db.execute(
+                    select(TagAlias.alias).where(TagAlias.alias.in_(rename_names))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if alias_conflicts:
+            raise ValueError(
+                f"重命名冲突: 新名称与已有标签别名同名（{', '.join(alias_conflicts)}）"
+            )
+
     if dry_run:
-        return {"dry_run": True, "preview": preview, "summary": summary}
+        return {
+            "dry_run": True,
+            "preview": preview,
+            "preview_total": preview_total,
+            "summary": summary,
+        }
 
     # ── 执行 ──
     batch_id = new_batch_id("batch-edit")

@@ -6,7 +6,10 @@ import { Message } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { applyClusters, asClusterResult, scanClusters } from '@/api/tagAdvanced'
 import { useTagAnalysisTask } from '@/composables/useTagAnalysisTask'
+import { useTagEvents } from '@/composables/useTagEvents'
 import type { ClusterGroup, ClusterScanResult } from '@/types/tagAdvanced'
+
+const { notifyTagChanged } = useTagEvents()
 
 // ── 扫描参数 ──
 const threshold = ref(0.75)
@@ -84,6 +87,10 @@ async function confirmApply() {
     if (data.errors.length) {
       Message.warning(data.errors.map((e) => e.message).join('；'))
     }
+    notifyTagChanged({
+      type: 'batch-edited',
+      tagIds: selected.flatMap((g) => g.members.map((m) => m.id)),
+    })
     applyVisible.value = false
     runScan() // 重新扫描反映合并后的状态
   } catch (e) {

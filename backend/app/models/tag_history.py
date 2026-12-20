@@ -26,7 +26,7 @@ class TagHistory(Base):
         String(64), nullable=True, index=True
     )
     # 操作类型：create / rename / category_change / move / merge /
-    # alias_add / alias_remove / batch_edit / delete
+    # alias_add / alias_remove / batch_edit / delete / color_strip
     operation: Mapped[str] = mapped_column(String(32), index=True)
     # 受影响标签 ID 列表（JSON 数组文本）
     tag_ids: Mapped[str] = mapped_column(Text)

@@ -165,6 +165,8 @@ export interface BatchEditResult {
   dry_run: boolean
   batch_id?: string
   preview?: BatchEditPreviewItem[]
+  /** dry-run 命中总数；preview 可能按后端上限截断 */
+  preview_total?: number
   summary: BatchEditSummary
   errors?: Array<{ tag_id: number; message: string }>
 }
@@ -197,6 +199,7 @@ export type HistoryOperation =
   | 'alias_remove'
   | 'batch_edit'
   | 'delete'
+  | 'color_strip'
 
 export interface HistoryItem {
   id: number
@@ -230,6 +233,7 @@ export const HISTORY_OP_LABELS: Record<HistoryOperation, string> = {
   alias_remove: '删除别名',
   batch_edit: '批量编辑',
   delete: '删除',
+  color_strip: '颜色剥离',
 }
 
 // ===== 使用效果分析 =====

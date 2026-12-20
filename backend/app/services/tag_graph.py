@@ -9,10 +9,10 @@
 - 桥接节点：跨社区边占比 ≥ 0.5 且度 ≥ 3。
 
 暂停/恢复机制：
-- detect_communities_iter：每 5 轮迭代上报 progress，可暂停并保存状态；
-- betweenness_centrality_batch：按 batch_size=10 分批采样，每批上报 progress，
-  可暂停并保存已计算的 centrality 部分结果；
-- analyze_tag_network：封装暂停检查、进度上报、状态保存/恢复逻辑。
+- analyze_tag_network 在开始及社区发现/中心度阶段边界检查 paused/cancelled，
+  保存阶段快照（社区标签、中心度原始值）与进度后返回；
+- 恢复任务时读取 stage_state，跳过已完成的社区发现或中心度阶段；
+- 纯图算法函数本身保持同步可复现，便于单测。
 
 性能：500 节点全量算法毫秒级；随机采样固定 seed，结果可复现。
 """
@@ -64,13 +64,19 @@ class TagNetworkState:
     @classmethod
     def from_dict(cls, data: dict) -> "TagNetworkState":
         """从 JSON 字典反序列化状态。"""
+        labels = data.get("labels")
+        if isinstance(labels, dict):
+            labels = {int(k): int(v) for k, v in labels.items()}
+        partial = data.get("betweenness_partial")
+        if isinstance(partial, dict):
+            partial = {int(k): float(v) for k, v in partial.items()}
         return cls(
             stage=data.get("stage", "community_detection"),
             progress=data.get("progress", 0),
             iteration=data.get("iteration", 0),
-            labels=data.get("labels"),
+            labels=labels,
             sources_processed=data.get("sources_processed", 0),
-            betweenness_partial=data.get("betweenness_partial"),
+            betweenness_partial=partial,
         )
 
 
@@ -81,6 +87,33 @@ async def check_task_cancelled(db: AsyncSession, task_id: int) -> bool:
     )
     current_status = (result.scalar() or "running")
     return current_status in ("cancelled", "paused")
+
+
+async def _set_progress(db: AsyncSession, task_id: int, progress: int) -> None:
+    """更新任务阶段进度并提交，让前端轮询能看到真实进度。"""
+    await db.execute(
+        update(TaskQueue)
+        .where(TaskQueue.id == task_id)
+        .values(progress=progress, updated_at=utcnow())
+    )
+    await db.commit()
+
+
+async def _save_stage_state(
+    db: AsyncSession, task_id: int, state: TagNetworkState
+) -> None:
+    """暂停/取消时保存阶段快照，供恢复后跳过已完成阶段。"""
+    await db.execute(
+        update(TaskQueue)
+        .where(TaskQueue.id == task_id)
+        .values(
+            progress=state.progress,
+            last_stage=state.stage,
+            stage_state=state.to_dict(),
+            updated_at=utcnow(),
+        )
+    )
+    await db.commit()
 
 
 def _build_adjacency(n: int, edges: list[tuple[int, int]]) -> dict[int, list[int]]:
@@ -333,7 +366,7 @@ async def analyze_tag_network(
     with_centrality: bool = True,
     max_edges_per_node: int = 0,
     resume_from_state: dict | None = None,
-) -> dict:
+) -> dict | None:
     """网络图分析主入口：构建共现子图 → 社区/中心度/桥接 → 组装结果。
 
     支持暂停/恢复：resume_from_state 包含中断时的中间状态，从该状态续算。
@@ -356,6 +389,9 @@ async def analyze_tag_network(
         }
     """
     from app.services.tag_query import get_cooccurrence_network
+
+    if await check_task_cancelled(db, task_id):
+        return None
 
     # 1. 构建共现子图（异步查询，天然可中断）
     sub = await get_cooccurrence_network(db, limit, min_count, category)
@@ -385,22 +421,29 @@ async def analyze_tag_network(
 
     # 2. 社区发现（可暂停/恢复）
     communities: dict[int, int] = {i: 0 for i in range(n)}
-    state_progress = 25
-    if resume_from_state:
-        state = TagNetworkState.from_dict(resume_from_state)
-        if state.stage == "community_detection" and state.labels:
-            communities = state.labels
-            state_progress = state.progress
-            await db.execute(
-                update(TaskQueue)
-                .where(TaskQueue.id == task_id)
-                .values(progress=state_progress, updated_at=utcnow())
-            )
-            await db.commit()
-
-    if not resume_from_state or resume_from_state.get("stage") != "betweenness_centrality":
+    resumed_state = (
+        TagNetworkState.from_dict(resume_from_state)
+        if resume_from_state
+        else None
+    )
+    if resumed_state and resumed_state.labels:
+        communities = resumed_state.labels
+    else:
+        # 没有可复用的社区快照时才重新计算（旧实现即使已有快照也会重算并覆盖）
         communities, _ = detect_communities_iter(edge_pairs, n)
-        state_progress = 55
+    state_progress = 55
+    await _set_progress(db, task_id, state_progress)
+    if await check_task_cancelled(db, task_id):
+        await _save_stage_state(
+            db,
+            task_id,
+            TagNetworkState(
+                stage="community_detection",
+                progress=state_progress,
+                labels=dict(communities),
+            ),
+        )
+        return None
 
     # 3. 中心度计算
     degree_cent = {
@@ -411,30 +454,45 @@ async def analyze_tag_network(
     total_betweenness_sources = min(100, n)
     resume_betweenness_from = 0
     partial_betweenness: dict[int, float] | None = None
-
-    if resume_from_state:
-        state = TagNetworkState.from_dict(resume_from_state)
-        if state.stage == "betweenness_centrality" and state.betweenness_partial:
-            partial_betweenness = state.betweenness_partial
-            resume_betweenness_from = state.sources_processed
-            state_progress = state.progress
-            await db.execute(
-                update(TaskQueue)
-                .where(TaskQueue.id == task_id)
-                .values(progress=state_progress, updated_at=utcnow())
-            )
-            await db.commit()
+    betweenness_cb: dict[int, float] | None = None
+    if resumed_state and resumed_state.betweenness_partial:
+        if resumed_state.sources_processed >= total_betweenness_sources:
+            betweenness_cb = resumed_state.betweenness_partial
+        else:
+            partial_betweenness = resumed_state.betweenness_partial
+            resume_betweenness_from = resumed_state.sources_processed
 
     if with_centrality:
-        cb, _ = betweenness_centrality_batch(
-            adj, n, k=total_betweenness_sources,
-            resume_from=resume_betweenness_from,
-            partial_cb=partial_betweenness,
+        if betweenness_cb is None:
+            betweenness_cb, _ = betweenness_centrality_batch(
+                adj,
+                n,
+                k=total_betweenness_sources,
+                resume_from=resume_betweenness_from,
+                partial_cb=partial_betweenness,
+            )
+        between = apply_betweenness_scale(
+            betweenness_cb, n, total_betweenness_sources
         )
-        between = apply_betweenness_scale(cb, n, total_betweenness_sources)
         state_progress = 90
     else:
         state_progress = 70
+    await _set_progress(db, task_id, state_progress)
+    if await check_task_cancelled(db, task_id):
+        await _save_stage_state(
+            db,
+            task_id,
+            TagNetworkState(
+                stage="betweenness_centrality",
+                progress=state_progress,
+                labels=dict(communities),
+                sources_processed=(
+                    total_betweenness_sources if with_centrality else 0
+                ),
+                betweenness_partial=dict(betweenness_cb or {}),
+            ),
+        )
+        return None
 
     # 4. 桥接节点检测
     bridges = detect_bridges(adj, edge_pairs, communities, n) if with_communities else set()

@@ -351,7 +351,9 @@ describe('API 封装层', () => {
 
       const editBody = { dry_run: true, rules: [{ action: 'rename' }] } as never
       await tagAdvanced.batchEditTags(editBody)
-      expect(mocks.post).toHaveBeenCalledWith('/tags/batch-edit', editBody)
+      expect(mocks.post).toHaveBeenCalledWith('/tags/batch-edit', editBody, {
+        timeout: 120000,
+      })
     })
 
     it('层级树 parent_id=null 表示根 / 移动 / 历史 / 回滚', async () => {
@@ -407,12 +409,20 @@ describe('API 封装层', () => {
 
     it('颜色剥离 / 观察名单 / 共现 / 别名建议 / 批量合并', async () => {
       await tagAdvanced.stripColorDryRun({ category: 'color' })
-      expect(mocks.post).toHaveBeenCalledWith('/tags/color-strip/dry-run', {
-        category: 'color',
-      })
+      expect(mocks.post).toHaveBeenCalledWith(
+        '/tags/color-strip/dry-run',
+        {
+          category: 'color',
+        },
+        { timeout: 120000 },
+      )
 
       await tagAdvanced.stripColorApply({ limit: 100 })
-      expect(mocks.post).toHaveBeenCalledWith('/tags/color-strip/apply', { limit: 100 })
+      expect(mocks.post).toHaveBeenCalledWith(
+        '/tags/color-strip/apply',
+        { limit: 100 },
+        { timeout: 120000 },
+      )
 
       await tagAdvanced.fetchWatchList({ days: 7, max_usage: 3 })
       expect(mocks.get).toHaveBeenLastCalledWith('/tags/watchlist', {
@@ -434,10 +444,14 @@ describe('API 封装层', () => {
       })
 
       await tagAdvanced.mergeTagsBatch([1, 2], 3)
-      expect(mocks.post).toHaveBeenLastCalledWith('/tags/merge-batch', {
-        source_ids: [1, 2],
-        target_id: 3,
-      })
+      expect(mocks.post).toHaveBeenLastCalledWith(
+        '/tags/merge-batch',
+        {
+          source_ids: [1, 2],
+          target_id: 3,
+        },
+        { timeout: 120000 },
+      )
     })
   })
 

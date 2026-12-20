@@ -146,7 +146,7 @@ async function deleteSelected() {
   const ids = Array.from(selectedIds.value)
   Modal.confirm({
     title: '确认删除',
-    content: `确定删除选中的 ${ids.length} 个标签吗？删除后不可恢复。`,
+    content: `确定删除选中的 ${ids.length} 个标签吗？操作会写入历史记录，可回滚。`,
     onOk: async () => {
       try {
         await batchDeleteTags(ids)

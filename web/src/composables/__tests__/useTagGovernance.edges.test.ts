@@ -123,6 +123,7 @@ describe('颜色剥离失败分支', () => {
   it('执行失败：提示「执行失败」，返回 false，applying 复位', async () => {
     mocks.stripColorApply.mockRejectedValue({ response: { data: { detail: '写历史失败' } } })
     const api = useColorStrip()
+    api.preview.value = previewPayload() as never
 
     await expect(api.runApply()).resolves.toBe(false)
 
@@ -197,8 +198,8 @@ describe('别名建议失败分支', () => {
     expect(api.loading.value).toBe(false)
   })
 
-  it('设别名失败：提示「设别名失败」，返回 false，不隐藏该对', async () => {
-    mocks.createAlias.mockRejectedValue({ response: { data: {} } })
+  it('合并并保留别名失败：提示「合并失败」，返回 false，不隐藏该对', async () => {
+    mocks.mergeTags.mockRejectedValue({ response: { data: {} } })
     const api = useAliasSuggestions()
     const pair = {
       similarity: 0.7,
@@ -211,7 +212,8 @@ describe('别名建议失败分支', () => {
 
     await expect(api.makeAlias(pair as never)).resolves.toBe(false)
 
-    expect(Message.error).toHaveBeenCalledWith('设别名失败')
+    expect(Message.error).toHaveBeenCalledWith('合并失败')
+    expect(mocks.createAlias).not.toHaveBeenCalled()
     expect(api.suggestions.value).toHaveLength(1)
     expect(api.busy.value).toBe(false)
   })

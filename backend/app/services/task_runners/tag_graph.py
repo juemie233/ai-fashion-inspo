@@ -4,9 +4,8 @@
 任务 result：analyze_tag_network 的返回结构（节点含社区/中心度/桥接标记 + 边 + 社区摘要）。
 
 暂停/恢复机制：
-- 暂停会把任务标为 paused，执行器在批次边界停止（当前网络图分析没有可靠的
-  阶段快照写入，恢复后由 worker 重新认领并幂等重跑）；
-- 若未来写入 stage_state，执行器会优先使用它续算。
+- 暂停会把任务标为 paused，执行器在阶段边界停止并保存 last_stage/stage_state；
+- 恢复后由 worker 重新认领，analyze_tag_network 优先从 stage_state 续算。
 """
 
 import logging
@@ -84,8 +83,16 @@ async def execute_tag_network_analyze(db: AsyncSession, task: TaskQueue) -> None
         resume_from_state=resume_state,
     )
 
+    if result is None:
+        # 暂停/取消已由 analyze_tag_network 保存阶段状态；保持外部状态不被覆盖，
+        # 由 worker 收尾逻辑确认暂停/取消，恢复时重新认领并从 stage_state 续算。
+        logger.info("网络图分析在阶段边界暂停/取消: #%s", task.id)
+        return
+
     task.result = result
     task.progress = 100
+    task.stage_state = None
+    task.last_stage = None
     task.updated_at = utcnow()
     await db.commit()
     logger.info(f"网络图分析完成: #{task.id} 节点 {len(result['nodes'])} 个")
