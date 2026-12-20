@@ -245,7 +245,8 @@ export default function PersonRatingScreen() {
   const handleRate = useCallback(
     async (value: number) => {
       const row = currentRef.current
-      if (!row || savingRef.current || deletingRef.current) return
+      // 评分成功后 500ms 自动换图定时器未触发前不允许再点星：同一张图重复提交会重复计数
+      if (!row || savingRef.current || deletingRef.current || timerRef.current) return
       savingRef.current = true
       if (mountedRef.current) setSaving(true)
       try {
@@ -280,9 +281,11 @@ export default function PersonRatingScreen() {
   const openTrash = useCallback(() => {
     const id = currentRef.current?.inspiration_id
     if (!id || savingRef.current || deletingRef.current) return
+    // 刚评完还没自动换图时打开删除弹层：先取消换图定时器，避免弹层开着时后台换图/换博主
+    clearNextTimer()
     setTrashTargetId(id)
     setReasonOpen(true)
-  }, [])
+  }, [clearNextTimer])
 
   /** 选了原因后移入垃圾桶：成功后本地统计减一，并抽下一张/切下一位 */
   const confirmTrash = useCallback(
@@ -300,13 +303,15 @@ export default function PersonRatingScreen() {
         successFeedback()
         // 素材库 store 里还留着这条，刷新一下（回素材库时不显示已删素材）
         void fetchInspirations()
+        // 刚点过星（rating>0）的图又被移入垃圾桶：未评数不能再减一次（评分时已减过）
+        const wasRated = (currentRef.current?.rating ?? 0) > 0
         updateCurrent(null)
         const idx = queueIndexRef.current
         const q = queueRef.current
         const blogger = q[idx]
         if (blogger) {
           const nextQ = [...q]
-          nextQ[idx] = withImageRemoved(blogger)
+          nextQ[idx] = withImageRemoved(blogger, wasRated)
           updateQueue(nextQ)
         }
         const updated = queueRef.current[idx]
@@ -364,7 +369,7 @@ export default function PersonRatingScreen() {
         ) : null}
       </View>
 
-      {error && currentBlogger ? (
+      {error && currentBlogger && current ? (
         <AppText variant="caption" color="dangerText" style={styles.errorHint}>
           {error}
         </AppText>
@@ -515,9 +520,28 @@ export default function PersonRatingScreen() {
                 </AppText>
               ) : null}
             </>
-          ) : (
+          ) : loading ? (
             <View style={styles.waiting}>
               <ActivityIndicator color={theme.color.brandFill} />
+              <AppText variant="caption" color="textTertiary">
+                正在抽取 {currentBlogger.name} 的下一张未评分图片…
+              </AppText>
+            </View>
+          ) : error ? (
+            /* 抽图失败：给出错误与重试入口（旧逻辑会一直停在等待文案上，点无可点） */
+            <View style={styles.waiting}>
+              <AppText variant="caption" color="dangerText" style={styles.hint}>
+                {error}
+              </AppText>
+              <Button
+                testID="person-rate-retry-image"
+                title="重试"
+                variant="secondary"
+                onPress={() => void nextImage()}
+              />
+            </View>
+          ) : (
+            <View style={styles.waiting}>
               <AppText variant="caption" color="textTertiary">
                 正在抽取 {currentBlogger.name} 的下一张未评分图片…
               </AppText>

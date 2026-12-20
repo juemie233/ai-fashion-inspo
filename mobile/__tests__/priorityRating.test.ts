@@ -116,3 +116,23 @@ describe('展示函数', () => {
     expect(queueHint(100, 10)).toBe('共 100 位待评博主（本次载入前 10 位）')
   })
 })
+
+describe('withImageRemoved（刚评过星的图）', () => {
+  it('已评过的图再移入垃圾桶：未评数不再减一，图片 -1、覆盖率重算', () => {
+    const b = {
+      blogger_id: 9,
+      name: '博主9',
+      platform: 'douyin',
+      avatar_path: null,
+      image_count: 3,
+      rated_count: 2,
+      unrated_count: 1,
+      rating_average: 4,
+      coverage: 2 / 3,
+    }
+    const next = withImageRemoved(b, true)
+    expect(next.image_count).toBe(2)
+    expect(next.unrated_count).toBe(1)
+    expect(next.coverage).toBe(1) // 2 已评 / 剩余 2 张
+  })
+})

@@ -219,4 +219,45 @@ describe('人物优先评分（移植 Web 端）', () => {
     )
     expect(api.fetchBloggerRandomUnratedImage).not.toHaveBeenCalled()
   })
+
+  it('抽下一张失败（当前博主还在）：显示错误与重试，点重试恢复', async () => {
+    render(<PersonRatingScreen />)
+    await waitFor(() => expect(screen.getByTestId('person-rate-next-image')).toBeTruthy())
+    api.fetchBloggerRandomUnratedImage.mockRejectedValueOnce(new Error('boom'))
+
+    fireEvent.press(screen.getByTestId('person-rate-next-image'))
+
+    await waitFor(() => expect(screen.getByTestId('person-rate-retry-image')).toBeTruthy())
+    expect(screen.getByText('B博主')).toBeTruthy()
+
+    fireEvent.press(screen.getByTestId('person-rate-retry-image'))
+    await waitFor(() => expect(screen.getByTestId('person-rate-next-image')).toBeTruthy())
+    expect(api.fetchBloggerRandomUnratedImage).toHaveBeenCalledTimes(3)
+  })
+
+  it('评分后 500ms 自动换图前再点星被忽略（不重复提交、不重复计数）', async () => {
+    render(<PersonRatingScreen />)
+    await waitFor(() => expect(screen.getByTestId('person-rating-stars-4')).toBeTruthy())
+
+    fireEvent.press(screen.getByTestId('person-rating-stars-4'))
+    await waitFor(() => expect(api.rateInspiration).toHaveBeenCalledTimes(1))
+    // 自动换图定时器未触发前再点星：应被忽略
+    fireEvent.press(screen.getByTestId('person-rating-stars-5'))
+    await waitFor(() => expect(screen.getByText('本次已评 1 张')).toBeTruthy())
+    expect(api.rateInspiration).toHaveBeenCalledTimes(1)
+    expect(api.rateInspiration).toHaveBeenCalledWith('img-2-1', 4)
+  })
+
+  it('评分后立刻打开删除原因弹层：取消自动换图（弹层开着时不后台抽图）', async () => {
+    render(<PersonRatingScreen />)
+    await waitFor(() => expect(screen.getByTestId('person-rate-trash')).toBeTruthy())
+
+    fireEvent.press(screen.getByTestId('person-rating-stars-4'))
+    await waitFor(() => expect(screen.getByText('本次已评 1 张')).toBeTruthy())
+    fireEvent.press(screen.getByTestId('person-rate-trash'))
+    await waitFor(() => expect(screen.getByText('选择删除原因')).toBeTruthy())
+
+    await new Promise((resolve) => setTimeout(resolve, 650))
+    expect(api.fetchBloggerRandomUnratedImage).toHaveBeenCalledTimes(1)
+  })
 })
