@@ -448,10 +448,13 @@ def _normalize_note(item: dict[str, Any], note_url: str) -> dict[str, Any]:
 
 def _download_media_file(url: str, dest: Path, timeout: float = 60.0) -> None:
     """下载单个媒体文件到目标路径（先写 .part 临时文件再原子替换）。"""
-    import requests
-
+    # 已存在非空目标直接跳过：必须在 import requests 之前判断——桥接脚本在外部
+    # Spider_XHS 虚拟环境运行（那里有 requests），后端 CI 测试环境不装该包；
+    # 否则连「跳过下载」路径也会因缺包失败（CI run #50564838291 回归）。
     if dest.exists() and dest.stat().st_size > 0:
         return
+    import requests
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     headers = {

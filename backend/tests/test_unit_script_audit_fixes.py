@@ -261,7 +261,6 @@ def test_supervisor_stop_uses_process_tree_on_windows(tmp_path, monkeypatch):
             self.killed = True
 
     svc = object.__new__(mod.ManagedService)
-    svc.proc = _FakeProc()
     calls: list[list[str]] = []
 
     def _fake_run(cmd, **_kwargs):
@@ -269,13 +268,29 @@ def test_supervisor_stop_uses_process_tree_on_windows(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(mod.subprocess, "run", _fake_run)
-    svc.stop()
 
+    # Windows 分支：taskkill /T 结束进程树并 wait
+    proc_win = _FakeProc()
+    svc.proc = proc_win
+    with monkeypatch.context() as m:
+        m.setattr(mod.os, "name", "nt")
+        svc.stop()
     assert svc.proc is None
-    if os.name == "nt":
-        assert any("taskkill" in c[0] and "/T" in c for c in calls)
-    else:
-        assert svc.terminated is True
+    assert proc_win.waited is True
+    assert any("taskkill" in c[0] and "/T" in c for c in calls)
+
+    # 非 Windows 分支：直接 terminate + wait，不调用 taskkill（两条分支都测，
+    # 避免「本机 Windows 绿、CI ubuntu 走 else 才暴露断言写错对象」的平台盲区）
+    calls.clear()
+    proc_posix = _FakeProc()
+    svc.proc = proc_posix
+    with monkeypatch.context() as m:
+        m.setattr(mod.os, "name", "posix")
+        svc.stop()
+    assert svc.proc is None
+    assert proc_posix.terminated is True
+    assert proc_posix.waited is True
+    assert calls == []
 
 
 def test_backup_retention_reports_delete_failures(tmp_path, monkeypatch):

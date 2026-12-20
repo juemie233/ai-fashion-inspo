@@ -59,8 +59,26 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 | 时区/时间格式 | 断言差 8 小时 | 全程 UTC（`TZ=UTC`），API 时间串必须带 `Z`/`+00:00` |
 | 换行/编码差异 | 文本 diff、读取失败 | 显式 `encoding="utf-8"`，换行归一化后再比较 |
 | 文档引用被 gitignore 的本地私有文件 | 本机文档漂移绿、CI 报断链或路径不存在 | 私有文档只写《标题》纯文本、不建 `.md` 相对链接；检查器按干净 checkout 口径判断存在性；提交前用干净 clone 跑 `check_docs_drift.py` |
+| 跨平台分支测试的平台盲区 | Windows 本机绿、CI ubuntu 报 `AttributeError: 'ManagedService' object has no attribute 'terminated'` | 跨平台逻辑用 `monkeypatch.setattr(mod.os, "name", ...)` 同时跑两条分支并断言 stop 前保存的对象（不要在宿主 OS 才走的分支里写错断言对象） |
+| 脚本依赖外部虚拟环境才有的包 | 后端 pytest 报 `ModuleNotFoundError: No module named 'requests'` | 外部 Spider_XHS venv 专属依赖（如 `requests`）延迟到真正下载时再 import；存在性判断/跳过路径不依赖后端未声明的包 |
 
 ## 5. 失败档案（按时间倒序，只追加）
+
+### 2026-12-20｜run #50564838291｜backend：Linux 平台盲区的 supervisor 测试断言 + 桥接脚本跳过分支提前 import requests
+
+- **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/50564838291 （失败 job：https://github.com/juemie233/ai-fashion-inspo/actions/runs/50564838291/job/156023419270 ；head `020e1a4`）
+- **失败 job/step**：backend 第 12 步「pytest 全量 + 覆盖率棘轮（≥82.9%）」；其余 job（mobile / web / docs-drift）均 success。
+- **报错原文关键行**：
+  - `FAILED tests/test_unit_script_audit_fixes.py::test_supervisor_stop_uses_process_tree_on_windows - AttributeError: 'ManagedService' object has no attribute 'terminated'`（`backend/tests/test_unit_script_audit_fixes.py:278`）
+  - `FAILED tests/test_unit_spider_xhs.py::TestBridgeScript::test_unpack_api_result_and_download_skip_existing - ModuleNotFoundError: No module named 'requests'`（`backend/scripts/spider_xhs_bridge.py:451`）
+- **根因**：
+  1. supervisor 停止用例在 POSIX 分支断言 `svc.terminated`，但 `terminated` 是 `_FakeProc` 的字段且 `stop()` 后 `svc.proc` 已被置空；Windows 本机走 `os.name == "nt"` 的 taskkill 分支不会执行该断言，ubuntu 才暴露（平台盲区 + 断言对象写错）。
+  2. `spider_xhs_bridge.py` 的 `_download_media_file` 先 `import requests` 再判断「目标已存在非空则跳过」；桥接脚本设计在外部 Spider_XHS 虚拟环境运行（有 requests），后端 CI 测试环境不装该包，测试覆盖的跳过路径也被导入错误打断。
+- **修复**：同批提交（含本条目，提交信息引用本节条目）：
+  - 用例同时用 `monkeypatch.context()` 切 `nt` / `posix` 两条分支，断言 stop 前保存的 `proc_win.waited` 与 `proc_posix.terminated/waited`（posix 分支不得调用 taskkill）；
+  - `_download_media_file` 将「已存在非空目标直接返回」移到 `import requests` 之前（延迟导入）。
+- **验证**：本地定向两用例及两测试文件通过；干净 clone 范围门禁 7/16 通过——后端全量 **5930 passed / 覆盖率 94.16%**、ruff / vulture / mypy、脚本规范（96 脚本 / 86 断言）、文档生成物一致、文档漂移（98 篇 / 832 路径 / 1105 端点）。
+- **防复发**：见 §4 新增两行——跨平台分支测试用 `monkeypatch` 切 `os.name` 同时覆盖两条分支；外部 venv 专属依赖延迟导入，存在性/跳过路径不依赖未声明的后端包。
 
 ### 2026-12-20｜run #50564838291｜backend：余弦相似度对次正规数分量越界导致属性测试失败
 
