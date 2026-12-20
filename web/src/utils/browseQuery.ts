@@ -8,7 +8,7 @@
 export const DEFAULT_BROWSE_SORT = 'newest'
 
 /** 后端 /api/inspirations 支持的排序枚举（与前端 sortOptions 保持一致） */
-export const BROWSE_SORT_VALUES = [
+const BROWSE_SORT_VALUES = [
   'newest',
   'oldest',
   'updated',
@@ -20,7 +20,7 @@ export const BROWSE_SORT_VALUES = [
   'unrated_first',
 ] as const
 
-export type BrowseSort = (typeof BROWSE_SORT_VALUES)[number]
+type BrowseSort = (typeof BROWSE_SORT_VALUES)[number]
 
 /** 排序偏好持久化 key（与 HomeView 共用） */
 export const SORT_STORAGE_KEY = 'masonry-sort'

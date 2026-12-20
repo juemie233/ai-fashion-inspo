@@ -61,8 +61,19 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 | 文档引用被 gitignore 的本地私有文件 | 本机文档漂移绿、CI 报断链或路径不存在 | 私有文档只写《标题》纯文本、不建 `.md` 相对链接；检查器按干净 checkout 口径判断存在性；提交前用干净 clone 跑 `check_docs_drift.py` |
 | 跨平台分支测试的平台盲区 | Windows 本机绿、CI ubuntu 报 `AttributeError: 'ManagedService' object has no attribute 'terminated'` | 跨平台逻辑用 `monkeypatch.setattr(mod.os, "name", ...)` 同时跑两条分支并断言 stop 前保存的对象（不要在宿主 OS 才走的分支里写错断言对象） |
 | 脚本依赖外部虚拟环境才有的包 | 后端 pytest 报 `ModuleNotFoundError: No module named 'requests'` | 外部 Spider_XHS venv 专属依赖（如 `requests`）延迟到真正下载时再 import；存在性判断/跳过路径不依赖后端未声明的包 |
+| 仅本模块使用的常量/类型被 `export` | `前端新增死代码 2 条：src/utils/browseQuery.ts - BROWSE_SORT_VALUES / BrowseSort (used in module)` | 仅文件内部使用的常量/类型不要 `export`；新增导出前先想清楚消费者；提交前跑 `node scripts/ci/check-web-dead-code.mjs` |
 
 ## 5. 失败档案（按时间倒序，只追加）
+
+### 2026-12-20｜本地门禁（干净 clone）：素材库审查提交遗留 browseQuery 未使用导出触发死代码基线
+
+- **运行**：本地 `bash scripts/ci/test.sh --no-cache --files=<属性测试第四批 8 文件>`（干净 clone，HEAD `5a75729`，包含 `4090ec9`；无远端 run 链接）
+- **失败 job/step**：第 11 项「前端死代码基线（ts-prune + Vue 组件引用）」。
+- **报错原文**：`前端新增死代码 2 条：src/utils/browseQuery.ts - BROWSE_SORT_VALUES (used in module)`、`src/utils/browseQuery.ts - BrowseSort (used in module)`。
+- **根因**：上一条素材库审查修复 `4090ec9` 在 `browseQuery.ts` 新增了 `BROWSE_SORT_VALUES` 与 `BrowseSort` 并 `export`，但两者只在模块内部（`normalizeBrowseSort`）使用；ts-prune 对仅本模块使用的导出报新增死代码。该提交在本地验证时未跑死代码基线，导致后续干净 clone 门禁被阻塞。
+- **修复**：同批提交（含本条目，提交信息引用本节条目）：移除 `BROWSE_SORT_VALUES` 与 `BrowseSort` 的 `export`（仍保留模块内使用，行为/类型不变）。
+- **验证**：`node scripts/ci/check-web-dead-code.mjs` 通过、Web 类型检查与后续范围门禁第 8~16 项通过。
+- **防复发**：见 §4 新增行——仅本模块使用的常量/类型不要导出；新增导出前确认有跨文件消费者，提交前跑死代码基线。
 
 ### 2026-12-20｜run #50564838291｜backend：Linux 平台盲区的 supervisor 测试断言 + 桥接脚本跳过分支提前 import requests
 
