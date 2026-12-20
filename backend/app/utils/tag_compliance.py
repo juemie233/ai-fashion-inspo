@@ -30,9 +30,10 @@
 """
 
 # 袜类结尾词：命中其一即视为袜类单品名
+# 注意「袜子」以「子」结尾，必须单列（否则「白色袜子」会被当成非袜类拆色）
 HOSIERY_TYPE_SUFFIXES = (
     "丝袜", "长筒袜", "过膝袜", "连裤袜", "中筒袜", "短袜", "船袜",
-    "网袜", "渔网袜", "堆堆袜", "踝袜", "袜套", "袜",
+    "网袜", "渔网袜", "堆堆袜", "踝袜", "袜套", "袜子", "袜",
 )
 
 # 袜类常见简称：不属于 HOSIERY_TYPE_SUFFIXES 结尾，但同样按袜类单品处理
@@ -41,7 +42,7 @@ HOSIERY_SHORT_ITEM_NAMES = frozenset({"黑丝", "白丝", "肉丝"})
 _HOSIERY_EXTRA_SUFFIXES = ("光腿神器",)
 _HOSIERY_ITEM_SUFFIXES = HOSIERY_TYPE_SUFFIXES + _HOSIERY_EXTRA_SUFFIXES
 # 鞋靴单品结尾词（含「靴子」「鞋子」这类以「子」结尾的写法）
-SHOE_ITEM_SUFFIXES = ("鞋", "靴", "靴子", "拖")
+SHOE_ITEM_SUFFIXES = ("鞋", "靴", "靴子", "鞋子", "拖")
 
 # 颜色描述词：整名含其一即视为「带了颜色」，不属于裸词（不误丢）
 COLOR_HINTS = (
@@ -62,7 +63,7 @@ HOSIERY_LENGTH_HINTS = (
 # 注意：小白鞋本身含颜色语义，不列入。
 SHOE_BARE_WORDS = frozenset({
     # 鞋
-    "高跟鞋", "中跟鞋", "低跟鞋", "细跟鞋", "粗跟鞋", "坡跟鞋", "猫跟鞋",
+    "鞋子", "高跟鞋", "中跟鞋", "低跟鞋", "细跟鞋", "粗跟鞋", "坡跟鞋", "猫跟鞋",
     "凉鞋", "高跟凉鞋", "凉拖", "拖鞋", "人字拖", "洞洞鞋", "沙滩鞋",
     "乐福鞋", "牛津鞋", "德比鞋", "帆布鞋", "运动鞋", "跑鞋", "板鞋", "老爹鞋",
     "皮鞋", "单鞋", "玛丽珍鞋", "芭蕾鞋", "豆豆鞋", "穆勒鞋", "渔夫鞋",
@@ -157,15 +158,33 @@ def is_color_carry_item_type(name: str) -> bool:
     return is_hosiery_item_name(name) or is_shoe_item_name(name)
 
 
+_SINGLE_COLOR_ITEM_SUFFIX_CHARS = ("鞋", "靴", "拖", "袜")
+
+
 def item_type_has_color_word(name: str, color: str = "") -> bool:
-    """判断单品名自身是否已含颜色语义（避免「白色」+「小白鞋」叠成重复色名）。"""
-    if any(hint in name for hint in COLOR_HINTS):
+    """判断单品名自身是否已含颜色语义（避免「白色」+「小白鞋」叠成重复色名）。
+
+    - 传入 ``color`` 时只判断该颜色是否已写在名称开头/自身（如「白色连裤袜」
+      「小白鞋」「黑丝」「白鞋」「彩色厚底凉鞋」），不会把「尖头细跟红底高跟鞋」
+      里的「红底」误判为整体颜色而漏加 color 字段的颜色；
+    - 未传 ``color``（存量基础标签探测）时按常见颜色字宽泛判定。
+    """
+    if not color:
+        return any(hint in name for hint in COLOR_HINTS)
+    if name.startswith(color):
         return True
-    if color:
-        stem = color[:-1] if color.endswith("色") and len(color) > 1 else color
-        if stem and stem in name:
-            return True
-    return False
+    stem = color[:-1] if color.endswith("色") and len(color) > 1 else color
+    if len(stem) >= 2 and name.startswith(stem):
+        return True
+    if name.startswith(("黑丝", "白丝", "肉丝")):
+        return True
+    if len(name) >= 2 and name[0] == "小" and name[1] in COLOR_HINTS:
+        return True
+    return (
+        len(name) >= 2
+        and name[0] in COLOR_HINTS
+        and name[1] in _SINGLE_COLOR_ITEM_SUFFIX_CHARS
+    )
 
 
 def compose_colored_item_type(base_name: str, color: str) -> str:

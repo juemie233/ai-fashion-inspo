@@ -378,6 +378,51 @@ def test_color_not_duplicated_when_type_already_has_color_word():
     assert by_cat.get("color") == ["白色", "黑色"]
 
 
+def test_hosiery_and_shoe_plain_words_keep_color():
+    """「袜子」「鞋子」这类以「子」结尾的泛称也按袜/鞋保留颜色；裸词仍丢弃。"""
+    data = {
+        "items": [
+            {"type": "袜子", "color": "白色", "features": []},
+            {"type": "鞋子", "color": "黑色", "features": []},
+            {"type": "袜子", "color": "", "features": []},
+            {"type": "鞋子", "color": "", "features": []},
+        ]
+    }
+    by_cat = _names_by_category(data)
+    assert by_cat.get("item_type") == ["白色袜子", "黑色鞋子"]
+    assert by_cat.get("color") == ["白色", "黑色"]
+
+
+def test_red_sole_heel_still_prepends_color_field():
+    """「红底」是鞋底细节不是整体颜色，color 字段的黑色仍要补到单品名前。"""
+    data = {
+        "items": [
+            {"type": "尖头细跟红底高跟鞋", "color": "黑色", "features": ["红底"]},
+            {"type": "红底高跟鞋", "color": "黑色", "features": []},
+        ]
+    }
+    by_cat = _names_by_category(data)
+    assert by_cat.get("item_type") == [
+        "黑色尖头细跟红底高跟鞋",
+        "黑色红底高跟鞋",
+    ]
+    assert by_cat.get("color") == ["黑色"]
+
+
+def test_placeholder_color_ignored_for_hosiery_and_shoes():
+    """color 为「无/未知」等占位值时按空颜色处理：已有前缀颜色照常保留，裸鞋仍丢弃。"""
+    data = {
+        "items": [
+            {"type": "白色连裤袜", "color": "无", "features": []},
+            {"type": "高跟鞋", "color": "未知", "features": []},
+            {"type": "鞋子", "color": "none", "features": []},
+        ]
+    }
+    by_cat = _names_by_category(data)
+    assert by_cat.get("item_type") == ["白色连裤袜"]
+    assert by_cat.get("color") == ["白色"]
+
+
 def test_multiple_leading_color_prefixes_are_split():
     """叠加颜色前缀（粉色 + 豹纹）逐个剥离，避免残留「豹纹连衣裙」."""
     data = {

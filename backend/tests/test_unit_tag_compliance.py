@@ -10,6 +10,7 @@ import pytest
 from app.utils.tag_compliance import (
     NONCOMPLIANT_REASONS,
     classify_noncompliant,
+    compose_colored_item_type,
     is_bare_garment_word,
     is_bare_hosiery_word,
     is_bare_shoe_word,
@@ -18,10 +19,11 @@ from app.utils.tag_compliance import (
     is_hosiery_item_name,
     is_lengthless_silk_word,
     is_shoe_item_name,
+    item_type_has_color_word,
 )
 
 
-@pytest.mark.parametrize("name", ["丝袜", "过膝袜", "吊带袜", "连裤袜", "袜套", "堆堆袜"])
+@pytest.mark.parametrize("name", ["丝袜", "过膝袜", "吊带袜", "连裤袜", "袜套", "堆堆袜", "袜子"])
 def test_bare_hosiery_hit(name: str) -> None:
     """无颜色袜类词判为裸词。"""
     assert is_bare_hosiery_word(name)
@@ -72,7 +74,7 @@ def test_bare_skirt_miss(name: str) -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "高跟鞋", "凉鞋", "高跟凉鞋", "乐福鞋", "牛津鞋", "德比鞋",
+        "鞋子", "高跟鞋", "凉鞋", "高跟凉鞋", "乐福鞋", "牛津鞋", "德比鞋",
         "马丁靴", "高筒靴", "骑士靴", "凉拖",
     ],
 )
@@ -128,17 +130,51 @@ def test_is_bare_garment_word_union(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["连裤袜", "白色过膝袜", "黑丝", "白丝", "肉丝", "光腿神器", "堆堆袜"]
+    "name",
+    ["连裤袜", "白色过膝袜", "袜子", "白色袜子", "黑丝", "白丝", "肉丝", "光腿神器", "堆堆袜"],
 )
 def test_is_hosiery_item_name(name: str) -> None:
-    """袜类/丝袜单品名（含简称、光腿神器）识别为保留颜色品类。"""
+    """袜类/丝袜单品名（含袜子、简称、光腿神器）识别为保留颜色品类。"""
     assert is_hosiery_item_name(name)
 
 
-@pytest.mark.parametrize("name", ["高跟鞋", "红色细跟高跟鞋", "切尔西短靴", "凉拖", "靴子"])
+@pytest.mark.parametrize(
+    "name", ["高跟鞋", "红色细跟高跟鞋", "切尔西短靴", "凉拖", "靴子", "鞋子", "白色鞋子"]
+)
 def test_is_shoe_item_name(name: str) -> None:
-    """以鞋/靴/靴子/拖结尾的鞋靴单品识别为保留颜色品类。"""
+    """以鞋/靴/靴子/鞋子/拖结尾的鞋靴单品识别为保留颜色品类。"""
     assert is_shoe_item_name(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "color", "expected"),
+    [
+        ("小白鞋", "白色", True),
+        ("白鞋", "白色", True),
+        ("黑丝", "黑色", True),
+        ("黑丝连裤袜", "黑色", True),
+        ("白色连裤袜", "白色", True),
+        ("彩色厚底凉鞋", "彩色", True),
+        ("透明丝袜", "透明", True),
+        # 「红底」是鞋底细节不是整体颜色：仍需前置 color 字段的黑色
+        ("尖头细跟红底高跟鞋", "黑色", False),
+        ("红底高跟鞋", "黑色", False),
+        ("连裤袜", "米白色", False),
+    ],
+)
+def test_item_type_has_color_word_specific_color(
+    name: str, color: str, expected: bool
+) -> None:
+    """传入具体颜色时只认名称自身已带该颜色，避免「红底」误判为整体颜色。"""
+    assert item_type_has_color_word(name, color) is expected
+
+
+def test_compose_colored_item_type_keeps_red_sole_color():
+    """红底高跟鞋 + color 黑色 必须补上黑色，而不是被「红底」误判为已带色。"""
+    assert compose_colored_item_type("尖头细跟红底高跟鞋", "黑色") == "黑色尖头细跟红底高跟鞋"
+    assert compose_colored_item_type("红底高跟鞋", "黑色") == "黑色红底高跟鞋"
+    assert compose_colored_item_type("小白鞋", "白色") == "小白鞋"
+    assert compose_colored_item_type("白色连裤袜", "白色") == "白色连裤袜"
 
 
 @pytest.mark.parametrize(

@@ -537,15 +537,27 @@ COLOR_ALIASES: dict[str, str] = {
 }
 
 
+_INVALID_COLOR_VALUES = frozenset({
+    "无", "无色", "无颜色", "未知", "不确定",
+    "NONE", "NULL", "UNKNOWN", "N/A", "NA",
+})
+
+
 def normalize_color(raw: str | None) -> str:
-    """将原始颜色值标准化为中文颜色名。"""
+    """将原始颜色值标准化为中文颜色名（无/未知等非颜色占位值返回空串）。"""
     if not raw or not isinstance(raw, str):
         return ""
 
     # 中文颜色：先做同义词归一（黑→黑色、纯黑→黑色等）
     if any("\u4e00" <= char <= "\u9fff" for char in raw):
         name = normalize_tag_name(raw.lstrip("#").strip())
+        if name in _INVALID_COLOR_VALUES:
+            return ""
         return COLOR_ALIASES.get(name, name)
+
+    # 英文占位值（如 none/unknown）不是颜色
+    if raw.strip().upper() in _INVALID_COLOR_VALUES:
+        return ""
 
     # 英文颜色名（可能带 # 前缀，如 "#Black"）
     upper_raw = raw.lstrip("#").strip().upper()
