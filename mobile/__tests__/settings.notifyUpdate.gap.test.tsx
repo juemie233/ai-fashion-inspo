@@ -45,14 +45,14 @@ const api = require('../services/api') as {
 }
 
 const NOTIFY_KEY = 'app:notifications-enabled'
-const CURRENT_VERSION_CODE = 37
-const CURRENT_VERSION = '0.12.0'
+const CURRENT_VERSION_CODE = 38
+const CURRENT_VERSION = '0.12.1'
 
 function release(over: Record<string, unknown> = {}) {
   return {
-    version: '0.12.0',
+    version: '0.12.1',
     version_code: CURRENT_VERSION_CODE + 1,
-    download_url: '/api/app/download?version=0.12.0',
+    download_url: '/api/app/download?version=0.12.1',
     apk_available: true,
     notes: '修复若干问题',
     ...over,
@@ -179,24 +179,24 @@ describe('手动检查更新', () => {
     fireEvent.press(screen.getByText('检查更新'))
 
     await waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(1))
-    expect(screen.getByText('发现新版本 v0.12.0')).toBeTruthy()
+    expect(screen.getByText('发现新版本 v0.12.1')).toBeTruthy()
 
     const [title, message, buttons] = (Alert.alert as jest.Mock).mock.calls[0] as [
       string,
       string,
       { text: string; onPress?: () => void }[],
     ]
-    expect(title).toBe('发现新版本 v0.12.0')
+    expect(title).toBe('发现新版本 v0.12.1')
     expect(message).toContain('修复若干问题')
     expect(message).toContain(
-      '下载地址：http://192.168.31.142:18888/api/app/download?version=0.12.0',
+      '下载地址：http://192.168.31.142:18888/api/app/download?version=0.12.1',
     )
     expect(buttons.map((b) => b.text)).toEqual(['稍后', '去下载'])
 
     buttons.find((b) => b.text === '去下载')?.onPress?.()
     await waitFor(() =>
       expect(Linking.openURL).toHaveBeenCalledWith(
-        'http://192.168.31.142:18888/api/app/download?version=0.12.0',
+        'http://192.168.31.142:18888/api/app/download?version=0.12.1',
       ),
     )
   })
@@ -209,7 +209,7 @@ describe('手动检查更新', () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText('发现新版本 v0.12.0，但安装包尚未就绪，请稍后再试'),
+        screen.getByText('发现新版本 v0.12.1，但安装包尚未就绪，请稍后再试'),
       ).toBeTruthy(),
     )
     expect(Alert.alert).not.toHaveBeenCalled()
@@ -242,7 +242,7 @@ describe('手动检查更新', () => {
     fireEvent.press(screen.getByText('检查更新'))
 
     await waitFor(() => expect(Alert.alert).toHaveBeenCalledTimes(1))
-    expect(screen.getByText('发现新版本 v0.12.0')).toBeTruthy()
+    expect(screen.getByText('发现新版本 v0.12.1')).toBeTruthy()
   })
 
   it('打开浏览器失败：弹可操作提示', async () => {
