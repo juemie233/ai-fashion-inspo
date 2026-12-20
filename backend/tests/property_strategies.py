@@ -41,6 +41,10 @@ formula_cell = st.one_of(
 # 64 位 dHash 十六进制串（16 位）
 hex_hash64 = st.integers(min_value=0, max_value=2**64 - 1).map(lambda v: f"{v:016x}")
 
+# #RRGGBB 颜色串（小写/大写两种口径）
+hex_color_lower = st.integers(min_value=0, max_value=0xFFFFFF).map(lambda v: f"#{v:06x}")
+hex_color_upper = st.integers(min_value=0, max_value=0xFFFFFF).map(lambda v: f"#{v:06X}")
+
 # 安全标签词：匹配 ai_parser 中裸词数组/集合的正则 [一-鿿A-Za-z][一-鿿A-Za-z0-9]*
 _SAFE_WORD_FIRST = "甜美风宽松修身法式日系衬衫裙鞋袜裤衣"
 _SAFE_WORD_REST = _SAFE_WORD_FIRST + "ABCXYZabcxyz0123456789"
