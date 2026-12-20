@@ -114,24 +114,25 @@ describe('随机评分（D 项）', () => {
     expect(api.rateInspiration).not.toHaveBeenCalled()
   })
 
-  it('移入垃圾桶：二次确认后提交并抽下一张', async () => {
+  it('移入垃圾桶：先选原因（与 Web 端相同的 6 项）再提交并抽下一张', async () => {
     render(<RandomRatingScreen />)
     await waitFor(() => expect(screen.getByTestId('random-rate-trash')).toBeTruthy())
 
     fireEvent.press(screen.getByTestId('random-rate-trash'))
-    await waitFor(() => expect(Alert.alert).toHaveBeenCalled())
 
-    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as {
-      text: string
-      onPress?: () => void | Promise<void>
-    }[]
-    expect(buttons.map((b) => b.text)).toEqual(['取消', '移入'])
+    // 删除原因弹层（不再是 Alert 二次确认）
+    await waitFor(() => expect(screen.getByText('选择删除原因')).toBeTruthy())
+    for (const label of ['质量差', '重复', '不喜欢', '隐私', 'AI 生成', '其他']) {
+      expect(screen.getByText(label)).toBeTruthy()
+    }
+    // 未选原因不能提交
+    fireEvent.press(screen.getByTestId('trash-reason-confirm'))
+    expect(api.trashInspiration).not.toHaveBeenCalled()
 
-    await act(async () => {
-      await buttons.find((b) => b.text === '移入')?.onPress?.()
-    })
+    fireEvent.press(screen.getByTestId('trash-reason-quality'))
+    fireEvent.press(screen.getByTestId('trash-reason-confirm'))
 
-    await waitFor(() => expect(api.trashInspiration).toHaveBeenCalledWith('a1'))
+    await waitFor(() => expect(api.trashInspiration).toHaveBeenCalledWith('a1', '质量差'))
     await waitFor(() => expect(api.fetchInspirationPage).toHaveBeenCalledTimes(2))
   })
 
@@ -163,16 +164,141 @@ describe('随机评分（D 项）', () => {
     await waitFor(() => expect(screen.getByTestId('random-rate-trash')).toBeTruthy())
 
     fireEvent.press(screen.getByTestId('random-rate-trash'))
-    await waitFor(() => expect(Alert.alert).toHaveBeenCalled())
-    const buttons = (Alert.alert as jest.Mock).mock.calls[0][2] as {
-      text: string
-      onPress?: () => void | Promise<void>
-    }[]
-    await act(async () => {
-      await buttons.find((b) => b.text === '移入')?.onPress?.()
-    })
+    await waitFor(() => expect(screen.getByText('选择删除原因')).toBeTruthy())
+    fireEvent.press(screen.getByTestId('trash-reason-other'))
+    fireEvent.press(screen.getByTestId('trash-reason-confirm'))
 
     const fetchInspirations = useInspirationStore.getState().fetchInspirations as unknown as jest.Mock
     await waitFor(() => expect(fetchInspirations).toHaveBeenCalled())
+    await waitFor(() => expect(api.trashInspiration).toHaveBeenCalledWith('a1', '其他'))
+  })
+
+  it('评分范围：默认混合；切「只评分图片」/「只评分视频」带 media_type 重抽', async () => {
+    render(<RandomRatingScreen />)
+    await waitFor(() => expect(screen.getByTestId('random-rating-stars')).toBeTruthy())
+    expect(api.fetchInspirationPage).toHaveBeenCalledWith(1, 5, {}, 'random')
+    expect(screen.getByTestId('rate-kind-mixed').props.accessibilityState.selected).toBe(true)
+
+    fireEvent.press(screen.getByTestId('rate-kind-image'))
+    await waitFor(() =>
+      expect(api.fetchInspirationPage).toHaveBeenLastCalledWith(
+        1,
+        5,
+        { media_type: 'image' },
+        'random',
+      ),
+    )
+    expect(screen.getByTestId('rate-kind-image').props.accessibilityState.selected).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('random-rating-stars')).toBeTruthy())
+
+    fireEvent.press(screen.getByTestId('rate-kind-video'))
+    await waitFor(() =>
+      expect(api.fetchInspirationPage).toHaveBeenLastCalledWith(
+        1,
+        5,
+        { media_type: 'video' },
+        'random',
+      ),
+    )
+    expect(screen.getByTestId('rate-kind-video').props.accessibilityState.selected).toBe(true)
+
+    fireEvent.press(screen.getByTestId('rate-kind-mixed'))
+    await waitFor(() =>
+      expect(api.fetchInspirationPage).toHaveBeenLastCalledWith(1, 5, {}, 'random'),
+    )
+  })
+
+  it('切范围时旧请求的响应被丢弃（最后发起的请求生效）', async () => {
+    let resolveOld: (v: unknown) => void = () => {}
+    api.fetchInspirationPage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve
+        }),
+    )
+    render(<RandomRatingScreen />)
+    await waitFor(() => expect(api.fetchInspirationPage).toHaveBeenCalledTimes(1))
+
+    // 旧请求（混合）还没回来时切到「只评分视频」
+    api.fetchInspirationPage.mockResolvedValueOnce({
+      items: [makeItem('v1', { media_type: 'video', source_type: 'douyin' })],
+      total: 1,
+      page: 1,
+      size: 5,
+    })
+    fireEvent.press(screen.getByTestId('rate-kind-video'))
+    await waitFor(() => expect(screen.getByText('抖音')).toBeTruthy())
+
+    // 旧响应晚到：应按序号丢弃，不覆盖视频结果
+    await act(async () => {
+      resolveOld({
+        items: [makeItem('i1', { source_type: 'xiaohongshu' })],
+        total: 1,
+        page: 1,
+        size: 5,
+      })
+    })
+    expect(screen.queryByText('小红书')).toBeNull()
+    expect(screen.getByText('抖音')).toBeTruthy()
+  })
+
+  it('视频素材：渲染播放器（点击封面开始播放，原生控件可暂停）并显示标签', async () => {
+    api.fetchInspirationPage.mockResolvedValue({
+      items: [
+        makeItem('v1', {
+          media_type: 'video',
+          tags: [
+            { tag: { id: 1, name: '连衣裙', category: 'item' }, confidence: 0.9 },
+            { tag: { id: 2, name: '通勤', category: 'style' }, confidence: 0.8 },
+          ],
+        }),
+      ],
+      total: 1,
+      page: 1,
+      size: 5,
+    })
+    const utils = render(<RandomRatingScreen />)
+
+    await waitFor(() => expect(screen.getByTestId('video-player')).toBeTruthy())
+    // 封面 + 播放按钮（点击后才播放；播放后由原生控件暂停/继续）
+    expect(screen.getByTestId('video-poster')).toBeTruthy()
+    expect(screen.getByText('标签')).toBeTruthy()
+    expect(screen.getByText('连衣裙')).toBeTruthy()
+    expect(screen.getByText('通勤')).toBeTruthy()
+    expect(findBareText(utils.toJSON())).toEqual([])
+
+    fireEvent.press(screen.getByTestId('video-poster'))
+    await waitFor(() => expect(screen.queryByTestId('video-poster')).toBeNull())
+  })
+
+  it('视频素材没有标签：显示「这个视频还没有标签」', async () => {
+    api.fetchInspirationPage.mockResolvedValue({
+      items: [makeItem('v1', { media_type: 'video', tags: [] })],
+      total: 1,
+      page: 1,
+      size: 5,
+    })
+    render(<RandomRatingScreen />)
+
+    await waitFor(() => expect(screen.getByText('这个视频还没有标签')).toBeTruthy())
+  })
+
+  it('图片素材：不展示标签，也不挂视频播放器', async () => {
+    api.fetchInspirationPage.mockResolvedValue({
+      items: [
+        makeItem('i1', {
+          tags: [{ tag: { id: 1, name: '连衣裙', category: 'item' }, confidence: 0.9 }],
+        }),
+      ],
+      total: 1,
+      page: 1,
+      size: 5,
+    })
+    render(<RandomRatingScreen />)
+
+    await waitFor(() => expect(screen.getByTestId('random-rating-stars')).toBeTruthy())
+    expect(screen.queryByTestId('video-player')).toBeNull()
+    expect(screen.queryByText('标签')).toBeNull()
+    expect(screen.queryByText('连衣裙')).toBeNull()
   })
 })

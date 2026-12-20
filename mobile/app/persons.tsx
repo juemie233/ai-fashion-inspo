@@ -29,6 +29,7 @@ import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { SkeletonList } from '../components/ui/Skeleton'
 import AppText from '../components/ui/AppText'
+import Button from '../components/ui/Button'
 import Icon from '../components/Icon'
 import { fetchPersons, getFileUrl, type Person, type PersonKind } from '../services/api'
 import { useInspirationStore } from '../hooks/useInspirations'
@@ -157,6 +158,17 @@ export default function PersonsScreen() {
           onChange={changeKind}
           testIDPrefix="person-kind"
         />
+
+        {/* 优先评分只在穿搭博主 tab 出现（与 Web 端一致：模特没有作品评分） */}
+        {kind === 'blogger' ? (
+          <Button
+            testID="person-rating-open"
+            title="优先评分（按最缺评分的博主排队）"
+            icon="star-outline"
+            variant="secondary"
+            onPress={() => router.push('/rate/person')}
+          />
+        ) : null}
 
         <View style={styles.searchBar}>
           <Icon name="search" size={theme.icon.sm} color={theme.color.textTertiary} />

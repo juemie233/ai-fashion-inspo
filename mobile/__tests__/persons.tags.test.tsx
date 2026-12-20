@@ -103,6 +103,16 @@ describe('PersonsScreen（人物列表）', () => {
     expect(screen.getByText('请检查网络或后端服务')).toBeTruthy()
     expect(screen.getByTestId('retry-button')).toBeTruthy()
   })
+
+  it('穿搭博主 tab 有「优先评分」入口；切到模特 tab 隐藏（与 Web 端一致）', async () => {
+    render(<PersonsScreen />)
+    await waitFor(() => expect(screen.getByTestId('person-rating-open')).toBeTruthy())
+
+    api.fetchPersons.mockResolvedValue({ items: [], total: 0, page: 1, size: 20 })
+    fireEvent.press(screen.getByText('模特'))
+
+    await waitFor(() => expect(screen.queryByTestId('person-rating-open')).toBeNull())
+  })
 })
 
 describe('PersonDetailScreen（作品墙）', () => {

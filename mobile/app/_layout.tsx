@@ -58,6 +58,7 @@ function RootNavigator() {
         <Stack.Screen name="scrape/f2" options={{ ...headerOptions, title: '抖音采集' }} />
         <Stack.Screen name="scrape/xhs" options={{ ...headerOptions, title: '小红书采集' }} />
         <Stack.Screen name="rate/random" options={{ ...headerOptions, title: '随机评分' }} />
+        <Stack.Screen name="rate/person" options={{ ...headerOptions, title: '人物优先评分' }} />
       </Stack>
     </>
   )

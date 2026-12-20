@@ -297,7 +297,7 @@ export async function removeTagFromInspiration(id: string, tagId: number): Promi
 }
 
 /** 垃圾桶原因枚举（与后端一致） */
-export type TrashReason = '质量差' | '重复' | '不喜欢' | '隐私' | '其他'
+export type TrashReason = '质量差' | '重复' | '不喜欢' | '隐私' | '其他' | 'AI生成'
 
 /** 把素材移入垃圾桶（软删除，可恢复） */
 export async function trashInspiration(id: string, reason?: TrashReason): Promise<Inspiration> {
@@ -558,6 +558,8 @@ export interface ListFilter {
   rating_min?: number
   /** 只看未评分（rating 为空或 0） */
   unrated?: boolean
+  /** 媒体类型：image 图片 / video 视频（不传 = 不限） */
+  media_type?: 'image' | 'video'
 }
 
 /** 排序键（后端 sort 支持的子集，其余留给 Web） */
@@ -824,6 +826,70 @@ export async function fetchPersonInspirations(
     id: String(raw.inspiration_id ?? raw.id ?? ''),
   })) as Inspiration[]
   return { items, total: Number(data?.total ?? 0), page, size }
+}
+
+/** 人物优先评分队列项（GET /api/bloggers/rating-priority，字段与 web/src/api/persons.ts 对齐） */
+export interface BloggerRatingPriorityItem {
+  blogger_id: number
+  name: string
+  platform: string
+  avatar_path?: string | null
+  /** 该博主的图片素材总数（未删除） */
+  image_count: number
+  /** 已评分图片数（rating > 0） */
+  rated_count: number
+  /** 未评分图片数（rating 为空或 0） */
+  unrated_count: number
+  /** 已评分图片的平均分；没有样本时为 null */
+  rating_average?: number | null
+  /** 覆盖率 = 已评 / 图片素材数（0~1） */
+  coverage: number
+}
+
+export interface BloggerRatingPriorityResponse {
+  items: BloggerRatingPriorityItem[]
+  /** 符合「还有未评分图片」的博主总数（不受 limit 影响） */
+  total: number
+}
+
+/** 人物优先评分队列（按已评占比升序返回还有未评分图片素材的博主） */
+export async function fetchBloggerRatingPriority(
+  limit = 1000,
+): Promise<BloggerRatingPriorityResponse> {
+  const { data } = await apiClient.get<{ items?: BloggerRatingPriorityItem[]; total?: number }>(
+    '/bloggers/rating-priority',
+    { params: { limit } },
+  )
+  const items = data?.items ?? []
+  return { items, total: Number(data?.total ?? items.length) }
+}
+
+/** 人物优先评分里的一张待评图片（GET /api/bloggers/{id}/random 的 items 项） */
+export interface PersonRatingImage {
+  inspiration_id: string
+  file_path: string
+  thumbnail_path?: string | null
+  media_type?: string
+  created_at?: string | null
+  quality_status?: 'approved' | 'pending' | 'rejected' | null
+  rating?: number | null
+  is_favorite?: boolean
+}
+
+export interface BloggerRandomRatingResponse {
+  items: PersonRatingImage[]
+  total: number
+}
+
+/** 随机抽某博主的一张未评分图片（unrated=true & media_type=image；评完返回空 items） */
+export async function fetchBloggerRandomUnratedImage(
+  bloggerId: number,
+): Promise<BloggerRandomRatingResponse> {
+  const { data } = await apiClient.get<{ items?: PersonRatingImage[]; total?: number }>(
+    `/bloggers/${bloggerId}/random`,
+    { params: { unrated: true, media_type: 'image', size: 1 } },
+  )
+  return { items: data?.items ?? [], total: Number(data?.total ?? 0) }
 }
 
 /** 标签改名（轻量管理只开放改名，合并/删除留在 Web） */
