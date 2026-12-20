@@ -15,6 +15,7 @@
 """
 
 import logging
+import math
 from pathlib import Path
 
 from sqlalchemy import select, text
@@ -377,19 +378,35 @@ async def find_similar_hybrid(
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
-    """计算两个向量的余弦相似度。"""
+    """计算两个向量的余弦相似度（结果钳制在 [-1, 1]）。
+
+    使用 ``math.hypot`` 求模，避免极小/极大分量的平方在 ``x*x`` 中下溢/上溢；
+    浮点舍入可能让结果略超 ±1（如次正规数向量的模失真），最后仍钳制到
+    合法区间，保证作为相似度/距离使用时满足有界性。
+    """
     if len(a) != len(b):
         return 0.0
 
     # 长度已在上面校验过，这里显式声明不要求等长（否则维度不一致时应返回 0.0 而不是抛错）
-    dot_product = sum(x * y for x, y in zip(a, b, strict=False))
-    norm_a = sum(x * x for x in a) ** 0.5
-    norm_b = sum(x * x for x in b) ** 0.5
+    norm_a = math.hypot(*a) if a else 0.0
+    norm_b = math.hypot(*b) if b else 0.0
 
-    if norm_a == 0 or norm_b == 0:
+    if (
+        norm_a == 0
+        or norm_b == 0
+        or not math.isfinite(norm_a)
+        or not math.isfinite(norm_b)
+    ):
         return 0.0
 
-    return dot_product / (norm_a * norm_b)
+    # 先各自归一化再点积：避免 x*y 或 norm_a*norm_b 在次正规数/超大数上
+    # 下溢为 0 或上溢为 inf，同时保持 a·b 与 b·a 的计算顺序对称。
+    score = sum(
+        (x / norm_a) * (y / norm_b) for x, y in zip(a, b, strict=False)
+    )
+    if not math.isfinite(score):
+        return 0.0
+    return max(-1.0, min(1.0, score))
 
 
 async def find_similar_images(

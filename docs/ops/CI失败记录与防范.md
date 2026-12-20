@@ -62,6 +62,15 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-20｜run #50564838291｜backend：余弦相似度对次正规数分量越界导致属性测试失败
+
+- **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/50564838291 ；失败 job：`后端（lint / 迁移 / pytest 全量）`，失败 step：`pytest 全量 + 覆盖率棘轮（≥82.9%）`（第 12 步）；head `020e1a4`。后续 run #50565526253（head `8dd0c2a`）同一后端步骤再次失败。
+- **报错用例与原文**（工件日志需登录下载；在失败提交同口径代码上用 Hypothesis 高例数压力复现）：`tests/test_property_vector.py::test_cosine_similarity_bounds_and_symmetry` 反例 `pair=([1.0], [1.8792520724502222e-160])`，`cosine_similarity` 返回 `1.000001007386092`，触发 `assert -1.0 - 1e-9 <= score <= 1.0 + 1e-9`。
+- **根因**：`cosine_similarity` 用 `sum(x * x) ** 0.5` 求模；对次正规/极小分量（属性策略 `st.floats(-100, 100)` 会生成）平方下溢与 `**0.5` 舍入误差使模失真，导致点积/模乘积略大于 1。Windows 本机默认随机种子未命中，CI 种子命中；与平台无关但随 Hypothesis 随机样例暴露。
+- **修复**：`backend/app/services/vector/similarity.py` 改用 `math.hypot` 求模，并先各自归一化再点积，最后将有限结果钳制在 `[-1, 1]`；`backend/tests/test_unit_vector_similarity.py` 增加次正规数回归用例。与本文档同批提交（`fix(vector): 修复余弦相似度在次正规数分量上的数值越界`）。
+- **验证**：`python -m pytest tests/test_unit_vector_similarity.py tests/test_property_vector.py` 通过；对 5 个既有属性测试文件以 5000 例压力运行全部通过；余弦相似度 5000 例边界/对称性属性验证通过。
+- **防复发**：数值型纯函数属性测试失败先按失败 commit 的输入用高例数复现（不要因本机默认种子绿就放行）；浮点向量计算使用 `math.hypot`/缩放或对结果做数学值域钳制，避免下溢/上溢破坏契约。
+
 ### 2026-12-19｜本地门禁：重构说明文档中的脚本路径缺少 backend/ 前缀
 
 - **运行**：本地 `bash scripts/ci/test.sh --files="docs/features/后端领域重构实现说明.md,docs/文档索引.md" --no-cache`（无远端 run 链接）。

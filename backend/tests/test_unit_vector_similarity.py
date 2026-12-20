@@ -67,6 +67,16 @@ def test_cosine_similarity(a, b, expected):
     assert sim.cosine_similarity(a, b) == pytest.approx(expected)
 
 
+def test_cosine_similarity_tiny_subnormal_vectors_stay_bounded():
+    """次正规数分量不能让余弦相似度越界（属性测试在 CI 上发现的回归）。"""
+    tiny = 1.8792520724502222e-160
+    assert -1.0 <= sim.cosine_similarity([1.0], [tiny]) <= 1.0
+    assert -1.0 <= sim.cosine_similarity([1.0], [-tiny]) <= 1.0
+    assert sim.cosine_similarity([1.0], [tiny]) == pytest.approx(1.0, abs=1e-9)
+    assert sim.cosine_similarity([1.0], [-tiny]) == pytest.approx(-1.0, abs=1e-9)
+    assert sim.cosine_similarity([tiny], [tiny]) == pytest.approx(1.0, abs=1e-9)
+
+
 def test_count_shared_tags():
     class _Insp:
         tags = [
