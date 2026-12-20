@@ -14,7 +14,11 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
 
 /** 来源类型中文映射，缺失时回退原值 */
 export function sourceLabel(type: string): string {
-  return SOURCE_TYPE_LABELS[type] || type
+  // 必须用自有属性判断：type 若撞上原型链键（valueOf/toString/__proto__ 等），
+  // 直接索引会返回函数/原型对象而不是回退原值（属性测试发现）。
+  return Object.prototype.hasOwnProperty.call(SOURCE_TYPE_LABELS, type)
+    ? SOURCE_TYPE_LABELS[type]
+    : type
 }
 
 /**

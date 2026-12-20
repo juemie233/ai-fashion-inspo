@@ -67,6 +67,9 @@ logs/
 .coverage.*
 htmlcov/
 
+# 属性测试（Hypothesis）失败样例库与本地产物
+.hypothesis/
+
 # Prompt version history (runtime state)
 prompt_versions.json
 backend/prompt_versions.json

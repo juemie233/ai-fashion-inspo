@@ -19,5 +19,8 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
  */
 export function sourceLabel(type: unknown): string {
   if (typeof type !== 'string') return '未知来源'
-  return SOURCE_TYPE_LABELS[type] || type
+  // 自有属性判断：避免 valueOf/__proto__ 等原型链键返回函数/对象（属性测试发现）
+  return Object.prototype.hasOwnProperty.call(SOURCE_TYPE_LABELS, type)
+    ? SOURCE_TYPE_LABELS[type]
+    : type
 }

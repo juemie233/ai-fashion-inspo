@@ -321,6 +321,7 @@ fashion-inspo/
 - 后端：`cd backend && pytest`（集成测试 + 服务单测；使用临时数据库/临时存储，**不触碰真实数据**）
 - 前端：`cd web && npm test`（vitest：纯函数 / composable / store）
 - 移动端：`cd mobile && npm test`（jest-expo + @testing-library/react-native；含**裸字符串检查**——遍历渲染树断言非 `<Text>` 节点下没有字符串/数字，专门防 `Text strings must be rendered within a <Text> component` 这类只有原生 RN 才会拦、Web 预览与普通渲染测试都发现不了的白屏；改页面后请补一条渲染用例）
+- 属性测试（PBT）：后端 Hypothesis（`backend/tests/test_property_*.py`，共享策略 `backend/tests/property_strategies.py`，profile 在 `backend/tests/conftest.py`：默认 `project` 100 例 / `deadline=None`，`HYPOTHESIS_PROFILE=fast` 为 25 例；失败复现 `pytest --hypothesis-seed=<seed>`，样例库 `.hypothesis/` 不入库）；Web / Mobile 用 fast-check（`web/src/**/__tests__/*.property.test.ts`、`mobile/__tests__/*.property.test.ts`，随所在层测试一起进门禁）。只测纯函数/确定性逻辑，不碰 DB/网络；属性测试是示例测试的补充，不替代关键反例回归。依赖精确锁定：`hypothesis==6.177.1`（`backend/requirements-dev.txt`）、`fast-check==4.11.1`（`web/package.json` / `mobile/package.json`）
 - 前端 lint：`cd web && npm run lint`（ESLint flat config + Prettier 协同；要求 0 error，`no-explicit-any` 等告警渐进清理）
 - 后端格式：Python 侧 `ruff format` 同样**只对本次新增/改动的文件**跑，且**不要把它和功能改动混进同一个提交**（`ruff format` 会把文件里的历史代码一起重排，实测一次就让 `routers/tags.py`、`tag_query.py` 的 diff 里混进几十行无关改动，脏化 `git blame/bisect`）。要格式化就单独提一个 `style:` 提交
 - 前端格式：`npm run format:check` 只检查**本次改动**的前端文件（`scripts/ci/check-web-format.mjs`；全库检查会因约 45 个历史未格式化文件永远为红（截至 2026-10-30，只减不增））、`npm run format <文件>` 增量格式化；**禁止**全库 `prettier --write`（会产生数千行无关 diff 污染 git 历史），只格式化本次改动的文件。提交时 lint-staged 已对暂存的前端文件自动 `prettier --write`

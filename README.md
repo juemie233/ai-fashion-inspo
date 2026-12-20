@@ -1597,6 +1597,8 @@ bash scripts/ops/restore_data.sh E:/fashion-inspo-backups/<时间戳目录> --al
 
 核心链路回归防护：后端 `pytest`（集成测试 + 服务单测）+ 前端 `vitest`（纯函数 / composable / store / 视图交互）+ Playwright e2e 冒烟（真实浏览器跑页面，需前后端都起着）。
 
+- **属性测试（PBT）**：后端用 Hypothesis（`backend/tests/test_property_*.py`，配置在 `backend/tests/conftest.py`，共享策略在 `backend/tests/property_strategies.py`；默认 100 例，`HYPOTHESIS_PROFILE=fast` 为 25 例，失败用 `pytest --hypothesis-seed=<seed>` 复现）；Web / Mobile 用 fast-check（`*.property.test.ts`，随 `npm test` / `jest` 一起跑）。体系说明与约定见 [测试体系与系统测试方案](docs/overview/测试体系与系统测试方案-2026-11-14.md) §10。
+
 **一键运行全部门禁**（16 项：后端 pytest+覆盖率+关键模块地板 / ruff / vulture / mypy 棘轮 / 迁移链空库自检 / ORM-库漂移 / 脚本规范 / vue-tsc / vitest+覆盖率 / eslint / 死代码基线 / 改动文件格式 / 移动端 tsc+jest+覆盖率 / 子项目测试 / 文档生成物一致性；数字以 `test.sh` 输出为准）：
 
 ```bash

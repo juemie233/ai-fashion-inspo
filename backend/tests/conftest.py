@@ -39,7 +39,25 @@ os.environ.pop("ALEMBIC_DB_URL", None)
 atexit.register(lambda: shutil.rmtree(_TMP, ignore_errors=True))
 
 import pytest  # noqa: E402
+from hypothesis import HealthCheck, settings as hypothesis_settings  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+
+# ── 属性测试（Hypothesis）全局配置 ──
+# 纯函数属性测试在 Windows/CI 慢机器上偶有秒级抖动，不按墙钟 deadline 判失败；
+# 默认 100 例均衡覆盖，本地可 HYPOTHESIS_PROFILE=fast 降到 25 例快速反馈；
+# 失败复现：pytest --hypothesis-seed=<seed>；失败样例库落在 .hypothesis/（gitignore）。
+hypothesis_settings.register_profile(
+    "project",
+    deadline=None,
+    max_examples=100,
+    print_blob=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+hypothesis_settings.register_profile("fast", deadline=None, max_examples=25)
+_hypothesis_profile = os.environ.get("HYPOTHESIS_PROFILE", "project").strip() or "project"
+if _hypothesis_profile not in ("project", "fast"):
+    _hypothesis_profile = "project"
+hypothesis_settings.load_profile(_hypothesis_profile)
 
 # 数据库表清空顺序（按外键依赖：先子表后主表）
 # 注意：ai_extracted_tags / ai_quality_review 是 ai_analysis_log 的结构化快照子表，

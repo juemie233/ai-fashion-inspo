@@ -30,5 +30,8 @@ export function mergeSourceFilter(base: ListFilter, key: SourceFilterKey): ListF
 /** 来源筛选当前值的展示文案（'all' / 空 → 全部来源） */
 export function sourceFilterLabel(key: SourceFilterKey | null | undefined): string {
   if (!key || key === 'all') return '全部来源'
-  return SOURCE_TYPE_LABELS[key] ?? key
+  // 同 sourceLabel：不能直接索引，原型链键（toString/__proto__ 等）会返回对象
+  return Object.prototype.hasOwnProperty.call(SOURCE_TYPE_LABELS, key)
+    ? SOURCE_TYPE_LABELS[key]
+    : key
 }
