@@ -60,6 +60,7 @@ async def get_all_tags_grouped(db: AsyncSession) -> dict[str, list[dict]]:
             "pinned": tag.pinned,
             "sort_order": tag.sort_order,
             "description": tag.description,
+            "is_legacy": tag.is_legacy,
             "created_at": tag.created_at,
             "usage_count": count,
         }
@@ -216,7 +217,9 @@ async def get_cooccurrence_network(
     if category:
         top_query = top_query.where(Tag.category == category)
     top_result = await db.execute(
-        top_query.group_by(Tag.id).order_by(func.count(InspirationTag.inspiration_id).desc()).limit(limit)
+        top_query.group_by(Tag.id)
+        .order_by(func.count(InspirationTag.inspiration_id).desc(), Tag.id.asc())
+        .limit(limit)
     )
     tags = [(r[0], r[1], r[2], r[3]) for r in top_result.all()]
     tag_ids = [t[0] for t in tags]

@@ -17,6 +17,9 @@
 性能：500 节点全量算法毫秒级；随机采样固定 seed，结果可复现。
 """
 
+import hashlib
+import json
+import logging
 import random
 
 from sqlalchemy import select, update
@@ -24,6 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.task import TaskQueue
 from app.services.task_runners.common import utcnow
+
+logger = logging.getLogger(__name__)
 
 # 社区发现迭代步长（每 N 轮检查一次暂停）
 _COMMUNITY_STEP = 5
@@ -42,6 +47,8 @@ class TagNetworkState:
         labels: dict[int, int] | None = None,
         sources_processed: int = 0,
         betweenness_partial: dict[int, float] | None = None,
+        node_ids: list[int] | None = None,
+        graph_signature: str | None = None,
     ) -> None:
         self.stage = stage
         self.progress = progress
@@ -49,6 +56,8 @@ class TagNetworkState:
         self.labels = labels
         self.sources_processed = sources_processed
         self.betweenness_partial = betweenness_partial
+        self.node_ids = node_ids
+        self.graph_signature = graph_signature
 
     def to_dict(self) -> dict:
         """序列化状态为 JSON 字典。"""
@@ -59,6 +68,8 @@ class TagNetworkState:
             "labels": self.labels,
             "sources_processed": self.sources_processed,
             "betweenness_partial": self.betweenness_partial,
+            "node_ids": self.node_ids,
+            "graph_signature": self.graph_signature,
         }
 
     @classmethod
@@ -70,6 +81,12 @@ class TagNetworkState:
         partial = data.get("betweenness_partial")
         if isinstance(partial, dict):
             partial = {int(k): float(v) for k, v in partial.items()}
+        node_ids = data.get("node_ids")
+        if isinstance(node_ids, list):
+            node_ids = [int(v) for v in node_ids]
+        else:
+            node_ids = None
+        signature = data.get("graph_signature")
         return cls(
             stage=data.get("stage", "community_detection"),
             progress=data.get("progress", 0),
@@ -77,7 +94,21 @@ class TagNetworkState:
             labels=labels,
             sources_processed=data.get("sources_processed", 0),
             betweenness_partial=partial,
+            node_ids=node_ids,
+            graph_signature=signature if isinstance(signature, str) else None,
         )
+
+
+def _graph_signature(nodes: list[dict], edges: list[dict]) -> str:
+    """共现图稳定指纹：节点顺序/ID/用量 + 边集合；变化时旧阶段快照失效。"""
+    payload = {
+        "nodes": [[n["id"], n["usage_count"]] for n in nodes],
+        "edges": sorted(
+            [e["source"], e["target"], e["weight"]] for e in edges
+        ),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 async def check_task_cancelled(db: AsyncSession, task_id: int) -> bool:
@@ -409,6 +440,8 @@ async def analyze_tag_network(
         return {"nodes": [], "edges": [], "communities": [], "params": params}
 
     n = len(nodes)
+    node_ids = [node["id"] for node in nodes]
+    graph_signature = _graph_signature(nodes, edges)
     index = {node["id"]: i for i, node in enumerate(nodes)}
     edge_pairs = [(index[e["source"]], index[e["target"]]) for e in edges]
     # 无向对权重表（index 对）
@@ -426,6 +459,22 @@ async def analyze_tag_network(
         if resume_from_state
         else None
     )
+    if resumed_state is not None and (
+        resumed_state.node_ids != node_ids
+        or (
+            resumed_state.graph_signature is not None
+            and resumed_state.graph_signature != graph_signature
+        )
+    ):
+        # 旧阶段状态按节点下标保存；图节点顺序/集合或边权已变化时不可复用，
+        # 直接从头计算，避免把社区/介数套到错误节点上。
+        logger.info(
+            "网络图共现图已变化，忽略旧阶段状态重新计算: #%s（节点 %s→%s）",
+            task_id,
+            resumed_state.node_ids,
+            node_ids,
+        )
+        resumed_state = None
     if resumed_state and resumed_state.labels:
         communities = resumed_state.labels
     else:
@@ -441,6 +490,8 @@ async def analyze_tag_network(
                 stage="community_detection",
                 progress=state_progress,
                 labels=dict(communities),
+                node_ids=node_ids,
+                graph_signature=graph_signature,
             ),
         )
         return None
@@ -490,6 +541,8 @@ async def analyze_tag_network(
                     total_betweenness_sources if with_centrality else 0
                 ),
                 betweenness_partial=dict(betweenness_cb or {}),
+                node_ids=node_ids,
+                graph_signature=graph_signature,
             ),
         )
         return None

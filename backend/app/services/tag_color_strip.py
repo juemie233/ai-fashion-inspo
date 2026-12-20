@@ -241,16 +241,31 @@ def _summarize(plans: list[dict], alias_skipped: int, cross_category_skipped: in
     }
 
 
-async def _preserve_snapshots(db: AsyncSession, plans: list[dict]) -> None:
-    """颜色剥离前迁移 ai_extracted_tags 快照，避免合并删除源标签时级联丢历史。
+def _iso_datetime(value) -> str | None:
+    """快照 created_at 序列化为 ISO 字符串（用于历史 meta 备份）。"""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+async def _preserve_snapshots(db: AsyncSession, plans: list[dict]) -> dict:
+    """颜色剥离前迁移 ai_extracted_tags 快照，并返回可逆的备份明细。
 
     - 所有 rename/merge 源标签：若关联日志还没有对应颜色标签快照，补一条；
     - merge 源标签：把源快照改指向目标基础单品（同日志已有则去重），再删源快照；
-    - 合并后删除源 Tag 时就不会再级联删掉历史标签快照。
+    - 返回 ``snapshot_rollback``：记录被删除的合并源快照，以及本次真正新增的
+      颜色/目标快照 (tag_id, log_id) 列表，供整批回滚时精确逆向恢复。
     """
+    snapshot_rollback: dict = {
+        "source_snapshots": [],
+        "added_color_snapshots": [],
+        "added_target_snapshots": [],
+    }
     active_plans = [p for p in plans if p["action"] in ("rename", "merge")]
     if not active_plans:
-        return
+        return snapshot_rollback
     color_names = {p["color"] for p in active_plans if p.get("color")}
     color_ids: dict[str, int] = {}
     if color_names:
@@ -261,10 +276,56 @@ async def _preserve_snapshots(db: AsyncSession, plans: list[dict]) -> None:
         )
         color_ids = {name: tid for name, tid in result.all()}
 
+    color_seen: dict[int, set[int]] = {}
+    target_seen: dict[int, set[int]] = {}
+    added_color: dict[int, list[int]] = {}
+    added_target: dict[int, list[int]] = {}
+
+    async def _existing_log_ids(tag_id: int, log_ids: list[int]) -> set[int]:
+        found: set[int] = set()
+        for chunk in _chunks(sorted(set(log_ids))):
+            rows = await db.execute(
+                select(AIAnalysisTag.log_id).where(
+                    AIAnalysisTag.tag_id == tag_id,
+                    AIAnalysisTag.log_id.in_(chunk),
+                )
+            )
+            found.update(rows.scalars().all())
+        return found
+
     for p in active_plans:
         source_id = p["tag"].id
+        source_rows = (
+            await db.execute(
+                select(
+                    AIAnalysisTag.log_id,
+                    AIAnalysisTag.confidence,
+                    AIAnalysisTag.created_at,
+                ).where(AIAnalysisTag.tag_id == source_id)
+            )
+        ).all()
+        log_ids = [row[0] for row in source_rows]
+        if p["action"] == "merge":
+            snapshot_rollback["source_snapshots"].append(
+                {
+                    "source_tag_id": source_id,
+                    "rows": [
+                        [log_id, confidence, _iso_datetime(created_at)]
+                        for log_id, confidence, created_at in source_rows
+                    ],
+                }
+            )
+
         color_id = color_ids.get(p.get("color") or "")
-        if color_id is not None:
+        if color_id is not None and log_ids:
+            seen = color_seen.get(color_id)
+            if seen is None:
+                seen = await _existing_log_ids(color_id, log_ids)
+                color_seen[color_id] = seen
+            new_logs = [lid for lid in dict.fromkeys(log_ids) if lid not in seen]
+            if new_logs:
+                added_color.setdefault(color_id, []).extend(new_logs)
+                seen.update(new_logs)
             await db.execute(
                 sqlite_insert(AIAnalysisTag)
                 .from_select(
@@ -282,6 +343,17 @@ async def _preserve_snapshots(db: AsyncSession, plans: list[dict]) -> None:
             continue
         target_id = p.get("target_id")
         if target_id is not None:
+            if log_ids:
+                seen_target = target_seen.get(target_id)
+                if seen_target is None:
+                    seen_target = await _existing_log_ids(target_id, log_ids)
+                    target_seen[target_id] = seen_target
+                new_logs = [
+                    lid for lid in dict.fromkeys(log_ids) if lid not in seen_target
+                ]
+                if new_logs:
+                    added_target.setdefault(target_id, []).extend(new_logs)
+                    seen_target.update(new_logs)
             await db.execute(
                 sqlite_insert(AIAnalysisTag)
                 .from_select(
@@ -299,6 +371,15 @@ async def _preserve_snapshots(db: AsyncSession, plans: list[dict]) -> None:
             delete(AIAnalysisTag).where(AIAnalysisTag.tag_id == source_id)
         )
     await db.flush()
+    snapshot_rollback["added_color_snapshots"] = [
+        {"tag_id": tag_id, "log_ids": sorted(set(log_ids))}
+        for tag_id, log_ids in added_color.items()
+    ]
+    snapshot_rollback["added_target_snapshots"] = [
+        {"tag_id": tag_id, "log_ids": sorted(set(log_ids))}
+        for tag_id, log_ids in added_target.items()
+    ]
+    return snapshot_rollback
 
 
 async def dry_run_color_strip(
@@ -382,17 +463,16 @@ async def _merge_into(db: AsyncSession, source: Tag, target_id: int) -> dict:
 
     返回合并明细（重指向数、关联/别名 ID），供颜色剥离整批回滚精确恢复。
     """
-    source_link_ids = list(
-        (
-            await db.execute(
-                select(InspirationTag.inspiration_id).where(
-                    InspirationTag.tag_id == source.id
-                )
-            )
+    source_link_rows = (
+        await db.execute(
+            select(
+                InspirationTag.inspiration_id,
+                InspirationTag.confidence,
+                InspirationTag.source,
+            ).where(InspirationTag.tag_id == source.id)
         )
-        .scalars()
-        .all()
-    )
+    ).all()
+    source_link_ids = [row[0] for row in source_link_rows]
     target_link_ids = set(
         (
             await db.execute(
@@ -406,6 +486,11 @@ async def _merge_into(db: AsyncSession, source: Tag, target_id: int) -> dict:
     )
     merged_link_ids = [iid for iid in source_link_ids if iid not in target_link_ids]
     duplicate_link_ids = [iid for iid in source_link_ids if iid in target_link_ids]
+    duplicate_links = [
+        {"inspiration_id": iid, "confidence": confidence, "source": source_name}
+        for iid, confidence, source_name in source_link_rows
+        if iid in target_link_ids
+    ]
 
     # 批量重指向：INSERT ... SELECT ... ON CONFLICT DO NOTHING + DELETE 源关联。
     # 逐行 flush/SAVEPOINT 在 10 万+ 关联的实际库上会跑数分钟；整表 SQL 一次完成，
@@ -455,6 +540,7 @@ async def _merge_into(db: AsyncSession, source: Tag, target_id: int) -> dict:
         "repointed": repointed,
         "merged_link_ids": merged_link_ids,
         "duplicate_link_ids": duplicate_link_ids,
+        "duplicate_links": duplicate_links,
         "moved_alias_ids": moved_alias_ids,
     }
 
@@ -484,22 +570,20 @@ async def _ensure_color_links(
             "added_pairs": [],
         }
 
+    from app.utils.tag_normalizer import normalize_tag_name_async
+
     color_tag_ids: dict[str, int] = {}
-    # 取调用前全部 color 标签 ID，避免别名归一化把已有颜色标签误判为本次新建
-    existing_ids = set(
-        (
-            await db.execute(
-                select(Tag.id).where(Tag.category == "color")
-            )
-        )
-        .scalars()
-        .all()
-    )
     created_tag_ids: list[int] = []
     for name in pairs:
+        # 只有本次操作前任何类别都不存在同名标签、且创建出的确实是 color 标签，
+        # 才记为“本次新建”；否则回滚时误删已有非 color 标签。
+        normalized = (await normalize_tag_name_async(db, name)).strip()
+        existing_tag = (
+            await db.execute(select(Tag.id).where(Tag.name == normalized))
+        ).scalar_one_or_none() if normalized else None
         tag = await get_or_create_tag(db, name, "color", _COLOR_LINK_SOURCE)
         color_tag_ids[name] = tag.id
-        if tag.id not in existing_ids:
+        if existing_tag is None and tag.category == "color" and tag.id not in created_tag_ids:
             created_tag_ids.append(tag.id)
 
     # 一次查出已存在的颜色关联（避免逐条判重）
@@ -649,7 +733,7 @@ async def apply_color_strip(
     affected_ids = [iid for tid in involved_source_ids for iid in link_map.get(tid, [])]
 
     # 迁移/补建历史快照必须在合并删除源标签之前完成（否则 tag 删除会级联删快照）
-    await _preserve_snapshots(db, rename_plans + merge_plans)
+    snapshot_rollback = await _preserve_snapshots(db, rename_plans + merge_plans)
 
     # 1) 先合并：合并会删除源标签并释放其名称，
     #    避免改名先落库时与尚未删除的合并源旧名触发唯一约束冲突
@@ -694,6 +778,7 @@ async def apply_color_strip(
             "created_color_tag_ids": color_info["created_tag_ids"],
             "color_tag_ids": color_info["color_tag_ids"],
             "color_links_added": color_info["added_pairs"],
+            "snapshot_rollback": snapshot_rollback,
         },
     )
 

@@ -163,7 +163,8 @@ def _resolve_color(
                 score = 10000
             else:
                 common = _lcs_len(base_name, candidate_base)
-                if common < 1:
+                min_common = 2 if len(base_name) >= 2 else 1
+                if common < min_common:
                     continue
                 score = common * 100
                 if candidate_base in base_name or base_name in candidate_base:

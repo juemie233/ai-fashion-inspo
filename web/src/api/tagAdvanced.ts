@@ -143,6 +143,12 @@ export async function fetchHistory(
   return data
 }
 
+/** 获取单条操作历史完整明细（列表 compact 截断时按需加载 before/after/meta） */
+export async function fetchHistoryDetail(historyId: number) {
+  const { data } = await apiClient.get<HistoryItem>(`/tags/history/${historyId}`)
+  return data
+}
+
 /** 回滚一条操作历史 */
 export async function rollbackHistory(historyId: number) {
   const { data } = await apiClient.post<{ rolled_back: boolean; message: string }>(

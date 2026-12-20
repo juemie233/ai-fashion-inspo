@@ -22,11 +22,13 @@ import uuid
 from datetime import datetime, UTC
 
 from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.inspiration import AIAnalysisTag
 from app.models.tag import InspirationTag, Tag, TagAlias
 from app.models.tag_history import TagHistory
-from app.utils.time import format_utc
+from app.utils.time import format_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +75,29 @@ def _chunks(values, size: int = 500):
     """按 SQLite 参数上限切分 IN 查询列表。"""
     for i in range(0, len(values), size):
         yield values[i : i + size]
+
+
+def _duplicate_link_entries(source: dict) -> list[dict]:
+    """兼容新旧历史 meta：优先返回带置信度/来源的 duplicate_links，回退旧版 ID 列表。"""
+    entries = source.get("duplicate_links")
+    if isinstance(entries, list) and entries:
+        return [entry for entry in entries if isinstance(entry, dict)]
+    return [
+        {"inspiration_id": insp_id}
+        for insp_id in (source.get("duplicate_link_ids") or [])
+    ]
+
+
+def _snapshot_created_at(value) -> datetime:
+    """恢复快照时间：支持 datetime / ISO 字符串，异常时退回当前 UTC（naive）。"""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip())
+        except ValueError as exc:
+            logger.debug("快照 created_at 无法解析，回退当前时间: %r（%s）", value, exc)
+    return utcnow()
 
 
 def new_batch_id(prefix: str = "b") -> str:
@@ -178,6 +203,45 @@ async def record_history(
 # ============ 查询 ============
 
 
+# 列表接口在 compact 模式下对超大历史（如颜色剥离整批数千标签）不内联完整快照，
+# 由 GET /api/tags/history/{id} 详情接口按需加载，避免单页响应达到数十 MB。
+_HISTORY_COMPACT_THRESHOLD = 200
+
+
+async def _tag_name_map(db: AsyncSession, tag_ids: list[int]) -> dict[int, str]:
+    """批量取标签当前名（按 500 分片，避免 SQLite IN 参数上限）。"""
+    ids = list(set(tag_ids))
+    name_map: dict[int, str] = {}
+    for chunk in _chunks(ids):
+        tag_rows = await db.execute(select(Tag.id, Tag.name).where(Tag.id.in_(chunk)))
+        name_map.update({tid: name for tid, name in tag_rows.all()})
+    return name_map
+
+
+def _serialize_history_row(
+    row: TagHistory,
+    name_map: dict[int, str],
+    *,
+    compact: bool = False,
+) -> dict:
+    """把历史记录序列化为接口结构；compact 且受影响标签过多时省略大快照。"""
+    ids = json.loads(row.tag_ids)
+    truncated = compact and len(ids) > _HISTORY_COMPACT_THRESHOLD
+    return {
+        "id": row.id,
+        "batch_id": row.batch_id,
+        "operation": row.operation,
+        "tag_ids": ids,
+        "tag_names": [name_map.get(tid) or f"#{tid}" for tid in ids],
+        "before": {} if truncated else json.loads(row.before_snapshot),
+        "after": {} if truncated else json.loads(row.after_snapshot),
+        "meta": None if truncated else (json.loads(row.meta) if row.meta else None),
+        "truncated": truncated,
+        # 带 Z 后缀：isoformat() 输出 naive UTC 无时区，前端会当本地时间解析
+        "created_at": format_utc(row.created_at),
+    }
+
+
 async def list_history(
     db: AsyncSession,
     page: int = 1,
@@ -185,8 +249,14 @@ async def list_history(
     operation: str | None = None,
     tag_id: int | None = None,
     batch_id: str | None = None,
+    *,
+    compact: bool = False,
 ) -> dict:
-    """分页查询操作历史（按时间倒序），支持按操作类型 / 标签 / 批次过滤。"""
+    """分页查询操作历史（按时间倒序），支持按操作类型 / 标签 / 批次过滤。
+
+    ``compact=True`` 时对大历史（受影响标签 > 200）不内联 before/after/meta，
+    返回 ``truncated=True``，由详情接口补齐。
+    """
     query = select(TagHistory)
     count_query = select(func.count(TagHistory.id))
     if operation:
@@ -211,31 +281,22 @@ async def list_history(
         .limit(size)
     )
     rows = result.scalars().all()
-    # 收集本页全部受影响标签 ID → 当前名字映射（供列表展示；标签可能已被
-    # 删除/重命名，缺失的 ID 用 "#id" 兜底，tag_ids 本身保持原样供回滚使用）
     page_ids = [tid for r in rows for tid in json.loads(r.tag_ids)]
-    name_map: dict[int, str] = {}
-    if page_ids:
-        tag_rows = await db.execute(select(Tag.id, Tag.name).where(Tag.id.in_(set(page_ids))))
-        name_map = {tid: name for tid, name in tag_rows.all()}
-    items = []
-    for r in rows:
-        ids = json.loads(r.tag_ids)
-        items.append(
-            {
-                "id": r.id,
-                "batch_id": r.batch_id,
-                "operation": r.operation,
-                "tag_ids": ids,
-                "tag_names": [name_map.get(tid) or f"#{tid}" for tid in ids],
-                "before": json.loads(r.before_snapshot),
-                "after": json.loads(r.after_snapshot),
-                "meta": json.loads(r.meta) if r.meta else None,
-                # 带 Z 后缀：isoformat() 输出 naive UTC 无时区，前端会当本地时间解析
-                "created_at": format_utc(r.created_at),
-            }
-        )
+    name_map = await _tag_name_map(db, page_ids)
+    items = [
+        _serialize_history_row(r, name_map, compact=compact) for r in rows
+    ]
     return {"items": items, "total": total, "page": page, "size": size}
+
+
+async def get_history_detail(db: AsyncSession, history_id: int) -> dict | None:
+    """获取单条操作历史完整明细（含 before/after/meta，不受列表 compact 截断影响）。"""
+    row = await db.get(TagHistory, history_id)
+    if row is None:
+        return None
+    ids = json.loads(row.tag_ids)
+    name_map = await _tag_name_map(db, ids)
+    return _serialize_history_row(row, name_map, compact=False)
 
 
 # ============ 回滚 ============
@@ -367,16 +428,26 @@ async def _restore_aliases(db: AsyncSession, tag_id: int, before_aliases: list[s
         db.add(TagAlias(tag_id=tag_id, alias=alias))
 
 
-async def _restore_tag_fields(db: AsyncSession, tid: int, before_snap: dict) -> None:
+async def _restore_tag_fields(
+    db: AsyncSession,
+    tid: int,
+    before_snap: dict,
+    *,
+    fields: set[str] | None = None,
+) -> None:
     """用 before 快照恢复标签的可编辑字段。
 
+    ``fields`` 为空时恢复全部可编辑字段；普通操作回滚只恢复本次实际改动
+    的字段，避免把操作之后用户对其它字段的修改一并覆盖掉。
     恢复 name 前检查全局唯一：操作后其它标签可能占用了旧名，
     直接赋值会撞唯一约束导致 500（应友好拒绝回滚）。
     """
     tag = await db.get(Tag, tid)
     if not tag:
         return
-    if before_snap["name"] != tag.name:
+    target_fields = set(_EDITABLE_FIELDS) if fields is None else set(fields)
+    target_fields &= set(_EDITABLE_FIELDS)
+    if "name" in target_fields and before_snap["name"] != tag.name:
         occupied = await db.execute(
             select(Tag.id).where(Tag.name == before_snap["name"], Tag.id != tid)
         )
@@ -384,13 +455,9 @@ async def _restore_tag_fields(db: AsyncSession, tid: int, before_snap: dict) -> 
             raise TagHistoryRollbackError(
                 f"无法回滚：标签名「{before_snap['name']}」已被其它标签占用"
             )
-    tag.name = before_snap["name"]
-    tag.category = before_snap["category"]
-    tag.parent_id = before_snap["parent_id"]
-    tag.pinned = before_snap["pinned"]
-    tag.sort_order = before_snap["sort_order"]
-    tag.description = before_snap["description"]
-    tag.source = before_snap["source"]
+    for field in target_fields:
+        if field in before_snap:
+            setattr(tag, field, before_snap[field])
 
 
 async def _ensure_name_available(db: AsyncSession, name: str, exclude_id: int) -> None:
@@ -578,7 +645,10 @@ async def _rollback_color_strip(
                 )
                 .values(tag_id=source_id)
             )
-        for insp_id in merge.get("duplicate_link_ids") or []:
+        for entry in _duplicate_link_entries(merge):
+            insp_id = entry.get("inspiration_id")
+            if not insp_id:
+                continue
             exists = await db.execute(
                 select(InspirationTag.inspiration_id).where(
                     InspirationTag.tag_id == source_id,
@@ -586,7 +656,66 @@ async def _rollback_color_strip(
                 )
             )
             if exists.scalar_one_or_none() is None:
-                db.add(InspirationTag(inspiration_id=insp_id, tag_id=source_id))
+                db.add(
+                    InspirationTag(
+                        inspiration_id=insp_id,
+                        tag_id=source_id,
+                        confidence=entry.get("confidence", 1.0),
+                        source=entry.get("source", "manual"),
+                    )
+                )
+    await db.flush()
+
+    # 5) 恢复 ai_extracted_tags 历史快照：删除本次新增的颜色/目标快照，
+    #    还原合并时被删除的源标签快照（旧版历史无 snapshot_rollback 时跳过）。
+    snapshot_info = meta.get("snapshot_rollback") or {}
+    for key in ("added_color_snapshots", "added_target_snapshots"):
+        for item in snapshot_info.get(key) or []:
+            try:
+                tag_id = int(item["tag_id"])
+                log_ids = sorted({int(v) for v in item.get("log_ids") or []})
+            except (KeyError, TypeError, ValueError) as exc:
+                logger.debug("颜色剥离快照回滚明细无法解析，跳过: %r（%s）", item, exc)
+                continue
+            for chunk in _chunks(log_ids):
+                await db.execute(
+                    delete(AIAnalysisTag).where(
+                        AIAnalysisTag.tag_id == tag_id,
+                        AIAnalysisTag.log_id.in_(chunk),
+                    )
+                )
+    for item in snapshot_info.get("source_snapshots") or []:
+        try:
+            source_tag_id = int(item["source_tag_id"])
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.debug("颜色剥离源快照明细无法解析，跳过: %r（%s）", item, exc)
+            continue
+        rows: list[dict] = []
+        for row in item.get("rows") or []:
+            if isinstance(row, dict):
+                log_id = row.get("log_id")
+                confidence = row.get("confidence", 0.8)
+                created_at = row.get("created_at")
+            elif isinstance(row, (list, tuple)) and len(row) >= 3:
+                log_id, confidence, created_at = row[0], row[1], row[2]
+            else:
+                continue
+            if log_id is None:
+                continue
+            rows.append(
+                {
+                    "log_id": int(log_id),
+                    "tag_id": source_tag_id,
+                    "confidence": float(confidence) if confidence is not None else 0.8,
+                    "created_at": _snapshot_created_at(created_at),
+                }
+            )
+        for chunk in _chunks(rows, 200):
+            await db.execute(
+                sqlite_insert(AIAnalysisTag)
+                .values(chunk)
+                .on_conflict_do_nothing(index_elements=["log_id", "tag_id"])
+            )
     await db.flush()
 
 
@@ -641,8 +770,25 @@ async def _rollback_merge(
             )
             .values(tag_id=source_id)
         )
-    for insp_id in meta.get("duplicate_link_ids", []):
-        db.add(InspirationTag(inspiration_id=insp_id, tag_id=source_id))
+    for entry in _duplicate_link_entries(meta):
+        insp_id = entry.get("inspiration_id")
+        if not insp_id:
+            continue
+        exists = await db.execute(
+            select(InspirationTag.inspiration_id).where(
+                InspirationTag.tag_id == source_id,
+                InspirationTag.inspiration_id == insp_id,
+            )
+        )
+        if exists.scalar_one_or_none() is None:
+            db.add(
+                InspirationTag(
+                    inspiration_id=insp_id,
+                    tag_id=source_id,
+                    confidence=entry.get("confidence", 1.0),
+                    source=entry.get("source", "manual"),
+                )
+            )
 
     # 4. 目标标签字段防御性恢复（merge 本身不改字段，正常无需变更）
     if tgt_before:
@@ -717,11 +863,18 @@ async def _apply_rollback(
         await _restore_deleted_tags(db, before, after, meta)
         return
 
-    # rename / category_change / update / move / batch_edit：恢复字段与别名
+    # rename / category_change / update / move / batch_edit：
+    # 只恢复本次操作实际改动的字段；若本次未改别名，也不触碰操作后新增/删除的别名
     for tid_str, before_snap in before.items():
         tid = int(tid_str)
-        await _restore_tag_fields(db, tid, before_snap)
-        await _restore_aliases(db, tid, before_snap.get("aliases", []))
+        after_snap = after.get(tid_str, {})
+        changed_fields = set(_diff_fields(before_snap, after_snap))
+        if changed_fields:
+            await _restore_tag_fields(db, tid, before_snap, fields=changed_fields)
+        if sorted(before_snap.get("aliases") or []) != sorted(
+            after_snap.get("aliases") or []
+        ):
+            await _restore_aliases(db, tid, before_snap.get("aliases", []))
 
 
 async def rollback_history(db: AsyncSession, history_id: int) -> dict:

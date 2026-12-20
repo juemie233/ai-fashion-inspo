@@ -6,7 +6,7 @@ import { Message, Modal } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import { buildHistoryDiff, formatHistoryValue } from '@/utils/tagHistoryDiff'
-import { fetchHistory, rollbackHistory } from '@/api/tagAdvanced'
+import { fetchHistory, fetchHistoryDetail, rollbackHistory } from '@/api/tagAdvanced'
 import { HISTORY_OP_LABELS, type HistoryItem, type HistoryOperation } from '@/types/tagAdvanced'
 import { useTagEvents } from '@/composables/useTagEvents'
 
@@ -28,6 +28,7 @@ const rollingBack = ref(false)
 // ── 详情弹窗 ──
 const detailVisible = ref(false)
 const detailItem = ref<HistoryItem | null>(null)
+const detailLoading = ref(false)
 
 const OPERATION_OPTIONS = Object.entries(HISTORY_OP_LABELS) as Array<[HistoryOperation, string]>
 
@@ -58,9 +59,18 @@ function onSearch() {
 
 const diffRows = computed(() => (detailItem.value ? buildHistoryDiff(detailItem.value) : []))
 
-function openDetail(item: HistoryItem) {
+async function openDetail(item: HistoryItem) {
   detailItem.value = item
   detailVisible.value = true
+  if (!item.truncated) return
+  detailLoading.value = true
+  try {
+    detailItem.value = await fetchHistoryDetail(item.id)
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '加载历史详情失败'))
+  } finally {
+    detailLoading.value = false
+  }
 }
 
 function confirmRollback(item: HistoryItem) {
@@ -165,35 +175,37 @@ onMounted(() => {
 
     <!-- 详情弹窗 -->
     <a-modal v-model:visible="detailVisible" title="操作详情" :footer="false" :width="640">
-      <div v-if="detailItem" class="detail-meta">
-        <a-tag>{{ HISTORY_OP_LABELS[detailItem.operation] ?? detailItem.operation }}</a-tag>
-        <span style="white-space: nowrap">{{ formatTime(detailItem.created_at) }}</span>
-        <span v-if="detailItem.batch_id">批次 {{ detailItem.batch_id }}</span>
-      </div>
-      <div v-for="row in diffRows" :key="row.tag_id" class="diff-row">
-        <div class="diff-tag">
-          <a-tag :color="row.deleted ? 'red' : 'arcoblue'">
-            {{ row.deleted ? `已删除：${row.name}` : row.name }}
-          </a-tag>
+      <a-spin :loading="detailLoading">
+        <div v-if="detailItem" class="detail-meta">
+          <a-tag>{{ HISTORY_OP_LABELS[detailItem.operation] ?? detailItem.operation }}</a-tag>
+          <span style="white-space: nowrap">{{ formatTime(detailItem.created_at) }}</span>
+          <span v-if="detailItem.batch_id">批次 {{ detailItem.batch_id }}</span>
         </div>
-        <table v-if="row.changes.length" class="diff-table">
-          <thead>
-            <tr>
-              <th>字段</th>
-              <th>操作前</th>
-              <th>操作后</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="c in row.changes" :key="c.field">
-              <td>{{ c.label }}</td>
-              <td class="diff-before">{{ formatHistoryValue(c.before) }}</td>
-              <td class="diff-after">{{ formatHistoryValue(c.after) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <div v-else class="diff-empty">字段无变化</div>
-      </div>
+        <div v-for="row in diffRows" :key="row.tag_id" class="diff-row">
+          <div class="diff-tag">
+            <a-tag :color="row.deleted ? 'red' : 'arcoblue'">
+              {{ row.deleted ? `已删除：${row.name}` : row.name }}
+            </a-tag>
+          </div>
+          <table v-if="row.changes.length" class="diff-table">
+            <thead>
+              <tr>
+                <th>字段</th>
+                <th>操作前</th>
+                <th>操作后</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="c in row.changes" :key="c.field">
+                <td>{{ c.label }}</td>
+                <td class="diff-before">{{ formatHistoryValue(c.before) }}</td>
+                <td class="diff-after">{{ formatHistoryValue(c.after) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="diff-empty">字段无变化</div>
+        </div>
+      </a-spin>
     </a-modal>
   </div>
 </template>

@@ -11,7 +11,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 
 const mocks = vi.hoisted(() => ({
   stripColorDryRun: vi.fn(),
@@ -107,7 +107,7 @@ beforeEach(() => {
 })
 
 describe('颜色剥离失败分支', () => {
-  it('预览失败：提示「预览失败」，previewing 复位、不清空旧预览', async () => {
+  it('预览失败：提示「预览失败」，previewing 复位且清空旧预览', async () => {
     mocks.stripColorDryRun.mockRejectedValue({ response: { data: { detail: '扫描超时' } } })
     const api = useColorStrip()
     const previous = previewPayload()
@@ -117,7 +117,38 @@ describe('颜色剥离失败分支', () => {
 
     expect(Message.error).toHaveBeenCalledWith('扫描超时')
     expect(api.previewing.value).toBe(false)
-    expect(api.preview.value).toEqual(previous)
+    expect(api.preview.value).toBeNull()
+  })
+
+  it('切换类别后迟到的旧预览响应被丢弃，loading 复位', async () => {
+    let resolveRequest!: (value: unknown) => void
+    mocks.stripColorDryRun.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        }),
+    )
+    const api = useColorStrip()
+    const request = api.runPreview()
+    expect(api.previewing.value).toBe(true)
+    api.category.value = 'style'
+    await nextTick()
+    expect(api.previewing.value).toBe(false)
+
+    resolveRequest(previewPayload({ category: 'item_type' }))
+    await request
+
+    expect(api.preview.value).toBeNull()
+    expect(api.previewing.value).toBe(false)
+  })
+
+  it('预览类别与当前类别不一致时拒绝执行', async () => {
+    const api = useColorStrip()
+    api.category.value = 'style'
+    api.preview.value = previewPayload({ category: 'item_type' }) as never
+
+    await expect(api.runApply()).resolves.toBe(false)
+    expect(mocks.stripColorApply).not.toHaveBeenCalled()
   })
 
   it('执行失败：提示「执行失败」，返回 false，applying 复位', async () => {

@@ -119,7 +119,10 @@ export default function TagEditor({
   }
 
   const handleSave = () => {
-    const add = pendingAdd.length === 0 && canCreate ? [query.trim()] : pendingAdd
+    const add = [...pendingAdd]
+    const typedName = query.trim()
+    // 已有待添加项时，当前输入框里新输入且未精确命中的标签也不能被静默丢掉
+    if (canCreate && typedName && !add.includes(typedName)) add.push(typedName)
     onSubmit({ add, remove: pendingRemove })
   }
 

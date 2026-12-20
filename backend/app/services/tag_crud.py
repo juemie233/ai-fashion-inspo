@@ -158,6 +158,9 @@ async def get_or_create_tag(
     创建前先做别名归一化（DB 别名 → 硬编码同义词），使「纯白」自动落到「白色」。
     """
     name = await normalize_tag_name_async(db, name.strip())
+    name = (name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="标签名称不能为空")
     result = await db.execute(select(Tag).where(Tag.name == name))
     tag = result.scalar_one_or_none()
     if not tag:
@@ -284,6 +287,15 @@ async def merge_tags(
     duplicate_link_ids = [
         link.inspiration_id for link in links if link.inspiration_id in already_linked
     ]
+    duplicate_links = [
+        {
+            "inspiration_id": link.inspiration_id,
+            "confidence": link.confidence,
+            "source": link.source,
+        }
+        for link in links
+        if link.inspiration_id in already_linked
+    ]
 
     for link in links:
         if link.inspiration_id in already_linked:
@@ -292,6 +304,8 @@ async def merge_tags(
         else:
             # 重定向到目标标签。用 SAVEPOINT 隔离提交：并发合并同一素材到
             # 同一目标标签时，后到者触发唯一约束，仅回滚该条而非整个事务
+            original_confidence = link.confidence
+            original_source = link.source
             link.tag_id = target_id
             try:
                 async with db.begin_nested():
@@ -302,7 +316,7 @@ async def merge_tags(
                 db.expunge(link)
                 existing_link = await db.execute(
                     select(InspirationTag.inspiration_id).where(
-                        InspirationTag.inspiration_id == link.inspiration_id,
+                        InspirationTag.inspiration_id == conflict_insp_id,
                         InspirationTag.tag_id == target_id,
                     )
                 )
@@ -314,6 +328,13 @@ async def merge_tags(
                     merged_link_ids.remove(conflict_insp_id)
                 if conflict_insp_id not in duplicate_link_ids:
                     duplicate_link_ids.append(conflict_insp_id)
+                    duplicate_links.append(
+                        {
+                            "inspiration_id": conflict_insp_id,
+                            "confidence": original_confidence,
+                            "source": original_source,
+                        }
+                    )
 
     # 删除源标签（source_tag 已在入口校验并加载）
     moved_alias_ids: list[int] = []
@@ -365,6 +386,7 @@ async def merge_tags(
             "target_tag_id": target_id,
             "merged_link_ids": merged_link_ids,
             "duplicate_link_ids": duplicate_link_ids,
+            "duplicate_links": duplicate_links,
             "moved_alias_ids": moved_alias_ids,
         },
     )
@@ -452,6 +474,8 @@ async def update_tag(
     renamed = False
     if name is not None:
         new_name = (await normalize_tag_name_async(db, name)).strip()
+        if not new_name:
+            raise HTTPException(status_code=400, detail="标签名称不能为空")
         conflict = await db.execute(
             select(Tag).where(Tag.name == new_name, Tag.id != tag_id)
         )

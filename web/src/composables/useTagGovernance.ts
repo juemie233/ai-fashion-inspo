@@ -34,10 +34,14 @@ export function useColorStrip() {
   const previewing = ref(false)
   const applying = ref(false)
   const preview = ref<ColorStripPreview | null>(null)
+  // 请求序号：切换类别/重新预览后，旧请求的迟到响应必须丢弃
+  let previewRequestSeq = 0
 
   // 切换治理类别后，旧类别的预览统计不能再作为执行确认依据
   watch(category, () => {
+    previewRequestSeq += 1
     preview.value = null
+    previewing.value = false
   })
 
   /** 预览里「会动手」的数量（重命名 + 合并） */
@@ -46,21 +50,28 @@ export function useColorStrip() {
   )
 
   async function runPreview(): Promise<void> {
+    const seq = ++previewRequestSeq
+    const targetCategory = category.value
     previewing.value = true
+    preview.value = null
     try {
-      preview.value = await stripColorDryRun({ category: category.value })
+      const result = await stripColorDryRun({ category: targetCategory })
+      if (seq !== previewRequestSeq || category.value !== targetCategory) return
+      preview.value = result
       if (actionable.value === 0) {
         Message.info('这个类别里没有需要剥离颜色前缀的标签')
       }
     } catch (e) {
-      Message.error(getApiErrorMessage(e, '预览失败'))
+      if (seq === previewRequestSeq) {
+        Message.error(getApiErrorMessage(e, '预览失败'))
+      }
     } finally {
-      previewing.value = false
+      if (seq === previewRequestSeq) previewing.value = false
     }
   }
 
   async function runApply(): Promise<boolean> {
-    if (!preview.value) {
+    if (!preview.value || preview.value.category !== category.value) {
       Message.warning('请先预览当前类别的影响面，再执行剥离')
       return false
     }

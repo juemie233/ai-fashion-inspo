@@ -1,6 +1,7 @@
 """标签管理的 REST API 路由。"""
 
 import asyncio
+import math
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,8 +53,10 @@ def _int_payload(
         raise HTTPException(status_code=400, detail=f"{name} 必须是整数")
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=400, detail=f"{name} 必须是整数") from None
+    if isinstance(raw, float) and not math.isfinite(raw):
+        raise HTTPException(status_code=400, detail=f"{name} 必须是整数")
     if isinstance(raw, float) and not raw.is_integer():
         raise HTTPException(status_code=400, detail=f"{name} 必须是整数")
     if minimum is not None and value < minimum:
@@ -83,6 +86,8 @@ def _float_payload(
         value = float(raw)
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail=f"{name} 必须是数字") from None
+    if not math.isfinite(value):
+        raise HTTPException(status_code=400, detail=f"{name} 必须是有限数字")
     if minimum is not None and value < minimum:
         raise HTTPException(status_code=400, detail=f"{name} 需在 {minimum} ~ {maximum} 之间")
     if maximum is not None and value > maximum:
@@ -258,20 +263,27 @@ async def merge_tags_batch(payload: dict, db: AsyncSession = Depends(get_db)) ->
 
     # 预查存在性：merge_tags 对「源标签不存在」是静默跳过的（它只处理关联与别名），
     # 不预查会把不存在的 id 也算成「合并成功」，结果数字不可信
-    existing = set(
-        (
-            await db.execute(sa_select(TagModel.id).where(TagModel.id.in_(sources)))
+    failed: list[dict] = []
+    valid_sources: list[int] = []
+    for raw_id in sources:
+        if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
+            failed.append({"id": str(raw_id), "reason": "id 非法"})
+            continue
+        valid_sources.append(raw_id)
+    existing = set()
+    if valid_sources:
+        existing = set(
+            (
+                await db.execute(
+                    sa_select(TagModel.id).where(TagModel.id.in_(valid_sources))
+                )
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
 
     merged = 0
-    failed: list[dict] = []
-    for source_id in sources:
-        if not isinstance(source_id, int):
-            failed.append({"id": str(source_id), "reason": "id 非法"})
-            continue
+    for source_id in valid_sources:
         if source_id not in existing:
             failed.append({"id": source_id, "reason": "标签不存在（可能已被删除或合并）"})
             continue
@@ -474,12 +486,36 @@ async def tag_history_list(
     ),
     tag_id: int | None = Query(None, ge=1),
     batch_id: str | None = Query(None),
+    compact: bool = Query(True),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """分页查询标签操作历史（按时间倒序），支持按操作类型 / 标签 / 批次过滤。"""
+    """分页查询标签操作历史（按时间倒序），支持按操作类型 / 标签 / 批次过滤。
+
+    compact=true（默认）时，受影响标签超过 200 个的历史不内联完整 before/after/meta，
+    返回 truncated=true，由 GET /api/tags/history/{history_id} 按需加载。
+    """
     from app.services.tag_history_service import list_history
 
-    return await list_history(db, page=page, size=size, operation=operation, tag_id=tag_id, batch_id=batch_id)
+    return await list_history(
+        db,
+        page=page,
+        size=size,
+        operation=operation,
+        tag_id=tag_id,
+        batch_id=batch_id,
+        compact=compact,
+    )
+
+
+@router.get("/history/{history_id}", status_code=status.HTTP_200_OK)
+async def tag_history_detail(history_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+    """获取单条操作历史完整明细（含 before/after/meta）。"""
+    from app.services.tag_history_service import get_history_detail
+
+    detail = await get_history_detail(db, history_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="历史记录未找到")
+    return detail
 
 
 @router.post("/history/{history_id}/rollback", status_code=status.HTTP_200_OK)

@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-19，共 29 个模块 / 404 个端点）。
+> **状态**：自动生成（2026-12-20，共 29 个模块 / 405 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -35,7 +35,7 @@
 | [scraper](#scraper) | `/api/scraper` | 62 |
 | [search](#search) | `/api/search` | 6 |
 | [spider_xhs](#spider_xhs) | `/api/spider-xhs` | 5 |
-| [tags](#tags) | `/api/tags` | 43 |
+| [tags](#tags) | `/api/tags` | 44 |
 | [tasks](#tasks) | `/api/tasks` | 10 |
 | [ws](#ws) | `/ws` | 1 |
 
@@ -598,6 +598,7 @@
 | `POST` | `/api/tags/{tag_id}/aliases` | `create_alias` | 为标签添加别名（将别名归一化到该标签）。 |
 | `DELETE` | `/api/tags/aliases/{alias_id}` | `delete_alias` | 删除标签别名。 |
 | `GET` | `/api/tags/history` | `tag_history_list` | 分页查询标签操作历史（按时间倒序），支持按操作类型 / 标签 / 批次过滤。 |
+| `GET` | `/api/tags/history/{history_id}` | `tag_history_detail` | 获取单条操作历史完整明细（含 before/after/meta）。 |
 | `POST` | `/api/tags/history/{history_id}/rollback` | `rollback_tag_history` | 回滚一条标签操作（单条操作级；标签已被后续修改时返回 409 冲突）。 |
 | `POST` | `/api/tags/health/scan` | `tag_health_scan` | 提交标签健康度扫描任务（异步执行，返回 task_id 供轮询进度）。 |
 | `GET` | `/api/tags/health/{issue_type}` | `tag_health_issues` | 获取最近一次健康度扫描的问题明细（分页）。 |

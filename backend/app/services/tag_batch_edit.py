@@ -12,6 +12,7 @@
 """
 
 import re
+from uuid import uuid4
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -281,6 +282,14 @@ async def batch_edit_tags(
                 re.compile(pattern)
             except re.error as e:
                 raise ValueError(f"正则表达式无效: {e}") from None
+            if rtype == "regex_replace" and not isinstance(
+                rule.get("replacement", ""), str
+            ):
+                raise ValueError("替换文本必须是字符串")
+            if rtype == "regex_merge" and not isinstance(
+                rule.get("target_template", "$1"), str
+            ):
+                raise ValueError("合并目标模板必须是字符串")
         elif rtype == "affix":
             if rule.get("mode") not in (
                 "add_prefix",
@@ -313,7 +322,10 @@ async def batch_edit_tags(
     all_tags = (await db.execute(select(Tag))).scalars().all()
     name_to_id = {t.name: t.id for t in all_tags}
 
-    plans = _build_plans(list(scope_tags.values()), rules, rule_scopes, name_to_id)
+    try:
+        plans = _build_plans(list(scope_tags.values()), rules, rule_scopes, name_to_id)
+    except re.error as e:
+        raise ValueError(f"规则替换/合并模板无效: {e}") from None
     preview_all = _format_preview(plans, scope_tags)
     preview = preview_all[:PREVIEW_LIMIT]
     preview_total = len(preview_all)
@@ -353,31 +365,54 @@ async def batch_edit_tags(
     rename_ops = [p for p in plans if p["action"] == "rename"]
     merge_ops = [p for p in plans if p["action"] == "merge"]
 
-    # 1. 批量改名（一次提交 + 一条 batch_edit 历史）
-    if rename_ops:
-        before_snap = await snapshot_tags(db, [p["tag_id"] for p in rename_ops])
-        for p in rename_ops:
-            scope_tags[p["tag_id"]].name = p["to"]
-        await db.flush()
-        after_snap = await snapshot_tags(db, [p["tag_id"] for p in rename_ops])
-        await record_history(
-            db,
-            operation="batch_edit",
-            before=before_snap,
-            after=after_snap,
-            batch_id=batch_id,
-            meta={"rules": rules},
-        )
-        await db.commit()
-
-    # 2. 合并（每次合并内部提交，共享 batch_id）
+    # 1. 先合并（每次合并内部提交，共享 batch_id）：
+    #    合并会删除源标签并释放其旧名，必须早于改名的目标名写入，否则计划阶段
+    #    认为已释放的名称在执行阶段仍被占用，会触发唯一约束冲突。
     for p in merge_ops:
         try:
             from app.services.tag_crud import merge_tags
 
             await merge_tags(db, p["tag_id"], p["target_id"], batch_id=batch_id)
         except Exception as e:  # noqa: BLE001 单条失败不阻断其余
+            await db.rollback()
             errors.append({"tag_id": p["tag_id"], "message": str(e)})
+
+    # 2. 再批量改名：两阶段改名（临时名释放全部旧名 → 写目标名），
+    #    支持批内 A→旧名B、B→新名 这类名称迁移依赖；一次提交 + 一条 batch_edit 历史。
+    if rename_ops:
+        rename_map = {p["tag_id"]: p["to"] for p in rename_ops}
+        try:
+            rename_ids = list(rename_map)
+            tag_rows = (
+                await db.execute(select(Tag).where(Tag.id.in_(rename_ids)))
+            ).scalars().all()
+            rename_tags = {tag.id: tag for tag in tag_rows}
+            missing_ids = [tid for tid in rename_ids if tid not in rename_tags]
+            for tid in missing_ids:
+                errors.append({"tag_id": tid, "message": "标签不存在（可能已被删除或合并）"})
+            active_ids = [tid for tid in rename_ids if tid in rename_tags]
+            if active_ids:
+                before_snap = await snapshot_tags(db, active_ids)
+                for tid in active_ids:
+                    rename_tags[tid].name = f"__tmp_tag_{tid}_{uuid4().hex[:8]}"
+                await db.flush()
+                for tid in active_ids:
+                    rename_tags[tid].name = rename_map[tid]
+                await db.flush()
+                after_snap = await snapshot_tags(db, active_ids)
+                await record_history(
+                    db,
+                    operation="batch_edit",
+                    before=before_snap,
+                    after=after_snap,
+                    batch_id=batch_id,
+                    meta={"rules": rules},
+                )
+            await db.commit()
+        except Exception as e:  # noqa: BLE001 整批改名失败整体回滚
+            await db.rollback()
+            for p in rename_ops:
+                errors.append({"tag_id": p["tag_id"], "message": f"批量改名失败: {e}"})
 
     return {
         "dry_run": False,

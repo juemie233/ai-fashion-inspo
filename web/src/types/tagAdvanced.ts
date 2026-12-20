@@ -211,6 +211,8 @@ export interface HistoryItem {
   before: Record<string, unknown>
   after: Record<string, unknown>
   meta: Record<string, unknown> | null
+  /** 列表 compact 模式下大历史未内联快照，详情需调用 fetchHistoryDetail */
+  truncated?: boolean
   created_at: string | null
 }
 

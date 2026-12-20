@@ -95,6 +95,15 @@ describe('TagEditor', () => {
     expect(props.onSubmit).toHaveBeenCalledWith({ add: ['通勤'], remove: [] })
   })
 
+  it('已有待添加项时，保存也会包含当前输入的新标签', () => {
+    const { props } = renderEditor()
+    fireEvent.press(screen.getByText('通勤'))
+    fireEvent.changeText(screen.getByPlaceholderText('搜索或输入新标签'), '复古风')
+
+    fireEvent.press(screen.getByText('保存'))
+    expect(props.onSubmit).toHaveBeenCalledWith({ add: ['通勤', '复古风'], remove: [] })
+  })
+
   it('未勾选任何标签时保存按钮不触发提交', () => {
     const { props } = renderEditor()
     fireEvent.press(screen.getByText('保存'))
