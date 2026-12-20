@@ -192,17 +192,43 @@ def _strip_trailing_commas(text: str) -> str:
     """删除结构层的尾部逗号（`]` 或 `}` 前的逗号）。
 
     仅处理字符串外的逗号：字符串内部内容（如标签名 "黑,}"）不受影响。
-    通过统计匹配位置之前未闭合的双引号个数判断逗号是否位于字符串内。
+    逐字符跟踪字符串状态与转义——不能用「去掉 \\" 后数引号」的简单替换：
+    字符串值为单个反斜杠时 ``json.dumps`` 产出 ``"\\\\"``，其「转义反斜杠 +
+    结束引号」会被误当成转义引号，导致结构层尾部逗号漏删（属性测试发现）。
     """
-
-    def _repl(m: re.Match[str]) -> str:
-        prefix = text[: m.start()]
-        # 忽略转义引号后统计未闭合引号；奇数个说明逗号在字符串内
-        if prefix.replace('\\"', "").count('"') % 2 == 1:
-            return m.group(0)  # 字符串内，保留原样
-        return m.group(1)  # 结构层，删除逗号（保留空白与闭合符）
-
-    return re.sub(r",(\s*[}\]])", _repl, text)
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if in_string:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            out.append(char)
+            index += 1
+            continue
+        if char == ",":
+            # 结构层：逗号后只跟空白 + ]/} 才是尾部逗号；丢弃逗号，保留空白
+            probe = index + 1
+            while probe < length and text[probe] in " \t\r\n":
+                probe += 1
+            if probe < length and text[probe] in "]}":
+                index += 1
+                continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def repair_truncated_json(text: str) -> str | None:

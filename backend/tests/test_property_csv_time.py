@@ -7,7 +7,7 @@ import io
 import re
 from datetime import UTC, datetime
 
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from app.utils.csv_safety import sanitize_csv_cell
 from app.utils.time import format_utc, utcnow, utcnow_iso
@@ -18,6 +18,9 @@ _UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
 @given(st.one_of(csv_cell, formula_cell))
+@example("=cmd|' /C calc'!A0")
+@example("=1+1")
+@example("+8613800000000")
 def test_sanitize_csv_cell_neutralizes_formula_prefix(value: str):
     out = sanitize_csv_cell(value)
     assert isinstance(out, str)
@@ -61,6 +64,7 @@ def test_csv_roundtrip_after_sanitizing_is_safe(cells: list[str]):
         timezones=st.none(),
     )
 )
+@example(datetime(2026, 12, 20, 8, 0, 0))
 def test_format_utc_roundtrip_and_shape(dt: datetime):
     out = format_utc(dt)
     assert out is not None

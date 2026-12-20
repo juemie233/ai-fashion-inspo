@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from app.utils.tag_normalizer import (
     ALLOWED_ENGLISH_TAGS,
@@ -24,6 +24,9 @@ _CATEGORY_SUFFIXES = ("氛围", "风格", "风", "感", "系", "款")
 
 
 @given(tag_text)
+@example("JK")
+@example("Jk")
+@example("甜美风")
 def test_normalize_tag_name_is_idempotent(name: str):
     once = normalize_tag_name(name)
     assert normalize_tag_name(once) == once
@@ -43,6 +46,8 @@ def test_string_similarity_bounds_and_identity(text: str):
 
 
 @given(tag_text, tag_text)
+@example("甜美", "甜美风")
+@example("甜", "甜美")
 def test_string_similarity_is_symmetric(a: str, b: str):
     s1 = string_similarity(a, b)
     s2 = string_similarity(b, a)
@@ -75,6 +80,8 @@ def test_similar_category_tag_requires_both_nonempty(a: str, b: str):
 
 
 @given(safe_chinese_tag, st.sampled_from(_CATEGORY_SUFFIXES))
+@example("甜美", "风")
+@example("法式", "感")
 def test_similar_category_tag_treats_suffix_variants_as_equivalent(base: str, suffix: str):
     assert is_similar_category_tag(base, base + suffix) is True
 
@@ -83,6 +90,8 @@ def test_similar_category_tag_treats_suffix_variants_as_equivalent(base: str, su
     st.integers(min_value=1, max_value=40),
     st.integers(min_value=1, max_value=40),
 )
+@example(12, 12)
+@example(13, 12)
 def test_validate_tag_name_length_boundary(length: int, max_length: int):
     ok, reason = validate_tag_name("中" * length, max_length=max_length)
     assert ok is (length <= max_length)
@@ -112,6 +121,7 @@ def test_allowed_english_tags_are_valid():
 
 
 @given(st.text(alphabet="abcdefg", min_size=3, max_size=8))
+@example("abcdef")
 def test_plain_english_word_is_rejected(word: str):
     if word.lower() in ALLOWED_ENGLISH_TAGS:
         return

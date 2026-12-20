@@ -262,6 +262,7 @@ jobs:
       - name: pytest 全量 + 覆盖率棘轮（≥82.9%）
         run: |
           python -m pytest -q --tb=long --cov --cov-fail-under=82.9 \
+            --hypothesis-profile=ci \
             --cov-report=term:skip-covered 2>&1 | tee pytest.log
           exit ${PIPESTATUS[0]}
 

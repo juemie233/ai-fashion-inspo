@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from app.services.f2.fetch import (
     _SEC_USER_ID_RE,
@@ -41,6 +41,8 @@ def test_profile_author_accepts_bare_sec_user_id(sec: str):
     st.sampled_from(["", "/", "?from=share&x=1", "/?a=1", "//"]),
     st.sampled_from(["", "  ", "\t"]),
 )
+@example("MS4wLjABAAAA12345678", "?from=share", "  ")
+@example("MS4wLjABAAAA12345678", "/", "")
 def test_profile_author_accepts_profile_url_variants(sec: str, suffix: str, padding: str):
     raw = f"{padding}https://www.douyin.com/user/{sec}{suffix}{padding}"
     parsed = profile_author(raw)

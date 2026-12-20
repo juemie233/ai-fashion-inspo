@@ -44,7 +44,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 # ── 属性测试（Hypothesis）全局配置 ──
 # 纯函数属性测试在 Windows/CI 慢机器上偶有秒级抖动，不按墙钟 deadline 判失败；
-# 默认 100 例均衡覆盖，本地可 HYPOTHESIS_PROFILE=fast 降到 25 例快速反馈；
+# 本地默认 project=100 例，HYPOTHESIS_PROFILE=fast 降到 25 例快速反馈；
+# CI 使用 --hypothesis-profile=ci（50 例；固定 @example 回归种子仍每次先回放）；
 # 失败复现：pytest --hypothesis-seed=<seed>；失败样例库落在 .hypothesis/（gitignore）。
 hypothesis_settings.register_profile(
     "project",
@@ -54,8 +55,15 @@ hypothesis_settings.register_profile(
     suppress_health_check=[HealthCheck.too_slow],
 )
 hypothesis_settings.register_profile("fast", deadline=None, max_examples=25)
+hypothesis_settings.register_profile(
+    "ci",
+    deadline=None,
+    max_examples=50,
+    print_blob=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
 _hypothesis_profile = os.environ.get("HYPOTHESIS_PROFILE", "project").strip() or "project"
-if _hypothesis_profile not in ("project", "fast"):
+if _hypothesis_profile not in ("project", "fast", "ci"):
     _hypothesis_profile = "project"
 hypothesis_settings.load_profile(_hypothesis_profile)
 

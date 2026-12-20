@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from app.services.scraper.xhs_author_schedules import _advance_next_run
 from app.services import video_service as vs
@@ -13,6 +13,9 @@ from property_strategies import hex_hash64
 
 
 @given(st.integers(min_value=0, max_value=30), st.integers(min_value=-2, max_value=40))
+@example(5, 3)
+@example(3, 1)
+@example(0, 0)
 def test_sample_frames_bounds_order_and_endpoints(count: int, max_n: int):
     frames = [Path(f"frame_{i:04d}.jpg") for i in range(count)]
     out = vs.sample_frames(frames, max_n)
@@ -30,6 +33,7 @@ def test_sample_frames_bounds_order_and_endpoints(count: int, max_n: int):
 
 
 @given(hex_hash64, hex_hash64, hex_hash64)
+@example("0000000000000000", "ffffffffffffffff", "0f0f0f0f0f0f0f0f")
 def test_hamming_hex_is_a_metric(a: str, b: str, c: str):
     assert vs._hamming_hex(a, a) == 0
     ab = vs._hamming_hex(a, b)
@@ -60,6 +64,8 @@ def test_hamming_hex_invalid_input_returns_max_distance(raw: str):
     ),
     st.booleans(),
 )
+@example(["a"], [1.234], 10.0, False)
+@example(["a", "b"], [], None, True)
 def test_assign_frame_timestamps_contract(
     names: list[str], raw: list[float], duration: float | None, fallback: bool
 ):
@@ -84,6 +90,8 @@ def test_assign_frame_timestamps_contract(
     st.datetimes(min_value=datetime(2000, 1, 1), max_value=datetime(2030, 1, 1)),
     st.integers(min_value=0, max_value=2000),
 )
+@example(60, datetime(2026, 12, 20, 0, 0, 0), 0)
+@example(1440, datetime(2026, 12, 20, 0, 0, 0), 1500)
 def test_advance_next_run_keeps_rhythm_and_moves_future(interval: int, due: datetime, delta_minutes: int):
     now = due + timedelta(minutes=delta_minutes)
     nxt = _advance_next_run(interval, due, now)
