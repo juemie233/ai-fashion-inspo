@@ -77,6 +77,7 @@ vi.mock('@/api/persons', () => ({
 }))
 
 import HomeView from '../HomeView.vue'
+import MasonryGrid from '@/components/inspiration/MasonryGrid.vue'
 
 const ITEM = {
   id: 'i1',
@@ -144,6 +145,62 @@ describe('HomeView 交互路径', () => {
     expect(lastParams().page).toBe(3)
   })
 
+  it('URL 非法 page/筛选参数归一化，避免把脏值发给后端触发 422', async () => {
+    mocks.routeQuery = {
+      page: '-3',
+      sort: 'bogus',
+      media: 'audio',
+      quality: 'bogus',
+      rating_min: 'abc',
+      run_id: 'abc',
+    }
+
+    mountView()
+    await flushPromises()
+
+    expect(lastParams()).toMatchObject({
+      page: 1,
+      sort: 'newest',
+      rating_min: undefined,
+      generation_run_id: undefined,
+    })
+    expect(lastParams().media_type).toBeUndefined()
+    expect(lastParams().quality_status).toBeUndefined()
+  })
+
+  it('URL 带 run_id 时列表请求真实携带 generation_run_id（出图批次反查）', async () => {
+    mocks.routeQuery = { run_id: '42' }
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(lastParams().generation_run_id).toBe(42)
+    expect(wrapper.text()).toContain('只看出图批次 #42 入库的素材')
+    wrapper.unmount()
+  })
+
+  it('随机排序携带稳定种子，点「换一批」生成新种子并回第一页', async () => {
+    mocks.fetchInspirations.mockResolvedValue({ items: [ITEM], total: 3, page: 1, size: 40 })
+    mocks.routeQuery = { sort: 'random' }
+    const wrapper = mountView()
+    await flushPromises()
+
+    const firstSeed = lastParams().random_seed
+    expect(lastParams().sort).toBe('random')
+    expect(typeof firstSeed).toBe('string')
+    expect(firstSeed.length).toBeGreaterThan(0)
+
+    const shuffleBtn = wrapper.findAll('button').find((b) => b.text() === '换一批')
+    expect(shuffleBtn).toBeTruthy()
+    await shuffleBtn!.trigger('click')
+    await flushPromises()
+
+    expect(lastParams().page).toBe(1)
+    expect(lastParams().random_seed).toBeTruthy()
+    expect(lastParams().random_seed).not.toBe(firstSeed)
+    wrapper.unmount()
+  })
+
   it('切换来源筛选 → 回第一页 + 重新加载 + URL 同步', async () => {
     const wrapper = mountView()
     await flushPromises()
@@ -163,6 +220,29 @@ describe('HomeView 交互路径', () => {
     const query = mocks.routerReplace.mock.calls.at(-1)![0].query
     expect(query.source).toBe('douyin')
     expect(query.page).toBeUndefined() // 第 1 页不写进 URL
+  })
+
+  it('评分筛选：带 rating_min 请求、写入 URL，并在「当前筛选」摘要中展示', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    mocks.fetchInspirations.mockClear()
+    mocks.routerReplace.mockClear()
+
+    const ratingSelect = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((select) => select.props('placeholder') === '评分筛选')
+    expect(ratingSelect).toBeTruthy()
+    ratingSelect!.vm.$emit('update:modelValue', '4')
+    ratingSelect!.vm.$emit('change', '4')
+    await flushPromises()
+
+    expect(lastParams().rating_min).toBe(4)
+    expect(lastParams().page).toBe(1)
+    const active = wrapper.find('.active-filters')
+    expect(active.exists()).toBe(true)
+    expect(active.text()).toContain('≥4 星')
+    expect(mocks.routerReplace.mock.calls.at(-1)![0].query.rating_min).toBe('4')
+    wrapper.unmount()
   })
 
   it('标签筛选：分组选项可被 Arco Select 识别，选中后带 include_tags 并同步 URL', async () => {
@@ -260,14 +340,32 @@ describe('HomeView 交互路径', () => {
     expect(wrapper.text()).toContain('共 0 条')
   })
 
-  it('接口失败不白屏（保留页面骨架并给出提示）', async () => {
+  it('接口失败不白屏：展示错误提示并可重试', async () => {
     mocks.fetchInspirations.mockRejectedValue(new Error('网络错误'))
 
     const wrapper = mountView()
     await flushPromises()
 
-    // 页面结构仍在（标题渲染），错误由 store 的 error 状态承载
+    // 页面结构仍在（标题渲染），错误提示可见
     expect(wrapper.text()).toContain('素材库')
+    expect(wrapper.find('.load-error').exists()).toBe(true)
+    expect(wrapper.find('.load-error').text()).toContain('网络错误')
+
+    mocks.fetchInspirations.mockResolvedValue({ items: [ITEM], total: 1, page: 1, size: 40 })
+    const retry = wrapper.find('.load-error button')
+    expect(retry.exists()).toBe(true)
+    await retry.trigger('click')
+    await flushPromises()
+    expect(mocks.fetchInspirations).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.load-error').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('首页单删不在卡片内弹 popconfirm（统一走原因弹窗，避免两次确认）', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findComponent(MasonryGrid).props('deleteConfirm')).toBe(false)
+    wrapper.unmount()
   })
 
   it('主画廊方向键移动焦点，F 收藏当前素材', async () => {
@@ -345,6 +443,39 @@ describe('HomeView 交互路径', () => {
     await batchBtn!.trigger('click')
     expect(wrapper.find('.batch-bar').exists()).toBe(true)
     await wrapper.find('.home-page').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.batch-bar').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('批量模式下按 F 不会偷偷修改收藏状态', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const batchBtn = wrapper.findAll('button').find((b) => b.text() === '批量选择')
+    await batchBtn!.trigger('click')
+    await nextTick()
+
+    const card = wrapper.find('.masonry-cell[data-insp-id="i1"] .card-hit')
+    await card.trigger('keydown', { key: 'f' })
+    await flushPromises()
+    expect(mocks.toggleFavorite).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('批量模式切换筛选后清空选择并退出批量模式（避免操作不可见素材）', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const batchBtn = wrapper.findAll('button').find((b) => b.text() === '批量选择')
+    await batchBtn!.trigger('click')
+    await nextTick()
+
+    await wrapper.find('.masonry-cell[data-insp-id="i1"] .card-hit').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.batch-count').text()).toContain('已选 1 个')
+
+    const douyinBtn = wrapper.findAll('button').find((b) => b.text() === '抖音')
+    await douyinBtn!.trigger('click')
+    await flushPromises()
+
     expect(wrapper.find('.batch-bar').exists()).toBe(false)
     wrapper.unmount()
   })

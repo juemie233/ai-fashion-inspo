@@ -90,6 +90,10 @@ DESTRUCTIVE_ROUTES: list[tuple[str, str]] = [
     ("DELETE", "/api/inspirations/trash"),
     ("DELETE", "/api/inspirations/quality-rejected"),
     ("DELETE", "/api/inspirations/{inspiration_id}"),
+    # 手动裁剪：就地不可逆覆盖原图（成功后清理备份），与手机截图裁剪 apply 同口径鉴权
+    ("POST", "/api/inspirations/{inspiration_id}/crop"),
+    # 批量覆盖素材元数据（来源/收藏/审核状态/评分等，最多 500 条），与标签批量覆盖同口径
+    ("POST", "/api/inspirations/batch-update"),
     ("POST", "/api/admin/batch-delete"),
     ("POST", "/api/admin/deduplicate"),
     ("POST", "/api/admin/cleanup-orphans"),

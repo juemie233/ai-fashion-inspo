@@ -14,7 +14,7 @@ import {
   type InspirationDetailOut,
   type InspirationOut,
 } from '@/api/inspirations'
-import { buildBrowseParams, storedBrowsePageSize } from '@/utils/browseQuery'
+import { buildBrowseParams, parseBrowsePage, storedBrowsePageSize } from '@/utils/browseQuery'
 
 export function useBrowseContext(opts: {
   /** 当前详情对象（由视图持有，浏览上下文据此定位当前素材位置） */
@@ -26,7 +26,7 @@ export function useBrowseContext(opts: {
 
   const browseItems = ref<InspirationOut[]>([])
   const browseTotal = ref(0)
-  const browsePage = ref(parseInt(route.query.page as string) || 1)
+  const browsePage = ref(parseBrowsePage(route.query.page))
   const browseLoading = ref(false)
   /** 上下文请求序号：详情切换 / reset 后使旧响应失效，避免跨详情串数据 */
   let ctxSeq = 0
@@ -64,7 +64,7 @@ export function useBrowseContext(opts: {
 
   /** 加载当前筛选条件下的上下文列表（页码从 route.query 恢复，与浏览导航保持一致） */
   async function load() {
-    const page = parseInt(route.query.page as string) || 1
+    const page = parseBrowsePage(route.query.page)
     const seq = ++ctxSeq
     browseLoading.value = true
     browsePage.value = page

@@ -15,7 +15,12 @@ import { useTagsStore } from '@/stores/tags'
 import { useBatchSelection } from '@/composables/useBatchSelection'
 import { useInspirationFilters } from '@/composables/useInspirationFilters'
 import { useHomeActions } from '@/composables/useHomeActions'
-import { buildBrowseParams, storedBrowsePageSize, PAGE_SIZE_STORAGE_KEY } from '@/utils/browseQuery'
+import {
+  buildBrowseParams,
+  parseBrowsePage,
+  storedBrowsePageSize,
+  PAGE_SIZE_STORAGE_KEY,
+} from '@/utils/browseQuery'
 import { scrollPageToTop } from '@/utils/pageScroll'
 import type { GridDensity } from '@/constants/gridDensity'
 
@@ -57,19 +62,22 @@ const {
   sortMode,
   ratingMin,
   generationRunId,
+  randomSeed,
   selectedTags,
   focusedIds,
   allTagNames,
   filtersActive,
   loadDominantColors,
   clearFocus,
+  ensureRandomSeed,
+  regenerateRandomSeed,
 } = filters
 
 const density = ref<GridDensity>(
   (localStorage.getItem('masonry-density') as GridDensity) || 'standard',
 )
 
-const currentPage = ref(parseInt(route.query.page as string) || 1)
+const currentPage = ref(parseBrowsePage(route.query.page))
 // 每页数量同样持久化，避免刷新后重置（与排序/密度偏好行为一致）
 const pageSize = ref(storedBrowsePageSize())
 watch(pageSize, (v) => {
@@ -94,6 +102,7 @@ function syncUrl() {
   if (ratingMin.value) query.rating_min = ratingMin.value
   if (generationRunId.value) query.run_id = generationRunId.value
   if (sortMode.value !== 'newest') query.sort = sortMode.value
+  if (sortMode.value === 'random' && randomSeed.value) query.seed = randomSeed.value
   if (currentPage.value > 1) query.page = String(currentPage.value)
   router.replace({ query })
 }
@@ -117,17 +126,27 @@ function buildParams(page: number) {
       rating_min: ratingMin.value,
       run_id: generationRunId.value,
       sort: sortMode.value,
+      seed: randomSeed.value,
     },
     page,
     pageSize.value,
   )
 }
 
-function loadPage(page: number) {
-  currentPage.value = page
-  store.load(buildParams(page))
+async function loadPage(page: number) {
+  const targetPage = parseBrowsePage(page)
+  const previousPage = currentPage.value
+  // 分页/筛选变化时清空选择并退出批量模式，避免对屏幕外旧选择继续批量操作
+  if (batchMode.value) exitBatchMode()
+  ensureRandomSeed()
+  currentPage.value = targetPage
   syncUrl()
   scrollPageToTop()
+  const ok = await store.load(buildParams(targetPage))
+  if (!ok) {
+    currentPage.value = previousPage
+    syncUrl()
+  }
 }
 
 // ── 筛选/排序变更时重新加载第一页 ──
@@ -135,7 +154,7 @@ function loadPage(page: number) {
 /** 清掉「只看某个出图批次入库的素材」（B5 反查入口的关闭按钮） */
 function clearRunFilter() {
   generationRunId.value = ''
-  loadPage(1)
+  void loadPage(1)
 }
 
 function onFilterChange() {
@@ -144,9 +163,14 @@ function onFilterChange() {
     focusedIds.value = []
     Message.info('已退出定位模式')
   }
-  currentPage.value = 1
-  store.load(buildParams(1))
-  syncUrl()
+  ensureRandomSeed()
+  void loadPage(1)
+}
+
+/** 随机排序「换一批」：生成新种子后回到第一页 */
+function shuffleRandom() {
+  regenerateRandomSeed()
+  void loadPage(1)
 }
 
 function setDensity(d: GridDensity) {
@@ -252,7 +276,7 @@ function handleHomeKeydown(event: KeyboardEvent) {
 // 初始加载（从 URL 恢复页码）+ 预载标签下拉选项与主色调色板
 tagsStore.load()
 loadDominantColors()
-loadPage(currentPage.value)
+void loadPage(currentPage.value)
 </script>
 
 <template>
@@ -268,6 +292,7 @@ loadPage(currentPage.value)
         </a-tag>
       </div>
       <div class="header-right">
+        <a-button v-if="sortMode === 'random'" size="small" @click="shuffleRandom">换一批</a-button>
         <a-button size="small" @click="router.push('/random-rating')">随机评分</a-button>
         <a-button size="small" @click="openSaveCollection">保存为合集</a-button>
         <a-button size="small" :loading="checkingQuality" @click="handleBatchQualityCheck"
@@ -287,6 +312,12 @@ loadPage(currentPage.value)
 
     <!-- 当前筛选提示 -->
     <HomeActiveFilters :filters="filters" />
+
+    <!-- 列表加载失败提示 + 重试 -->
+    <div v-if="store.error" class="load-error" role="alert">
+      <span>{{ store.error }}</span>
+      <a-button size="mini" @click="loadPage(currentPage)">重试</a-button>
+    </div>
 
     <!-- 定位模式横幅：展示被定位的素材并高亮，可一键退出回到完整列表 -->
     <div v-if="focusedIds.length > 0" class="focus-banner">
@@ -367,6 +398,7 @@ loadPage(currentPage.value)
       :show-rating="!batchMode"
       :pending-favorite-ids="store.pendingFavoriteIds"
       :focused-ids="focusedIds"
+      :delete-confirm="false"
       keyboard-nav
       @delete="handleDelete"
       @toggle-favorite="handleToggleFavorite"
@@ -437,6 +469,20 @@ loadPage(currentPage.value)
 .total-count {
   font-size: 14px;
   color: var(--ink-3);
+}
+
+.load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--danger-border, #f53f3f);
+  border-radius: var(--radius-md);
+  color: var(--danger-text, #cb2634);
+  background: var(--danger-soft, #ffece8);
+  font-size: 13px;
 }
 
 .header-right {

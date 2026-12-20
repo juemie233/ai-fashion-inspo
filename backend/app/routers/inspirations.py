@@ -38,6 +38,7 @@ from app.schemas.person import (
 )
 from app.services import inspiration_service
 from app.services import tag_correction_service
+from app.utils.auth import require_api_key
 from app.utils.time import format_utc
 from app.services.person_service import blogger_service, model_service
 from app.services.blogger_face import (
@@ -261,6 +262,12 @@ async def list_inspirations(
     rating_min: int | None = Query(None, ge=1, le=5, description="评分下限（评分 >= 该值）"),
     unrated: bool = Query(False, description="仅未评分素材（rating 为空或 0）"),
     sort: InspirationListSort = "newest",
+    random_seed: str | None = Query(
+        None,
+        min_length=1,
+        max_length=64,
+        description="随机排序种子：同一 seed 下分页顺序稳定（避免随机翻页重复/漏项）",
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> InspirationListOut:
     """分页获取灵感列表，支持多维筛选和排序。"""
@@ -291,6 +298,7 @@ async def list_inspirations(
         rating_min=rating_min,
         unrated=unrated,
         sort=sort,
+        random_seed=random_seed,
     )
     return InspirationListOut(
         items=[inspiration_to_out(i) for i in inspirations],
@@ -444,7 +452,11 @@ async def get_inspiration(inspiration_id: str, db: AsyncSession = Depends(get_db
         updated_at=inspiration.updated_at,
         favorited_at=inspiration.favorited_at,
         tags=[
-            InspirationTagOut(tag=TagOut.model_validate(t.tag), confidence=t.confidence)
+            InspirationTagOut(
+                tag=TagOut.model_validate(t.tag),
+                confidence=t.confidence,
+                source=t.source,
+            )
             for t in inspiration.tags
         ],
         bloggers=[
@@ -478,6 +490,7 @@ async def crop_inspiration(
     inspiration_id: str,
     payload: CropRequest,
     db: AsyncSession = Depends(get_db),
+    _api_key: str | None = Depends(require_api_key),
 ) -> InspirationOut:
     """手动裁剪素材图片（保留中间区域，裁掉上下部分），就地替换原图。
 
@@ -546,6 +559,7 @@ async def batch_trash(
 async def batch_update(
     data: BatchUpdateRequest,
     db: AsyncSession = Depends(get_db),
+    _api_key: str | None = Depends(require_api_key),
 ) -> dict:
     """批量编辑素材元数据（来源/收藏/审核状态/疑似 AI 标记/评分），仅更新显式字段。
 

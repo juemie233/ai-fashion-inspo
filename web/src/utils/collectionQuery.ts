@@ -22,6 +22,36 @@ export interface BrowseFilterState {
 /** 标签名 → ID 映射器（由调用方从 tagsStore.groups 构建后传入） */
 export type TagNameToId = (name: string) => number | undefined
 
+/** 智能合集契约暂未支持、但素材库筛选器可开启的条件（保存前必须拦截并提示） */
+const SMART_UNSUPPORTED_STATUS: Record<string, string> = {
+  done: '已分析',
+  pending: '未分析',
+  untagged: '无标签',
+}
+const SMART_UNSUPPORTED_QUALITY: Record<string, string> = {
+  pending: '待审核',
+  approved: '已通过',
+  rejected: '已拒绝',
+  ai: 'AI 标记',
+}
+
+/**
+ * 返回当前筛选里「智能合集契约暂不支持」的条件中文名列表。
+ *
+ * 为什么需要：buildSmartQuery 无法表达这些条件，若不拦截就会静默丢条件，
+ * 保存出范围更宽、与当前所见不一致的合集。调用方应在保存前判断并提示。
+ */
+export function unsupportedSmartFilterLabels(f: BrowseFilterState): string[] {
+  const labels: string[] = []
+  const statusLabel = SMART_UNSUPPORTED_STATUS[f.status]
+  if (statusLabel) labels.push(statusLabel)
+  if (f.quality && f.quality !== 'all') {
+    labels.push(SMART_UNSUPPORTED_QUALITY[f.quality] ?? f.quality)
+  }
+  if (f.color) labels.push('主色调')
+  return labels
+}
+
 /** 把素材库筛选状态序列化为智能合集条件；无任何有效条件时返回空条件对象 */
 export function buildSmartQuery(f: BrowseFilterState, nameToId: TagNameToId): SmartCollectionQuery {
   const query: SmartCollectionQuery = {}
@@ -47,6 +77,8 @@ export function buildSmartQuery(f: BrowseFilterState, nameToId: TagNameToId): Sm
  *
  * 标签按**名称数组**判断：标签名→ID 需要 tagsStore 才能在保存时映射，
  * 这里不能依赖映射结果（传空映射会让 tag_ids 恒为空，仅标签筛选被误判成无条件）。
+ * 质量/颜色/状态（已分析、未分析、无标签）虽然智能合集暂不支持，但用户确实
+ * 设置了筛选条件，也必须算「有实质条件」，否则弹窗会误报「当前没有筛选条件」。
  */
 export function hasActiveFilters(f: BrowseFilterState): boolean {
   const q = buildSmartQuery(f, () => undefined)
@@ -56,7 +88,10 @@ export function hasActiveFilters(f: BrowseFilterState): boolean {
     !!q.media_type ||
     q.is_favorite === true ||
     (q.min_rating ?? 0) > 0 ||
-    (f.tags?.length ?? 0) > 0
+    (f.tags?.length ?? 0) > 0 ||
+    (!!f.status && f.status !== 'all') ||
+    (!!f.quality && f.quality !== 'all') ||
+    !!f.color
   )
 }
 

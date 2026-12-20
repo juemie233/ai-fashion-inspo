@@ -101,8 +101,10 @@ describe('inspirations store 补测', () => {
       date_from: '2026-11-01',
       date_to: '2026-11-30',
       ids: 'a,b',
+      generation_run_id: 42,
       rating_min: 3,
-      sort: 'tag_count',
+      sort: 'random',
+      random_seed: 'seed_abc',
     })
 
     expect(store.size).toBe(100)
@@ -112,11 +114,31 @@ describe('inspirations store 补测', () => {
         size: 100,
         source_type: 'douyin',
         include_tags: '法式',
+        generation_run_id: 42,
         rating_min: 3,
-        sort: 'tag_count',
+        sort: 'random',
+        random_seed: 'seed_abc',
       }),
     )
     expect(store.page).toBe(2)
+  })
+
+  it('loadMore：复用 generation_run_id / random_seed，翻页不丢筛选', async () => {
+    mocks.fetchInspirations.mockResolvedValueOnce(list([item('a')], 2, 1))
+    const store = useInspirationsStore()
+    await store.load({ generation_run_id: 7, sort: 'random', random_seed: 'seed_x' })
+
+    mocks.fetchInspirations.mockResolvedValueOnce(list([item('b')], 2, 2))
+    await store.loadMore()
+
+    expect(mocks.fetchInspirations).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 2,
+        generation_run_id: 7,
+        sort: 'random',
+        random_seed: 'seed_x',
+      }),
+    )
   })
 
   it('load 竞态：旧请求晚到被丢弃；旧请求失败也不写日志', async () => {
@@ -137,14 +159,27 @@ describe('inspirations store 补测', () => {
     expect(store.items.map((i) => i.id)).toEqual(['new'])
   })
 
-  it('load 失败：logger 记录并复位 loading（不向调用方抛）', async () => {
+  it('load 失败：logger 记录、返回 false、写入 error 并复位 loading（不向调用方抛）', async () => {
     mocks.fetchInspirations.mockRejectedValueOnce(new Error('500'))
     const store = useInspirationsStore()
 
-    await expect(store.load()).resolves.toBeUndefined()
+    await expect(store.load()).resolves.toBe(false)
 
     expect(mocks.logger.error).toHaveBeenCalledWith('加载素材列表失败', expect.any(Error))
     expect(store.loading).toBe(false)
+    expect(store.error).toBeTruthy()
+  })
+
+  it('load 成功清除之前的错误状态', async () => {
+    mocks.fetchInspirations.mockRejectedValueOnce(new Error('500'))
+    const store = useInspirationsStore()
+    await store.load()
+    expect(store.error).toBeTruthy()
+
+    mocks.fetchInspirations.mockResolvedValueOnce(list([item('ok')], 1, 1))
+    await expect(store.load()).resolves.toBe(true)
+    expect(store.error).toBeNull()
+    expect(store.items.map((i) => i.id)).toEqual(['ok'])
   })
 
   it('loadMore：加载中或已到底不发请求', async () => {
@@ -314,5 +349,37 @@ describe('inspirations store 补测', () => {
     store.total = 0
     await store.remove('b')
     expect(store.total).toBe(0)
+  })
+
+  it('setRating：乐观更新并串行提交；最新请求失败回滚到最后一次成功值', async () => {
+    const store = useInspirationsStore()
+    setItems(store, [item('a', { rating: 1 })])
+    store.currentDetail = item('a', { rating: 1 }) as never
+
+    const first = deferred<void>()
+    const second = deferred<void>()
+    mocks.updateRating.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+
+    const p1 = store.setRating('a', 3)
+    // 乐观更新立即生效
+    expect((store.items[0] as ItemFixture).rating).toBe(3)
+    expect((store.currentDetail as ItemFixture | null)?.rating).toBe(3)
+    expect(store.pendingRatingIds.has('a')).toBe(true)
+
+    const p2 = store.setRating('a', 5)
+    expect((store.items[0] as ItemFixture).rating).toBe(5)
+
+    first.resolve()
+    await p1
+    // 第二次请求在第一次完成后才开始；它失败时回滚到最后一次成功值
+    expect(mocks.updateRating).toHaveBeenNthCalledWith(1, 'a', 3)
+    expect(mocks.updateRating).toHaveBeenNthCalledWith(2, 'a', 5)
+    second.reject(new Error('500'))
+    await expect(p2).rejects.toThrow('500')
+
+    // 第二次失败 → 回滚到最后一次成功值 3
+    expect((store.items[0] as ItemFixture).rating).toBe(3)
+    expect((store.currentDetail as ItemFixture | null)?.rating).toBe(3)
+    expect(store.pendingRatingIds.has('a')).toBe(false)
   })
 })

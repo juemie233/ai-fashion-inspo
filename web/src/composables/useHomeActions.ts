@@ -15,17 +15,17 @@ import {
   type TrashReason,
 } from '@/api/inspirations'
 import { createCollection } from '@/api/collections'
-import { buildSmartQuery } from '@/utils/collectionQuery'
+import { buildSmartQuery, unsupportedSmartFilterLabels } from '@/utils/collectionQuery'
 import { QUALITY_BATCH_MAX, qualityBatchHint } from '@/utils/qualityBatch'
 
 interface HomeActionDeps {
   store: ReturnType<typeof useInspirationsStore>
   tagsStore: ReturnType<typeof useTagsStore>
   batch: {
-    batchFavorite: (isFavorite: boolean) => Promise<number>
+    batchFavorite: (isFavorite: boolean) => Promise<number | null>
     batchTrash: (reason: TrashReason) => Promise<number>
-    batchAddTags: (names: string[]) => Promise<void>
-    batchLinkBloggers: (ids: number[]) => Promise<void>
+    batchAddTags: (names: string[]) => Promise<boolean>
+    batchLinkBloggers: (ids: number[]) => Promise<boolean>
     batchUpdate: (fields: BatchUpdateFields) => Promise<number>
     exitBatchMode: () => void
     selectedIds: Ref<Set<string>>
@@ -87,21 +87,33 @@ export function useHomeActions(opts: HomeActionDeps) {
       Message.warning('请先设置筛选条件，再保存为智能合集')
       return
     }
-    const nameToId = (tagName: string) =>
-      tagsStore.groups.flatMap((g) => g.tags).find((t) => t.name === tagName)?.id
-    const query = buildSmartQuery(
-      {
-        source: sourceFilter.value,
-        media: mediaFilter.value,
-        status: statusFilter.value,
-        quality: qualityFilter.value,
-        tags: selectedTags.value,
-        color: colorFilter.value,
-        ratingMin: ratingMin.value,
-        keyword: '',
-      },
-      nameToId,
-    )
+    const filterState = {
+      source: sourceFilter.value,
+      media: mediaFilter.value,
+      status: statusFilter.value,
+      quality: qualityFilter.value,
+      tags: selectedTags.value,
+      color: colorFilter.value,
+      ratingMin: ratingMin.value,
+      keyword: '',
+    }
+    const unsupported = unsupportedSmartFilterLabels(filterState)
+    if (unsupported.length > 0) {
+      Message.warning(
+        `当前筛选中的「${unsupported.join('、')}」暂不支持保存为智能合集，请先清除后再保存`,
+      )
+      return
+    }
+    const allTags = tagsStore.groups.flatMap((g) => g.tags)
+    const nameToId = (tagName: string) => allTags.find((t) => t.name === tagName)?.id
+    const unresolvedTags = selectedTags.value.filter((name) => nameToId(name) === undefined)
+    if (unresolvedTags.length > 0) {
+      Message.warning(
+        `部分标签尚未加载或已不存在，无法保存为智能合集：${unresolvedTags.join('、')}`,
+      )
+      return
+    }
+    const query = buildSmartQuery(filterState, nameToId)
     try {
       await createCollection({ name, query_json: query })
       Message.success(`已创建智能合集「${name}」，可在「收藏合集」页查看`)
@@ -126,9 +138,12 @@ export function useHomeActions(opts: HomeActionDeps) {
   // 移入垃圾桶前必选原因：单个删除与批量删除共用一个弹窗
   const trashModalOpen = ref(false)
   const pendingTrashIds = ref<string[]>([])
+  /** 本次删除是否来自批量选择：单条按钮选 1 项、批量选择也选 1 项时必须走不同分支 */
+  let pendingTrashBatch = false
 
   function handleDelete(id: string) {
     pendingTrashIds.value = [id]
+    pendingTrashBatch = false
     trashModalOpen.value = true
   }
 
@@ -136,20 +151,29 @@ export function useHomeActions(opts: HomeActionDeps) {
   async function confirmTrash(reason: TrashReason) {
     trashModalOpen.value = false
     const ids = [...pendingTrashIds.value]
+    const isBatch = pendingTrashBatch
     pendingTrashIds.value = []
+    pendingTrashBatch = false
     if (ids.length === 0) return
     try {
-      if (ids.length === 1) {
+      if (!isBatch && ids.length === 1) {
         await store.remove(ids[0], reason)
         Message.success('已移入垃圾桶')
         if (store.items.length === 0 && currentPage.value > 1) {
           loadPage(currentPage.value - 1)
         }
       } else {
+        const allPageSelected =
+          store.items.length > 0 && store.items.every((item) => ids.includes(item.id))
         const trashed = await batchTrash(reason)
         if (trashed > 0) {
           exitBatchMode()
-          loadPage(currentPage.value)
+          // 整页被删空且不在第一页时回退一页，避免停在空白页
+          if (allPageSelected && currentPage.value > 1) {
+            loadPage(currentPage.value - 1)
+          } else {
+            loadPage(currentPage.value)
+          }
         }
       }
     } catch {
@@ -161,12 +185,23 @@ export function useHomeActions(opts: HomeActionDeps) {
   function handleBatchTrash() {
     pendingTrashIds.value = [...selectedIds.value]
     if (pendingTrashIds.value.length === 0) return
+    pendingTrashBatch = true
     trashModalOpen.value = true
   }
 
   async function handleToggleFavorite(id: string) {
+    const lastItemOnPage = store.items.length === 1 && store.items[0]?.id === id
     try {
       await store.toggleFavorite(id)
+      // 仅收藏筛选下取消最后一个收藏会把本页清空：回退上一页避免空白页
+      if (
+        lastItemOnPage &&
+        store.items.length === 0 &&
+        currentPage.value > 1 &&
+        statusFilter.value === 'favorites'
+      ) {
+        loadPage(currentPage.value - 1)
+      }
     } catch {
       Message.error('操作失败')
     }
@@ -220,6 +255,9 @@ export function useHomeActions(opts: HomeActionDeps) {
       if (qualityFilter.value === 'rejected') {
         store.items = store.items.filter((i) => i.id !== id)
         store.total = Math.max(0, store.total - 1)
+        if (store.items.length === 0 && currentPage.value > 1) {
+          loadPage(currentPage.value - 1)
+        }
       } else {
         const item = store.items.find((i) => i.id === id)
         if (item) {
@@ -242,6 +280,8 @@ export function useHomeActions(opts: HomeActionDeps) {
   async function handleBatchFavorite(isFavorite: boolean) {
     const selected = [...selectedIds.value]
     const updated = await batchFavorite(isFavorite)
+    // null = 请求失败：保留选择集与批量模式，方便用户重试
+    if (updated === null) return
     // 仅收藏筛选下批量取消：按新的收藏集合重拉，避免本条/本页残留
     if (statusFilter.value === 'favorites' && !isFavorite) {
       exitBatchMode()
@@ -255,23 +295,29 @@ export function useHomeActions(opts: HomeActionDeps) {
       return
     }
     if (updated > 0) {
+      const favoritedAt = isFavorite ? new Date().toISOString() : null
       for (const item of store.items) {
-        if (selectedIds.value.has(item.id)) item.is_favorite = isFavorite
+        if (selectedIds.value.has(item.id)) {
+          item.is_favorite = isFavorite
+          item.favorited_at = favoritedAt
+        }
       }
       exitBatchMode()
     }
   }
 
-  /** 批量加标签：成功后刷新列表（卡片标签更新） */
+  /** 批量加标签：成功后刷新列表（卡片标签更新）；失败保留选择集 */
   async function handleBatchAddTags(names: string[]) {
-    await batchAddTags(names)
+    const ok = await batchAddTags(names)
+    if (!ok) return
     exitBatchMode()
     loadPage(currentPage.value)
   }
 
-  /** 批量关联穿搭博主：成功后刷新列表（卡片博主信息更新） */
+  /** 批量关联穿搭博主：成功后刷新列表（卡片博主信息更新）；失败保留选择集 */
   async function handleBatchAddBloggers(personIds: number[]) {
-    await batchLinkBloggers(personIds)
+    const ok = await batchLinkBloggers(personIds)
+    if (!ok) return
     exitBatchMode()
     loadPage(currentPage.value)
   }

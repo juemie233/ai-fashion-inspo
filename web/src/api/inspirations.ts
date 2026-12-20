@@ -307,10 +307,14 @@ export async function fetchInspirations(
     date_from?: string
     date_to?: string
     ids?: string
+    /** 出图批次反查：只看某个 generation_run 入库的素材 */
+    generation_run_id?: number
     rating_min?: number
     /** 仅未评分素材（rating 为空或 0），随机评分页优先抽未评分图 */
     unrated?: boolean
     sort?: string
+    /** 随机排序种子：同一 seed 下分页顺序稳定 */
+    random_seed?: string
   } = {},
 ) {
   const { data } = await apiClient.get<InspirationListOut>('/inspirations', { params })

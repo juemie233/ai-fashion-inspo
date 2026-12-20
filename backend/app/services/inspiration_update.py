@@ -10,7 +10,7 @@ from app.models.inspiration import (
     NOT_DELETED,
     utcnow,
 )
-from app.schemas.inspiration import InspirationUpdate
+from app.schemas.inspiration import SOURCE_TYPES, InspirationUpdate
 from app.services.inspiration_query import inspiration_load_options
 
 # 收藏事件来源（favorite_events.source）：
@@ -183,6 +183,8 @@ async def batch_update_inspirations(
 
     审核状态翻案为 approved/pending 时清空拒绝原因（与单条更新语义一致）。
     """
+    if source_type is not None and source_type not in SOURCE_TYPES:
+        raise HTTPException(status_code=400, detail=f"来源类型非法: {source_type!r}")
     values: dict = {"updated_at": utcnow()}
     if source_type == "generated":
         # 本地出图是确定的 AI 生成：把来源改为 generated 时，不变量要求

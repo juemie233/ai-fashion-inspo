@@ -175,12 +175,34 @@ describe('useBatchSelection', () => {
     expect(mockUpdate).toHaveBeenLastCalledWith(['a'], { rating: 0 })
   })
 
-  it('batchFavorite 失败返回 0 并提示错误', async () => {
+  it('batchFavorite 失败返回 null 并提示错误（与幂等 0 区分）', async () => {
     mockFavorite.mockRejectedValue(new Error('network'))
     const b = useBatchSelection()
     b.toggleSelect('a')
 
-    expect(await b.batchFavorite(true)).toBe(0)
+    expect(await b.batchFavorite(true)).toBeNull()
     expect(message.error).toHaveBeenCalledWith('批量收藏失败')
+  })
+
+  it('batchAddTags / batchLinkBloggers 返回成功标识，失败返回 false', async () => {
+    const b = useBatchSelection()
+    b.toggleSelect('a')
+    mockAddTags.mockResolvedValueOnce({ affected: 1, not_found: 0, skipped_existing: 0 })
+    expect(await b.batchAddTags(['法式'])).toBe(true)
+
+    mockAddTags.mockRejectedValueOnce(new Error('network'))
+    expect(await b.batchAddTags(['法式'])).toBe(false)
+
+    mockLinkBloggers.mockResolvedValueOnce({
+      linked: 1,
+      affected: 1,
+      not_found_count: 0,
+      skipped: 0,
+      message: 'ok',
+    })
+    expect(await b.batchLinkBloggers([10])).toBe(true)
+
+    mockLinkBloggers.mockRejectedValueOnce(new Error('network'))
+    expect(await b.batchLinkBloggers([10])).toBe(false)
   })
 })

@@ -3,6 +3,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   buildBrowseParams,
+  firstQueryString,
+  normalizeBrowseSort,
+  normalizeRandomSeed,
+  parseBrowsePage,
   storedBrowseMedia,
   storedBrowseSort,
   storedBrowsePageSize,
@@ -78,6 +82,58 @@ describe('buildBrowseParams', () => {
     expect(p.ids).toBe('id1,id2')
     expect(buildBrowseParams({}, 1, 50).ids).toBeUndefined()
   })
+
+  it('定位模式：focus 转为 ids，详情页浏览上下文不会丢掉定位子集', () => {
+    const p = buildBrowseParams({ focus: 'id1, id2,,id3', source: 'douyin' }, 2, 50)
+    expect(p).toEqual({ page: 2, size: 50, ids: 'id1,id2,id3' })
+  })
+
+  it('随机排序种子映射为 random_seed；非法种子不下发', () => {
+    expect(buildBrowseParams({ seed: 'seed_abc-1' }, 1, 50).random_seed).toBe('seed_abc-1')
+    expect(buildBrowseParams({ seed: 'bad seed!' }, 1, 50).random_seed).toBeUndefined()
+    expect(buildBrowseParams({}, 1, 50).random_seed).toBeUndefined()
+  })
+
+  it('非法排序/非数字筛选值回退，不把脏值发给后端', () => {
+    expect(buildBrowseParams({ sort: 'not-a-sort' }, 1, 50).sort).toBe('newest')
+    expect(buildBrowseParams({ rating_min: 'abc' }, 1, 50).rating_min).toBeUndefined()
+    expect(buildBrowseParams({ run_id: 'xyz' }, 1, 50).generation_run_id).toBeUndefined()
+  })
+})
+
+describe('URL query / 排序归一化工具', () => {
+  it('firstQueryString 只取字符串或数组首项字符串', () => {
+    expect(firstQueryString('abc')).toBe('abc')
+    expect(firstQueryString(['a', 'b'])).toBe('a')
+    expect(firstQueryString(['a', 1])).toBe('a')
+    expect(firstQueryString(123)).toBe('')
+    expect(firstQueryString(undefined)).toBe('')
+  })
+
+  it('normalizeBrowseSort 白名单校验，非法值回退 newest', () => {
+    expect(normalizeBrowseSort('random')).toBe('random')
+    expect(normalizeBrowseSort('rating_asc')).toBe('rating_asc')
+    expect(normalizeBrowseSort('bogus')).toBe('newest')
+    expect(normalizeBrowseSort(null)).toBe('newest')
+  })
+
+  it('parseBrowsePage 只接受正整数，负数/0/非数字回退 1', () => {
+    expect(parseBrowsePage('3')).toBe(3)
+    expect(parseBrowsePage(2)).toBe(2)
+    expect(parseBrowsePage('-5')).toBe(1)
+    expect(parseBrowsePage('0')).toBe(1)
+    expect(parseBrowsePage('abc')).toBe(1)
+    expect(parseBrowsePage('2.5')).toBe(1)
+    expect(parseBrowsePage(undefined)).toBe(1)
+    expect(parseBrowsePage(['4', '5'])).toBe(4)
+  })
+
+  it('normalizeRandomSeed 校验字符集与长度', () => {
+    expect(normalizeRandomSeed('abc_123-XYZ')).toBe('abc_123-XYZ')
+    expect(normalizeRandomSeed('bad seed')).toBe('')
+    expect(normalizeRandomSeed('x'.repeat(65))).toBe('')
+    expect(normalizeRandomSeed(undefined)).toBe('')
+  })
 })
 
 describe('parseFocusIds', () => {
@@ -118,5 +174,10 @@ describe('storedBrowseSort / storedBrowseMedia / storedBrowsePageSize', () => {
   it('非法每页数量回退 50', () => {
     localStorage.setItem(PAGE_SIZE_STORAGE_KEY, 'abc')
     expect(storedBrowsePageSize()).toBe(50)
+  })
+
+  it('非法排序偏好回退 newest（避免旧版本脏值导致后端 422）', () => {
+    localStorage.setItem(SORT_STORAGE_KEY, 'old-removed-sort')
+    expect(storedBrowseSort()).toBe('newest')
   })
 })

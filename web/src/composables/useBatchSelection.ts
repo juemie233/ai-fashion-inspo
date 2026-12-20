@@ -41,8 +41,8 @@ export function useBatchSelection() {
     selectedIds.value = toggleAllInSet(allIds, selectedIds.value)
   }
 
-  /** 批量收藏 / 取消收藏，返回实际更新数 */
-  async function batchFavorite(isFavorite: boolean): Promise<number> {
+  /** 批量收藏 / 取消收藏，返回实际更新数；失败返回 null（与 0 = 幂等无变化区分） */
+  async function batchFavorite(isFavorite: boolean): Promise<number | null> {
     const ids = [...selectedIds.value]
     if (ids.length === 0) return 0
     try {
@@ -51,7 +51,7 @@ export function useBatchSelection() {
       return updated
     } catch {
       Message.error('批量收藏失败')
-      return 0
+      return null
     }
   }
 
@@ -71,25 +71,27 @@ export function useBatchSelection() {
     }
   }
 
-  /** 批量给勾选素材添加标签 */
-  async function batchAddTags(names: string[]) {
+  /** 批量给勾选素材添加标签；返回是否成功（失败时调用方应保留选择集） */
+  async function batchAddTags(names: string[]): Promise<boolean> {
     const ids = [...selectedIds.value]
-    if (ids.length === 0 || names.length === 0) return
+    if (ids.length === 0 || names.length === 0) return false
     try {
       const r = await batchAddTagsToInspirations(ids, names, 'free', 'manual')
       const parts = [`已为 ${r.affected} 个素材添加标签`]
       if (r.not_found > 0) parts.push(`${r.not_found} 个素材不存在`)
       if (r.skipped_existing > 0) parts.push(`${r.skipped_existing} 条关联已存在`)
       Message.success(parts.join('，'))
+      return true
     } catch {
       Message.error('批量添加标签失败')
+      return false
     }
   }
 
-  /** 批量给勾选素材关联穿搭博主（幂等：已关联自动跳过） */
-  async function batchLinkBloggers(personIds: number[]) {
+  /** 批量给勾选素材关联穿搭博主（幂等：已关联自动跳过）；返回是否成功 */
+  async function batchLinkBloggers(personIds: number[]): Promise<boolean> {
     const ids = [...selectedIds.value]
-    if (ids.length === 0 || personIds.length === 0) return
+    if (ids.length === 0 || personIds.length === 0) return false
     try {
       const r = await batchLinkBloggersApi(ids, personIds)
       const parts = [`已关联 ${r.linked} 条博主关联`]
@@ -97,8 +99,10 @@ export function useBatchSelection() {
       if (r.skipped > 0) parts.push(`跳过已关联 ${r.skipped} 条`)
       if (r.not_found_count > 0) parts.push(`${r.not_found_count} 个素材不存在`)
       Message.success(parts.join('，'))
+      return true
     } catch {
       Message.error('批量关联博主失败')
+      return false
     }
   }
 

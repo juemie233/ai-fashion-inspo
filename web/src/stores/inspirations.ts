@@ -2,6 +2,7 @@
 
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { logger } from '@/utils/logger'
 import {
   fetchInspirations,
@@ -26,6 +27,8 @@ export const useInspirationsStore = defineStore('inspirations', () => {
   const size = ref(50)
   /** 是否正在加载 */
   const loading = ref(false)
+  /** 最近一次加载失败的错误文案（UI 展示 + 重试入口） */
+  const error = ref<string | null>(null)
   /** 当前查看的素材详情 */
   const currentDetail = ref<InspirationDetailOut | null>(null)
   /** 请求序号（用于忽略过期响应） */
@@ -50,14 +53,19 @@ export const useInspirationsStore = defineStore('inspirations', () => {
       date_from?: string
       date_to?: string
       ids?: string
+      /** 出图批次反查：只看某个 generation_run 入库的素材 */
+      generation_run_id?: number
       rating_min?: number
       sort?: string
+      /** 随机排序种子：同一 seed 下分页顺序稳定 */
+      random_seed?: string
     } = {},
-  ) {
+  ): Promise<boolean> {
     loading.value = true
     if (params.size) size.value = params.size
     _lastParams = params
     const seq = ++_requestSeq
+    error.value = null
     try {
       const result = await fetchInspirations({
         page: params.page ?? page.value,
@@ -74,17 +82,22 @@ export const useInspirationsStore = defineStore('inspirations', () => {
         date_from: params.date_from,
         date_to: params.date_to,
         ids: params.ids,
+        generation_run_id: params.generation_run_id,
         rating_min: params.rating_min,
         sort: params.sort,
+        random_seed: params.random_seed,
       })
       // 忽略过期响应（快速翻页时旧请求可能后返回）
-      if (seq !== _requestSeq) return
+      if (seq !== _requestSeq) return true
       items.value = result.items
       total.value = result.total
       page.value = result.page
+      return true
     } catch (e) {
-      if (seq !== _requestSeq) return
+      if (seq !== _requestSeq) return true
+      error.value = getApiErrorMessage(e, '加载素材列表失败')
       logger.error('加载素材列表失败', e)
+      return false
     } finally {
       if (seq === _requestSeq) loading.value = false
     }
@@ -113,8 +126,10 @@ export const useInspirationsStore = defineStore('inspirations', () => {
         date_from: _lastParams.date_from,
         date_to: _lastParams.date_to,
         ids: _lastParams.ids,
+        generation_run_id: _lastParams.generation_run_id,
         rating_min: _lastParams.rating_min,
         sort: _lastParams.sort,
+        random_seed: _lastParams.random_seed,
       })
       if (seq !== _requestSeq) return
       items.value.push(...result.items)
@@ -194,13 +209,55 @@ export const useInspirationsStore = defineStore('inspirations', () => {
     }
   }
 
-  /** 设置评分（0~5，0 清除）：同步列表项与详情 */
+  /** 正在评分请求中的素材 ID：详情页等本地状态可据此忽略并发点击 */
+  const pendingRatingIds = ref<Set<string>>(new Set())
+  /**
+   * 评分请求排队状态：同一素材的 PATCH 串行发送，保证服务端最终值等于最后一次点击；
+   * confirmed 记录最后一次成功值，最新请求失败时回滚到它而不是错误乐观值。
+   */
+  const ratingStates = new Map<string, { seq: number; confirmed: number; tail: Promise<void> }>()
+
+  /** 设置评分（0~5，0 清除）：乐观更新列表项与详情，串行提交并在最新请求失败时回滚 */
   async function setRating(id: string, rating: number) {
-    await updateRatingApi(id, rating)
     const item = items.value.find((i) => i.id === id)
+    const detail = currentDetail.value?.id === id ? currentDetail.value : null
+    let state = ratingStates.get(id)
+    if (!state) {
+      state = { seq: 0, confirmed: item?.rating ?? detail?.rating ?? 0, tail: Promise.resolve() }
+      ratingStates.set(id, state)
+    }
+    const currentState = state
+    currentState.seq += 1
+    const seq = currentState.seq
+    pendingRatingIds.value = new Set(pendingRatingIds.value).add(id)
     if (item) item.rating = rating
-    if (currentDetail.value?.id === id) {
-      currentDetail.value.rating = rating
+    if (detail) detail.rating = rating
+
+    const run = currentState.tail
+      .catch(() => undefined)
+      .then(async () => {
+        await updateRatingApi(id, rating)
+        currentState.confirmed = rating
+      })
+    currentState.tail = run
+    try {
+      await run
+    } catch (e) {
+      if (currentState.seq === seq) {
+        const latestItem = items.value.find((i) => i.id === id)
+        if (latestItem) latestItem.rating = currentState.confirmed
+        if (currentDetail.value?.id === id) {
+          currentDetail.value.rating = currentState.confirmed
+        }
+      }
+      throw e
+    } finally {
+      if (currentState.seq === seq) {
+        ratingStates.delete(id)
+        const next = new Set(pendingRatingIds.value)
+        next.delete(id)
+        pendingRatingIds.value = next
+      }
     }
   }
 
@@ -226,6 +283,7 @@ export const useInspirationsStore = defineStore('inspirations', () => {
     page,
     size,
     loading,
+    error,
     currentDetail,
     load,
     loadMore,
@@ -234,6 +292,7 @@ export const useInspirationsStore = defineStore('inspirations', () => {
     toggleFavorite,
     setFavorite,
     pendingFavoriteIds,
+    pendingRatingIds,
     setRating,
     setPornographic,
     remove,

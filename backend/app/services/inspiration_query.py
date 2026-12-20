@@ -1,6 +1,7 @@
 """灵感素材查询：列表分页筛选、详情、主色调统计。"""
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -449,12 +450,15 @@ async def list_inspirations(
     rating_min: int | None = None,          # 评分下限（评分 >= 该值，0 表示未评分也通过）
     unrated: bool = False,                  # 仅未评分（rating 为空或 0）
     sort: str = "newest",
+    random_seed: str | None = None,         # 随机排序种子：同一 seed 下分页顺序稳定
 ) -> tuple[list[Inspiration], int]:
     """分页查询灵感列表，支持多维筛选和排序。
 
     参数:
         ids: 非空时仅返回这些 ID 的素材（用于「定位跳转」精确展示）
             ；与其余筛选条件为叠加（AND）关系，已删除素材始终排除。
+        random_seed: ``sort=random`` 时提供则按 ``sha256(seed:id)`` 排序，
+            同一 seed 翻页/详情上下文看到相同顺序；未提供保留每次随机行为。
 
     返回:
         (素材列表, 总数)
@@ -497,12 +501,30 @@ async def list_inspirations(
             await db.execute(select(func.count()).select_from(query.subquery()))
         ).scalar() or 0
 
+    # 带上种子的随机排序：按稳定哈希排序后再分页，避免每次请求重新 random()
+    # 导致翻页/详情上下文的重复与漏项（个人库取全量 ID 做哈希排序可接受）。
+    if sort == "random" and random_seed:
+        seeded_rows = (
+            await db.execute(select(Inspiration.id).where(*conditions))
+        ).scalars().all()
+        ranks = {
+            insp_id: hashlib.sha256(f"{random_seed}:{insp_id}".encode()).digest()
+            for insp_id in seeded_rows
+        }
+        ordered_ids = sorted(seeded_rows, key=ranks.__getitem__)
+        page_ids = ordered_ids[(page - 1) * size : page * size]
+        if not page_ids:
+            return [], total
+        result = await db.execute(query.where(Inspiration.id.in_(page_ids)))
+        by_id = {item.id: item for item in result.unique().scalars().all()}
+        return [by_id[insp_id] for insp_id in page_ids if insp_id in by_id], total
+
     # 排序
     sort_map = {
         "newest": (Inspiration.created_at.desc(), Inspiration.id.desc()),
         "oldest": (Inspiration.created_at.asc(), Inspiration.id.asc()),
         "updated": (Inspiration.updated_at.desc(), Inspiration.id.desc()),
-        # 随机洗牌：每次请求重新随机；调用方不能把 random 当可稳定翻页的列表
+        # 未提供种子时每次请求重新随机；前端随机模式会传 random_seed 保持翻页稳定
         "random": (func.random(),),
     }
 

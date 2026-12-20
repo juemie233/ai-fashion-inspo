@@ -22,17 +22,20 @@ const {
   qualityFilter,
   selectedTags,
   colorFilter,
+  ratingMin,
   sortMode,
   sourceOptions,
   mediaOptions,
   statusOptions,
   qualityOptions,
+  ratingOptions,
   sortOptions,
   setSourceFilter,
   setMediaFilter,
   setStatusFilter,
   setQualityFilter,
   setColorFilter,
+  setRatingMin,
   setSortMode,
   removeTagFilter,
   clearAllFilters,
@@ -49,6 +52,7 @@ const {
       qualityFilter !== 'all' ||
       selectedTags.length > 0 ||
       colorFilter !== '' ||
+      ratingMin !== '' ||
       sortMode !== 'newest'
     "
     class="active-filters"
@@ -77,6 +81,9 @@ const {
     </a-tag>
     <a-tag v-if="colorFilter" size="small" closable @close="setColorFilter('')">
       <span class="color-chip" :style="{ background: colorFilter }" /> {{ colorFilter }}
+    </a-tag>
+    <a-tag v-if="ratingMin" size="small" closable @close="setRatingMin('')">
+      {{ ratingOptions.find((o) => o.value === ratingMin)?.label || `≥${ratingMin} 星` }}
     </a-tag>
     <a-tag v-if="sortMode !== 'newest'" size="small" closable @close="setSortMode('newest')">
       {{ sortOptions.find((o) => o.value === sortMode)?.label }}

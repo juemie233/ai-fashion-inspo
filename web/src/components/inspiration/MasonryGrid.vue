@@ -149,6 +149,8 @@ function handleGridKeydown(event: KeyboardEvent) {
 
   const key = event.key
   if (key === 'f' || key === 'F') {
+    // 批量选择模式 / 未展示收藏入口时不处理快捷键，避免对隐藏操作产生副作用
+    if (props.selectable || (!props.showActions && !props.showFavorite)) return
     event.preventDefault()
     emit('toggleFavorite', currentId)
     return

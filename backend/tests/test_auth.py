@@ -187,6 +187,19 @@ def test_other_destructive_endpoints(client, monkeypatch):
     assert client.post("/api/collections/1/merge", json={}).status_code == 401
     assert client.post("/api/tags/merge-batch", json={}).status_code == 401
     assert client.post("/api/tags/color-strip/apply", json={}).status_code == 401
+    # 手动裁剪就地覆盖原图（不可恢复）与批量覆盖素材元数据：必须携带 API Key
+    assert (
+        client.post(
+            "/api/inspirations/ref-1/crop", json={"y1_ratio": 0.1, "y2_ratio": 0.9}
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/inspirations/batch-update", json={"ids": ["ref-1"], "rating": 3}
+        ).status_code
+        == 401
+    )
 
 
 def test_tag_advanced_destructive_endpoints(client, monkeypatch):

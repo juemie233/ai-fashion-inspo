@@ -1,7 +1,12 @@
 /** collectionQuery 工具单测：素材库筛选状态 ↔ 智能合集条件的序列化。 */
 
 import { describe, expect, it } from 'vitest'
-import { buildSmartQuery, describeSmartQuery, hasActiveFilters } from '../collectionQuery'
+import {
+  buildSmartQuery,
+  describeSmartQuery,
+  hasActiveFilters,
+  unsupportedSmartFilterLabels,
+} from '../collectionQuery'
 
 const noFilters = {
   source: 'all',
@@ -52,6 +57,37 @@ describe('hasActiveFilters', () => {
   })
   it('仅评分筛选即算有条件', () => {
     expect(hasActiveFilters({ ...noFilters, ratingMin: '2' })).toBe(true)
+  })
+  it('智能合集暂不支持的质量/颜色/状态筛选也算有实质条件', () => {
+    expect(hasActiveFilters({ ...noFilters, status: 'untagged' })).toBe(true)
+    expect(hasActiveFilters({ ...noFilters, quality: 'rejected' })).toBe(true)
+    expect(hasActiveFilters({ ...noFilters, color: '#ffffff' })).toBe(true)
+  })
+})
+
+describe('unsupportedSmartFilterLabels', () => {
+  it('无筛选返回空数组', () => {
+    expect(unsupportedSmartFilterLabels(noFilters)).toEqual([])
+  })
+  it('列出状态/质量/颜色中智能合集无法表达的条件', () => {
+    expect(
+      unsupportedSmartFilterLabels({
+        ...noFilters,
+        status: 'untagged',
+        quality: 'ai',
+        color: '#abcdef',
+      }),
+    ).toEqual(['无标签', 'AI 标记', '主色调'])
+  })
+  it('仅收藏/来源/媒体等可表达条件不误报', () => {
+    expect(
+      unsupportedSmartFilterLabels({
+        ...noFilters,
+        status: 'favorites',
+        source: 'douyin',
+        media: 'image',
+      }),
+    ).toEqual([])
   })
 })
 

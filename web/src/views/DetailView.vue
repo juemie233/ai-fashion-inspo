@@ -241,6 +241,7 @@ async function handleToggleFavorite() {
 /** 设置评分（0~5，0 清除）：统一走 store，同步列表项与详情，失败回滚 */
 async function handleRate(value: number) {
   if (!detail.value) return
+  if (inspirationsStore.pendingRatingIds.has(detail.value.id)) return
   const previous = detail.value.rating ?? 0
   // 先乐观更新详情：Arco rate 是受控组件，失败时把值改回 previous 才会触发重新渲染
   detail.value.rating = value

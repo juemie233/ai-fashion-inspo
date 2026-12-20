@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   updateQualityStatus: vi.fn(),
   createCollection: vi.fn(),
   buildSmartQuery: vi.fn(() => '{"query":"smart"}'),
+  unsupportedSmartFilterLabels: vi.fn(() => [] as string[]),
   message: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
   notification: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }))
@@ -28,7 +29,10 @@ vi.mock('@/api/inspirations', () => ({
 
 vi.mock('@/api/collections', () => ({ createCollection: mocks.createCollection }))
 
-vi.mock('@/utils/collectionQuery', () => ({ buildSmartQuery: mocks.buildSmartQuery }))
+vi.mock('@/utils/collectionQuery', () => ({
+  buildSmartQuery: mocks.buildSmartQuery,
+  unsupportedSmartFilterLabels: mocks.unsupportedSmartFilterLabels,
+}))
 
 vi.mock('@arco-design/web-vue', async () => {
   const actual =
@@ -61,10 +65,10 @@ function setup(
   const tagsStore = { groups: [{ tags: [{ id: 7, name: '法式' }] }] }
   const selectedIds = ref<Set<string>>(new Set())
   const batch = {
-    batchFavorite: vi.fn(async () => 0),
+    batchFavorite: vi.fn(async (): Promise<number | null> => 0),
     batchTrash: vi.fn(async () => 0),
-    batchAddTags: vi.fn(async () => {}),
-    batchLinkBloggers: vi.fn(async () => {}),
+    batchAddTags: vi.fn(async () => true),
+    batchLinkBloggers: vi.fn(async () => true),
     batchUpdate: vi.fn(async () => 0),
     exitBatchMode: vi.fn(),
     selectedIds,
@@ -98,6 +102,8 @@ describe('useHomeActions', () => {
     mocks.batchQualityCheck.mockResolvedValue({ count: 3 })
     mocks.updateQualityStatus.mockResolvedValue({})
     mocks.createCollection.mockResolvedValue({ id: 1 })
+    mocks.buildSmartQuery.mockReturnValue('{"query":"smart"}')
+    mocks.unsupportedSmartFilterLabels.mockReturnValue([])
   })
 
   describe('保存为智能合集', () => {
@@ -161,6 +167,32 @@ describe('useHomeActions', () => {
       expect(mocks.message.error).toHaveBeenCalledWith('保存为合集失败')
       expect(api.saveCollectionOpen.value).toBe(true)
     })
+
+    it('筛选含智能合集不支持的条件（状态/质量/颜色）时拦截并提示，不静默丢条件', async () => {
+      mocks.unsupportedSmartFilterLabels.mockReturnValueOnce(['无标签', '主色调'])
+      const { api } = setup()
+      api.saveCollectionName.value = '合集'
+
+      await api.confirmSaveCollection()
+
+      expect(mocks.message.warning).toHaveBeenCalledWith(
+        '当前筛选中的「无标签、主色调」暂不支持保存为智能合集，请先清除后再保存',
+      )
+      expect(mocks.createCollection).not.toHaveBeenCalled()
+    })
+
+    it('选中的标签无法映射 ID（未加载/已删除）时拦截，不保存放宽条件的合集', async () => {
+      const { api, filters } = setup()
+      filters.selectedTags.value = ['法式', '已删除标签']
+      api.saveCollectionName.value = '合集'
+
+      await api.confirmSaveCollection()
+
+      expect(mocks.message.warning).toHaveBeenCalledWith(
+        '部分标签尚未加载或已不存在，无法保存为智能合集：已删除标签',
+      )
+      expect(mocks.createCollection).not.toHaveBeenCalled()
+    })
   })
 
   describe('删除 / 移入垃圾桶', () => {
@@ -191,7 +223,7 @@ describe('useHomeActions', () => {
       expect(loadPage).not.toHaveBeenCalled()
     })
 
-    it('批量删除：batchTrash 后退出多选并刷新当前页；无删除则不刷新', async () => {
+    it('批量删除：batchTrash 后退出多选并刷新当前页；整页删空回退上一页；无删除则不刷新', async () => {
       const { api, batch, loadPage, selectedIds } = setup()
       selectedIds.value = new Set(['a', 'b'])
       batch.batchTrash.mockResolvedValue(2)
@@ -202,11 +234,26 @@ describe('useHomeActions', () => {
 
       expect(batch.batchTrash).toHaveBeenCalledWith('不喜欢')
       expect(batch.exitBatchMode).toHaveBeenCalled()
-      expect(loadPage).toHaveBeenCalledWith(2)
+      // 当前页 2 的 [a,b] 全部被删空 → 回退第 1 页
+      expect(loadPage).toHaveBeenCalledWith(1)
 
       batch.batchTrash.mockResolvedValue(0)
       await api.confirmTrash('其他')
       expect(loadPage).toHaveBeenCalledTimes(1) // 没删成不刷新
+    })
+
+    it('批量删除仅删当前页部分素材时仍刷新当前页（批量选择 1 项也走批量接口）', async () => {
+      const { api, batch, loadPage, selectedIds, store } = setup()
+      store.items = [item('a'), item('b'), item('c')] as never
+      selectedIds.value = new Set(['a'])
+      batch.batchTrash.mockResolvedValue(1)
+
+      api.handleBatchTrash()
+      await api.confirmTrash('不喜欢')
+
+      expect(batch.batchTrash).toHaveBeenCalledWith('不喜欢')
+      expect(store.remove).not.toHaveBeenCalled()
+      expect(loadPage).toHaveBeenCalledWith(2)
     })
 
     it('批量删除弹窗：无选中项不打开；删除异常提示「操作失败」', async () => {
@@ -237,6 +284,18 @@ describe('useHomeActions', () => {
       store.toggleFavorite.mockRejectedValue(new Error('500'))
       await api.handleToggleFavorite('a')
       expect(mocks.message.error).toHaveBeenCalledWith('操作失败')
+    })
+
+    it('仅收藏筛选下取消最后一个收藏导致本页为空时回退上一页', async () => {
+      const { api, store, loadPage } = setup({ statusFilter: 'favorites' })
+      store.items = [item('a', { is_favorite: true })] as never
+      store.toggleFavorite.mockImplementation(async () => {
+        store.items = [] as never
+      })
+
+      await api.handleToggleFavorite('a')
+
+      expect(loadPage).toHaveBeenCalledWith(1)
     })
 
     it('评分成功/清除分别提示；失败提示后端原因', async () => {
@@ -304,6 +363,16 @@ describe('useHomeActions', () => {
       expect(store.total).toBe(1)
     })
 
+    it('「已拒绝」筛选下标记通过清空最后一页时回退上一页', async () => {
+      const { api, store, loadPage } = setup({ qualityFilter: 'rejected' })
+      store.items = [item('a', { quality_status: 'rejected' })] as never
+
+      await api.handleApprove('a')
+
+      expect(store.items).toEqual([])
+      expect(loadPage).toHaveBeenCalledWith(1)
+    })
+
     it('标记通过失败提示且清理 loading 标记', async () => {
       mocks.updateQualityStatus.mockRejectedValue(new Error('500'))
       const { api } = setup()
@@ -316,16 +385,32 @@ describe('useHomeActions', () => {
   })
 
   describe('批量操作', () => {
-    it('批量收藏：全部更新成功时就地改状态并退出多选', async () => {
+    it('批量收藏：全部更新成功时就地改状态（含收藏时间）并退出多选', async () => {
       const { api, store, batch, selectedIds } = setup()
       selectedIds.value = new Set(['a'])
       batch.batchFavorite.mockResolvedValue(1)
 
       await api.handleBatchFavorite(true)
 
-      const target = store.items.find((i) => i.id === 'a')!
+      const target = store.items.find((i) => i.id === 'a') as unknown as {
+        is_favorite: boolean
+        favorited_at?: string | null
+      }
       expect(target.is_favorite).toBe(true)
+      expect(target.favorited_at).toBeTruthy()
       expect(batch.exitBatchMode).toHaveBeenCalled()
+    })
+
+    it('批量收藏请求失败（null）：保留选择集与批量模式，方便重试', async () => {
+      const { api, store, batch, selectedIds, loadPage } = setup()
+      selectedIds.value = new Set(['a'])
+      batch.batchFavorite.mockResolvedValue(null)
+
+      await api.handleBatchFavorite(true)
+
+      expect(batch.exitBatchMode).not.toHaveBeenCalled()
+      expect(loadPage).not.toHaveBeenCalled()
+      expect(store.items.find((i) => i.id === 'a')?.is_favorite).toBe(false)
     })
 
     it('「收藏」筛选下批量取消：退出并重拉（避免残留）', async () => {
@@ -361,6 +446,18 @@ describe('useHomeActions', () => {
       expect(batch.batchLinkBloggers).toHaveBeenCalledWith([3])
       expect(batch.exitBatchMode).toHaveBeenCalledTimes(2)
       expect(loadPage).toHaveBeenCalledTimes(2)
+    })
+
+    it('批量加标签/关联博主失败：保留选择集，不退出不刷新', async () => {
+      const { api, batch, loadPage } = setup()
+      batch.batchAddTags.mockResolvedValue(false)
+      batch.batchLinkBloggers.mockResolvedValue(false)
+
+      await api.handleBatchAddTags(['法式'])
+      await api.handleBatchAddBloggers([3])
+
+      expect(batch.exitBatchMode).not.toHaveBeenCalled()
+      expect(loadPage).not.toHaveBeenCalled()
     })
 
     it('批量编辑：有更新才退出并刷新', async () => {

@@ -17,14 +17,25 @@ import { useTagsStore } from '@/stores/tags'
 import { buildSourceOptions } from '@/utils/sourceLabel'
 import { hasActiveFilters, type BrowseFilterState } from '@/utils/collectionQuery'
 import {
+  firstQueryString,
   MEDIA_STORAGE_KEY,
+  normalizeBrowseSort,
+  normalizeRandomSeed,
   parseFocusIds,
   storedBrowseMedia,
   storedBrowseSort,
 } from '@/utils/browseQuery'
 
 export type SourceFilter =
-  'all' | 'manual_upload' | 'scraper' | 'xiaohongshu' | 'douyin' | 'browser_extension'
+  | 'all'
+  | 'manual_upload'
+  | 'scraper'
+  | 'xiaohongshu'
+  | 'douyin'
+  | 'browser_extension'
+  | 'generated'
+  | 'batch_import'
+  | 'url_import'
 export type MediaFilter = 'all' | 'image' | 'video'
 export type StatusFilter = 'all' | 'done' | 'pending' | 'untagged' | 'favorites'
 export type QualityFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'ai'
@@ -39,6 +50,29 @@ export type SortMode =
   | 'rating_asc'
   | 'unrated_first'
 
+const MEDIA_FILTER_VALUES: readonly MediaFilter[] = ['all', 'image', 'video']
+const STATUS_FILTER_VALUES: readonly StatusFilter[] = [
+  'all',
+  'done',
+  'pending',
+  'untagged',
+  'favorites',
+]
+const QUALITY_FILTER_VALUES: readonly QualityFilter[] = [
+  'all',
+  'pending',
+  'approved',
+  'rejected',
+  'ai',
+]
+const RATING_FILTER_VALUES = new Set(['', '1', '2', '3', '4', '5'])
+const COLOR_HEX_RE = /^#[0-9a-fA-F]{3,8}$/
+const RUN_ID_RE = /^\d{1,18}$/
+
+function makeRandomSeed(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 export interface UseInspirationFiltersOptions {
   /** 任一筛选/排序变更后：退出定位模式、回第一页、重新加载并同步 URL */
   reloadFirstPage: () => void
@@ -50,20 +84,50 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
   const route = useRoute()
   const tagsStore = useTagsStore()
 
-  // ── 筛选状态（从 URL query 初始化）──
-  const sourceFilter = ref<SourceFilter>((route.query.source as SourceFilter) || 'all')
+  // ── 筛选选项配置 ──
+  // 来源选项由 sourceLabel.ts 统一生成（新增来源类型只改一处）
+  const sourceOptions = buildSourceOptions('all').map((o) => ({
+    ...o,
+    value: o.value as SourceFilter,
+  }))
+  const validSources = new Set<string>(sourceOptions.map((o) => o.value))
+
+  // ── 筛选状态（从 URL query 初始化，非法值一律回退默认值，避免把脏参数发给后端 422）──
+  const rawSource = firstQueryString(route.query.source)
+  const sourceFilter = ref<SourceFilter>(
+    validSources.has(rawSource) ? (rawSource as SourceFilter) : 'all',
+  )
+  const rawMedia = firstQueryString(route.query.media)
   const mediaFilter = ref<MediaFilter>(
-    (route.query.media as MediaFilter) || (storedBrowseMedia() as MediaFilter),
+    (MEDIA_FILTER_VALUES as readonly string[]).includes(rawMedia)
+      ? (rawMedia as MediaFilter)
+      : (storedBrowseMedia() as MediaFilter),
   )
-  const statusFilter = ref<StatusFilter>((route.query.status as StatusFilter) || 'all')
-  const qualityFilter = ref<QualityFilter>((route.query.quality as QualityFilter) || 'all')
-  const sortMode = ref<SortMode>(
-    (route.query.sort as SortMode) || (storedBrowseSort() as SortMode) || 'newest',
+  const rawStatus = firstQueryString(route.query.status)
+  const statusFilter = ref<StatusFilter>(
+    (STATUS_FILTER_VALUES as readonly string[]).includes(rawStatus)
+      ? (rawStatus as StatusFilter)
+      : 'all',
   )
+  const rawQuality = firstQueryString(route.query.quality)
+  const qualityFilter = ref<QualityFilter>(
+    (QUALITY_FILTER_VALUES as readonly string[]).includes(rawQuality)
+      ? (rawQuality as QualityFilter)
+      : 'all',
+  )
+  const rawSort = firstQueryString(route.query.sort)
+  const sortMode = ref<SortMode>(normalizeBrowseSort(rawSort || storedBrowseSort()) as SortMode)
+  const rawSeed = normalizeRandomSeed(route.query.seed)
+  const randomSeed = ref<string>(sortMode.value === 'random' ? rawSeed || makeRandomSeed() : '')
 
   // 持久化浏览模式（排序，含「随机」）：刷新或再次进入素材库时保持上次的选择
   watch(sortMode, (v) => {
     localStorage.setItem('masonry-sort', v)
+    if (v === 'random') {
+      if (!randomSeed.value) randomSeed.value = makeRandomSeed()
+    } else {
+      randomSeed.value = ''
+    }
   })
 
   // 媒体类型偏好同样持久化：选择「图片」+「随机」后，新打开 / 刷新素材库仍保持
@@ -87,6 +151,8 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
     selectedTags.value = []
     colorFilter.value = ''
     ratingMin.value = ''
+    generationRunId.value = ''
+    randomSeed.value = ''
     sortMode.value = 'newest'
   }
 
@@ -115,7 +181,16 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
 
   // ── 标签筛选 ──
   // 从 URL query 恢复（逗号分隔），刷新/详情返回时保持
-  const selectedTags = ref<string[]>((route.query.tags as string)?.split(',').filter(Boolean) || [])
+  const selectedTags = ref<string[]>(
+    Array.from(
+      new Set(
+        firstQueryString(route.query.tags)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    ),
+  )
   // 标签下拉：按类别分组，支持搜索与多选
   const tagFilterOptions = computed(() =>
     tagsStore.groups.map((g) => ({
@@ -130,18 +205,21 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
   const allTagNames = computed(() => tagsStore.groups.flatMap((g) => g.tags.map((t) => t.name)))
 
   // ── 颜色筛选 ──
-  // 从 URL query 恢复选中的主色调（hex），刷新/详情返回时保持
-  const colorFilter = ref<string>((route.query.color as string) || '')
+  // 从 URL query 恢复选中的主色调（hex），非法值忽略，刷新/详情返回时保持
+  const rawColor = firstQueryString(route.query.color)
+  const colorFilter = ref<string>(COLOR_HEX_RE.test(rawColor) ? rawColor : '')
   /** 库内实际出现的主色调（数据驱动，避免硬编码可能不存在的色板） */
   const dominantColors = ref<DominantColorItem[]>([])
 
   // ── 评分筛选 ──
-  // 从 URL query 恢复（rating >= 指定值），刷新/详情返回时保持
-  const ratingMin = ref<string>((route.query.rating_min as string) || '')
+  // 从 URL query 恢复（rating >= 指定值），非 1~5 的值忽略
+  const rawRating = firstQueryString(route.query.rating_min)
+  const ratingMin = ref<string>(RATING_FILTER_VALUES.has(rawRating) ? rawRating : '')
 
   // ── 出图批次筛选（B5：从生成历史「已入库 N 张」点进来）──
-  // 只展示某个出图批次入库的素材；清空即回到全库
-  const generationRunId = ref<string>((route.query.run_id as string) || '')
+  // 只展示某个出图批次入库的素材；非数字/过长值忽略
+  const rawRunId = firstQueryString(route.query.run_id)
+  const generationRunId = ref<string>(RUN_ID_RE.test(rawRunId) ? rawRunId : '')
 
   async function loadDominantColors() {
     try {
@@ -152,12 +230,6 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
   }
 
   // ── 筛选选项配置 ──
-  // 来源选项由 sourceLabel.ts 统一生成（新增来源类型只改一处）
-  const sourceOptions = buildSourceOptions('all').map((o) => ({
-    ...o,
-    value: o.value as SourceFilter,
-  }))
-
   const mediaOptions: { label: string; value: MediaFilter }[] = [
     { label: '全部', value: 'all' },
     { label: '图片', value: 'image' },
@@ -177,7 +249,7 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
     { label: '待审核', value: 'pending' },
     { label: '已通过', value: 'approved' },
     { label: '已拒绝', value: 'rejected' },
-    { label: '疑似 AI', value: 'ai' },
+    { label: 'AI 标记', value: 'ai' },
   ]
 
   const sortOptions: { label: string; value: SortMode }[] = [
@@ -233,7 +305,31 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
 
   function setSortMode(v: SortMode) {
     sortMode.value = v
+    if (v === 'random') {
+      ensureRandomSeed()
+    } else {
+      randomSeed.value = ''
+    }
     options.reloadFirstPage()
+  }
+
+  function setRatingMin(v: string) {
+    ratingMin.value = RATING_FILTER_VALUES.has(v) ? v : ''
+    options.reloadFirstPage()
+  }
+
+  /** 随机排序进入时确保有种子（HomeView 在筛选变更同步取参数前调用） */
+  function ensureRandomSeed(): string {
+    if (sortMode.value === 'random' && !randomSeed.value) {
+      randomSeed.value = makeRandomSeed()
+    }
+    return randomSeed.value
+  }
+
+  /** 换一批：生成新种子并返回，供随机模式刷新当前页 */
+  function regenerateRandomSeed(): string {
+    randomSeed.value = makeRandomSeed()
+    return randomSeed.value
   }
 
   /** 移除单个标签筛选 */
@@ -252,6 +348,7 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
     colorFilter.value = ''
     ratingMin.value = ''
     generationRunId.value = ''
+    randomSeed.value = ''
     sortMode.value = 'newest'
     options.reloadFirstPage()
   }
@@ -279,6 +376,7 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
     sortMode,
     ratingMin,
     generationRunId,
+    randomSeed,
     selectedTags,
     focusedIds,
     dominantColors,
@@ -300,6 +398,9 @@ export function useInspirationFilters(options: UseInspirationFiltersOptions) {
     setQualityFilter,
     setColorFilter,
     setSortMode,
+    setRatingMin,
+    ensureRandomSeed,
+    regenerateRandomSeed,
     removeTagFilter,
     clearAllFilters,
   }

@@ -235,6 +235,36 @@ describe('DetailView 交互路径', () => {
     expect(store.items[0].rating).toBe(2)
   })
 
+  it('评分请求进行中忽略重复点击，不并发提交', async () => {
+    const store = useInspirationsStore()
+    store.items = [{ id: 'insp-1', rating: 0 } as never]
+    let resolveRating!: (v: unknown) => void
+    mocks.updateRating.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRating = resolve
+        }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+    const panel = wrapper.findComponent({ name: 'DetailInfoPanel' })
+
+    panel.vm.$emit('rate', 4)
+    // 等评分队列启动第一次请求（请求本身保持挂起）
+    await flushPromises()
+    expect(mocks.updateRating).toHaveBeenCalledTimes(1)
+
+    panel.vm.$emit('rate', 5)
+    await flushPromises()
+    expect(mocks.updateRating).toHaveBeenCalledTimes(1)
+
+    resolveRating({})
+    await flushPromises()
+    expect(mocks.updateRating).toHaveBeenCalledWith('insp-1', 4)
+    expect(store.items[0].rating).toBe(4)
+  })
+
   it('移入垃圾桶成功后返回列表并带上原筛选条件', async () => {
     mocks.routeQuery = { source: 'douyin', page: '2' }
 

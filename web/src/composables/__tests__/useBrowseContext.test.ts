@@ -26,6 +26,10 @@ vi.mock('@/api/inspirations', () => ({ fetchInspirations: mocks.fetchInspiration
 vi.mock('@/utils/browseQuery', () => ({
   buildBrowseParams: mocks.buildBrowseParams,
   storedBrowsePageSize: mocks.storedBrowsePageSize,
+  parseBrowsePage: (value: unknown) => {
+    const raw = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+    return Number.isInteger(raw) && raw >= 1 ? raw : 1
+  },
 }))
 vi.mock('@arco-design/web-vue', async () => {
   const actual =

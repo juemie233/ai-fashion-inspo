@@ -84,7 +84,7 @@ describe('useInspirationFilters 边界补充', () => {
     mocks.fetchDominantColors.mockResolvedValue([{ color: '#ffffff', count: 3 }])
   })
 
-  it('resetFiltersForFocus：定位模式重置全部筛选与排序', () => {
+  it('resetFiltersForFocus：定位模式重置全部筛选与排序（含出图批次）', () => {
     const { filters } = setup({
       source: 'douyin',
       media: 'video',
@@ -93,6 +93,7 @@ describe('useInspirationFilters 边界补充', () => {
       tags: '法式',
       color: '#000000',
       rating_min: '4',
+      run_id: '9',
       sort: 'rating',
     })
 
@@ -105,7 +106,61 @@ describe('useInspirationFilters 边界补充', () => {
     expect(filters.selectedTags.value).toEqual([])
     expect(filters.colorFilter.value).toBe('')
     expect(filters.ratingMin.value).toBe('')
+    expect(filters.generationRunId.value).toBe('')
     expect(filters.sortMode.value).toBe('newest')
+  })
+
+  it('URL 非法筛选值被归一化，避免把脏参数发给后端触发 422', () => {
+    const { filters } = setup({
+      source: 'unknown_source',
+      media: 'audio',
+      status: 'bad_status',
+      quality: 'bad_quality',
+      color: 'not-hex',
+      rating_min: '9',
+      run_id: 'abc',
+      sort: 'removed_sort',
+      tags: ' 法式 ,, 法式 , 通勤 ',
+    })
+
+    expect(filters.sourceFilter.value).toBe('all')
+    expect(filters.mediaFilter.value).toBe('all')
+    expect(filters.statusFilter.value).toBe('all')
+    expect(filters.qualityFilter.value).toBe('all')
+    expect(filters.colorFilter.value).toBe('')
+    expect(filters.ratingMin.value).toBe('')
+    expect(filters.generationRunId.value).toBe('')
+    expect(filters.sortMode.value).toBe('newest')
+    expect(filters.selectedTags.value).toEqual(['法式', '通勤'])
+  })
+
+  it('随机排序：URL 带 seed 时沿用；setSortMode(random) 自动生成种子；切走清空', () => {
+    const fromUrl = setup({ sort: 'random', seed: 'seed-from-url' })
+    expect(fromUrl.filters.randomSeed.value).toBe('seed-from-url')
+
+    const { filters } = setup()
+    filters.setSortMode('random')
+    expect(filters.sortMode.value).toBe('random')
+    expect(filters.randomSeed.value).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
+
+    const first = filters.randomSeed.value
+    const regenerated = filters.regenerateRandomSeed()
+    expect(regenerated).not.toBe(first)
+    expect(filters.randomSeed.value).toBe(regenerated)
+
+    filters.setSortMode('newest')
+    expect(filters.randomSeed.value).toBe('')
+  })
+
+  it('setRatingMin 更新评分筛选并触发重载；非法值回退空串', () => {
+    const { filters, reloadFirstPage } = setup()
+
+    filters.setRatingMin('4')
+    expect(filters.ratingMin.value).toBe('4')
+    expect(reloadFirstPage).toHaveBeenCalledTimes(1)
+
+    filters.setRatingMin('99')
+    expect(filters.ratingMin.value).toBe('')
   })
 
   it('clearFocus：无定位时不加载；有定位时清空并按第 1 页加载', () => {
@@ -250,12 +305,17 @@ describe('useInspirationFilters 边界补充', () => {
     filters.selectedTags.value = ['法式']
     expect(filters.filtersActive.value).toBe(true)
 
-    // 状态筛选非「仅收藏」、颜色、排序都不在智能合集条件内，不算实质条件
+    // 状态筛选非「仅收藏」、颜色/质量虽不被智能合集支持，但确实设置了筛选条件，
+    // 必须算「有实质条件」，否则保存合集弹窗会误报「当前没有筛选条件」。
     filters.clearAllFilters()
     filters.setStatusFilter('untagged')
-    expect(filters.filtersActive.value).toBe(false)
+    expect(filters.filtersActive.value).toBe(true)
+    filters.clearAllFilters()
     filters.setColorFilter('#fff')
-    expect(filters.filtersActive.value).toBe(false)
+    expect(filters.filtersActive.value).toBe(true)
+    filters.clearAllFilters()
+    filters.setQualityFilter('rejected')
+    expect(filters.filtersActive.value).toBe(true)
   })
 
   it('排序与媒体偏好写入 localStorage（刷新后保持上次选择）', async () => {

@@ -45,9 +45,12 @@ async def batch_add_tags(
     # UNIQUE(inspiration_id, tag_id)——2026-10-20 由服务层用例发现（此前会 500）。
     tag_ids = list(dict.fromkeys(t.id for t in tags))
 
-    # 一次性校验素材存在性，避免逐个 db.get
+    # 一次性校验素材存在性，避免逐个 db.get；垃圾桶素材不可再打标
     found_result = await db.execute(
-        select(Inspiration.id).where(Inspiration.id.in_(inspiration_ids))
+        select(Inspiration.id).where(
+            Inspiration.id.in_(inspiration_ids),
+            Inspiration.deleted_at.is_(None),
+        )
     )
     found_ids = set(found_result.scalars().all())
     not_found_ids = [i for i in inspiration_ids if i not in found_ids]
@@ -151,6 +154,8 @@ async def add_inspiration_tags(
     inspiration = await db.get(Inspiration, inspiration_id)
     if not inspiration:
         raise HTTPException(status_code=404, detail="素材未找到")
+    if inspiration.deleted_at is not None:
+        raise HTTPException(status_code=400, detail="垃圾桶中的素材不能添加标签，请先恢复素材")
 
     if not isinstance(names, list) or not names:
         raise HTTPException(status_code=400, detail="请提供标签名称列表")

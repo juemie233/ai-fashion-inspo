@@ -21,6 +21,18 @@ AnalysisStatus = Literal["done", "pending", "error"]
 TagStatus = Literal["tagged", "untagged"]
 QualityStatus = Literal["pending", "approved", "rejected"]
 MediaType = Literal["image", "video"]
+# 来源类型（与前端 sourceLabel 的 SOURCE_TYPE_LABELS 保持一致）
+SourceType = Literal[
+    "manual_upload",
+    "scraper",
+    "xiaohongshu",
+    "douyin",
+    "browser_extension",
+    "generated",
+    "batch_import",
+    "url_import",
+]
+SOURCE_TYPES: tuple[str, ...] = get_args(SourceType)
 
 # 列表排序（/api/inspirations）
 InspirationListSort = Literal[
@@ -178,7 +190,7 @@ class BatchUpdateRequest(BaseModel):
     """批量编辑素材元数据的请求体（仅更新显式提供的字段）。"""
 
     ids: list[str] = Field(min_length=1, max_length=500)
-    source_type: str | None = None
+    source_type: SourceType | None = None
     is_favorite: bool | None = None
     rating: int | None = Field(None, ge=0, le=5, description="用户评分 0~5")
     quality_status: Literal["pending", "approved", "rejected"] | None = None
