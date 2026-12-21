@@ -342,8 +342,8 @@ function prettyJson(value: unknown): string {
                 <div v-else class="compare-missing">
                   {{
                     selectedLeft.prompt_version
-                      ? '未找到该提示词版本的原文（可能未保存为历史版本或已被清理）'
-                      : '该记录未保存提示词版本'
+                      ? '未找到该提示词的原文（可能提示词快照缺失或来自更早版本）'
+                      : '该记录未记录提示词版本'
                   }}
                 </div>
               </div>
@@ -360,8 +360,8 @@ function prettyJson(value: unknown): string {
                 <div v-else class="compare-missing">
                   {{
                     selectedRight.prompt_version
-                      ? '未找到该提示词版本的原文（可能未保存为历史版本或已被清理）'
-                      : '该记录未保存提示词版本'
+                      ? '未找到该提示词的原文（可能提示词快照缺失或来自更早版本）'
+                      : '该记录未记录提示词版本'
                   }}
                 </div>
               </div>

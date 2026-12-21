@@ -24,6 +24,7 @@ sys.path.insert(0, str(_BACKEND_DIR))
 
 from app.config import settings  # noqa: E402
 from app.services.ai_parser import parse_analysis_response  # noqa: E402
+from app.services.model_prompt import get_model_prompt  # noqa: E402
 
 MODEL = "qwen3-vl:8b-instruct"
 
@@ -111,9 +112,7 @@ def main() -> int:
         for row in gold["records"]
         if row["gold_no"] in label_by_no
     ][: args.limit]
-    current_prompt = json.loads(
-        (_BACKEND_DIR / "prompt_configs.json").read_text(encoding="utf-8")
-    )[MODEL]
+    current_prompt = get_model_prompt(MODEL)
     candidate = args.candidate_file.read_text(encoding="utf-8")
 
     rows = []

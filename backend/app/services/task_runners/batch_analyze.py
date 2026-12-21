@@ -646,7 +646,15 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
         effective_prompt = prompt or get_model_prompt(model_name)
         prompt_label = combo.get("prompt_label") or "当前默认提示词"
         combo_prompt_id = combo.get("prompt_id")
-        if isinstance(combo_prompt_id, int) and not isinstance(combo_prompt_id, bool) and combo_prompt_id > 0:
+        # 新版组合载荷带 prompt_name，prompt_id>0 是全局模板 id；旧版排队任务的
+        # prompt_id 是旧版本历史序号，不能当模板 id 使用，改为按 Prompt 文本反查。
+        is_template_combo = (
+            isinstance(combo_prompt_id, int)
+            and not isinstance(combo_prompt_id, bool)
+            and combo_prompt_id > 0
+            and "prompt_name" in combo
+        )
+        if is_template_combo:
             prompt_meta = {
                 "prompt_id": combo_prompt_id,
                 "prompt_name": combo.get("prompt_name") or prompt_label,

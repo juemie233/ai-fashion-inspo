@@ -1,7 +1,8 @@
 """腿部姿态 Prompt A/B（离线、只读、不写库）。
 
-对审计样本中的图片分别用旧 Prompt（prompt_versions.json 最后版本）和新 Prompt
-（当前 prompt_configs.json）调用本地视觉模型，比较腿部标签产出与审计初筛真值。
+对审计样本中的图片分别用旧 Prompt（prompt_versions.json 最后版本；缺失时取
+提示词库隐藏快照中与当前正文不同的一份）和新 Prompt（模型当前生效 Prompt，
+优先读取全局提示词库）调用本地视觉模型，比较腿部标签产出与审计初筛真值。
 
 用法::
 
@@ -28,6 +29,10 @@ sys.path.insert(0, str(_BACKEND_DIR))
 
 from app.config import settings  # noqa: E402
 from app.services.ai_parser import parse_analysis_response  # noqa: E402
+from app.services.model_prompt import (  # noqa: E402
+    get_model_prompt,
+    list_prompt_revision_texts,
+)
 
 MODEL = "qwen3-vl:8b-instruct"
 
@@ -148,10 +153,27 @@ def main() -> int:
     rng.shuffle(sample)
     sample = sample[: args.sample]
 
-    prompt_versions = json.loads((_BACKEND_DIR / "prompt_versions.json").read_text(encoding="utf-8"))
-    old_prompt = prompt_versions[MODEL][-1]["prompt"]
-    prompts = json.loads((_BACKEND_DIR / "prompt_configs.json").read_text(encoding="utf-8"))
-    new_prompt = prompts[MODEL]
+    new_prompt = get_model_prompt(MODEL)
+    old_prompt: str | None = None
+    versions_file = _BACKEND_DIR / "prompt_versions.json"
+    if versions_file.is_file():
+        try:
+            prompt_versions = json.loads(versions_file.read_text(encoding="utf-8"))
+            versions = prompt_versions.get(MODEL) if isinstance(prompt_versions, dict) else prompt_versions
+            if isinstance(versions, list) and versions:
+                item = versions[-1]
+                if isinstance(item, dict) and isinstance(item.get("prompt"), str):
+                    old_prompt = item["prompt"]
+        except Exception as exc:
+            print(f"读取旧版 prompt_versions.json 失败（继续查提示词库快照）：{exc}")
+    if not old_prompt:
+        old_prompt = next(
+            (text for text in list_prompt_revision_texts() if text != new_prompt),
+            None,
+        )
+    if not old_prompt:
+        print("未找到旧 Prompt（prompt_versions.json 与提示词库历史快照均为空）")
+        return 2
     if "双腿并拢" not in new_prompt:
         print("当前模型 Prompt 不是新词表，终止 A/B")
         return 2

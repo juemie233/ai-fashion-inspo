@@ -100,7 +100,7 @@ function recordSubtitle(record: CompareBatchRecord): string {
               </div>
               <div v-else-if="a.prompt_version" class="prompt-missing">
                 未找到{{ a.prompt_name ? `提示词「${a.prompt_name}」` : '提示词' }}（Prompt
-                {{ a.prompt_version }}）的原文（可能未保存为历史版本或已被清理）
+                {{ a.prompt_version }}）的原文（可能提示词快照缺失或来自更早版本）
               </div>
             </div>
           </div>

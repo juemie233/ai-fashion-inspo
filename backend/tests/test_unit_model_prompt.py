@@ -4,6 +4,7 @@
 隐藏内容快照、模型绑定/解绑、跨模型共享绑定与 hash 反查。
 """
 
+import asyncio
 import json
 
 import pytest
@@ -244,3 +245,62 @@ class TestModelBinding:
         mp._invalidate_cache()
         assert mp.list_prompts() == []
         assert mp.get_model_prompt("m") == "系统默认 Prompt"
+
+
+class TestPromptLibraryCompatibilityGuards:
+    def test_migrates_legacy_flat_prompt_versions_list(self):
+        """旧版 prompt_versions.json 顶层平铺 list 也要迁移进隐藏快照。"""
+        _write(
+            mp._VERSIONS_FILE,
+            [
+                {"prompt": "平铺旧版 A", "saved_at": "2026-09-01T00:00:00"},
+                {"prompt": "平铺旧版 B", "saved_at": "2026-09-02T00:00:00"},
+            ],
+        )
+        assert mp.resolve_prompt_text_by_hash(mp.prompt_version("平铺旧版 A")) == "平铺旧版 A"
+        assert mp.resolve_prompt_text_by_hash(mp.prompt_version("平铺旧版 B")) == "平铺旧版 B"
+        library = _read_library()
+        assert library["prompts"] == []
+        assert {rev["name"] for rev in library["revisions"]} == {"旧版历史提示词"}
+
+    async def test_corrupt_library_refuses_writes_and_preserves_file(self):
+        corrupt_text = '{"prompts": [{"id": 1, "name": "x", "content": "y"}'  # 截断 JSON
+        mp._LIBRARY_FILE.write_text(corrupt_text, encoding="utf-8")
+        mp._invalidate_cache()
+
+        assert mp.is_prompt_library_corrupt() is True
+        # 读取仍降级可用（不阻断 AI 分析）
+        assert mp.list_prompts() == []
+        assert mp.get_model_prompt("m") == "系统默认 Prompt"
+
+        with pytest.raises(mp.PromptLibraryCorruptError):
+            await mp.create_prompt("新模板", content="新正文")
+        with pytest.raises(mp.PromptLibraryCorruptError):
+            await mp.bind_model_prompt("m", None)
+        with pytest.raises(mp.PromptLibraryCorruptError):
+            await mp.copy_model_prompt("src", "dst")
+        # 损坏原文件保持原样，未被空库覆盖
+        assert mp._LIBRARY_FILE.read_text(encoding="utf-8") == corrupt_text
+
+    async def test_duplicate_explicit_conflict_and_long_auto_name(self):
+        first = await mp.create_prompt("模板", content="正文")
+        with pytest.raises(mp.PromptNameConflictError):
+            await mp.duplicate_prompt(first["id"], "模板")
+        long_name = "长" * 100
+        long_record = await mp.create_prompt(long_name, content="长模板正文")
+        copy = await mp.duplicate_prompt(first["id"])
+        assert copy["name"] == "模板 副本"
+        second_copy = await mp.duplicate_prompt(first["id"], None)
+        assert second_copy["name"] == "模板 副本 2"
+        long_copy = await mp.duplicate_prompt(long_record["id"], None)
+        assert len(long_copy["name"]) <= 100
+        assert long_copy["name"].endswith(" 副本")
+
+    async def test_concurrent_creates_do_not_lose_updates(self):
+        results = await asyncio.gather(
+            *(mp.create_prompt(f"并发模板{i}", content=f"正文{i}") for i in range(5))
+        )
+        assert len({item["id"] for item in results}) == 5
+        assert {item["name"] for item in mp.list_prompts()} == {
+            f"并发模板{i}" for i in range(5)
+        }

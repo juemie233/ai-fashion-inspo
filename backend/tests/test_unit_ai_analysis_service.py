@@ -939,6 +939,45 @@ async def test_history_prompt_name_fields_and_filter(client):
     assert names == [{"prompt_name": "模板 A", "count": 1}]
 
 
+async def test_history_prompt_names_includes_legacy_logs(client):
+    """旧日志 prompt_name 为空时按 prompt_version 反查名称，下拉计数与列表一致。"""
+    from app.services import model_prompt
+
+    legacy_prompt = "旧模板正文"
+    record = await model_prompt.create_prompt("旧模板", content=legacy_prompt)
+    legacy_hash = model_prompt.prompt_version(legacy_prompt)
+    await _insp("pold1")
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="pold1",
+                model_name="m",
+                log_type="analysis",
+                prompt_version=legacy_hash,
+                prompt_name=None,
+                raw_response='{"style": ["法式"]}',
+            )
+        )
+        await db.commit()
+
+    async with async_session() as db:
+        page = await svc.get_analysis_history(
+            db,
+            page=1,
+            size=10,
+            status=None,
+            model_name=None,
+            inspiration_id=None,
+            prompt_name="旧模板",
+        )
+        names = await svc.get_history_prompt_names(db)
+    assert page["total"] == 1
+    assert page["items"][0]["prompt_name"] == "旧模板"
+    assert page["items"][0]["prompt_id"] is None
+    assert names == [{"prompt_name": "旧模板", "count": 1}]
+    assert record["id"] > 0
+
+
 async def test_comparison_includes_prompt_text_for_current_and_versions(client):
     """对比接口按 prompt_version 还原提示词原文；找不到时返回 None，不冒充当前 Prompt。"""
     from app.services import model_prompt

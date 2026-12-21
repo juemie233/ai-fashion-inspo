@@ -436,7 +436,8 @@ describe('SettingsModelsTab · 跨模型复制', () => {
     expect(getConfirm()?.title).toBe('确认复制模型配置')
     expect(getConfirm()?.content).toContain('qwen3-vl:8b')
     expect(getConfirm()?.content).toContain('qwen3-vl:8b-thinking')
-    expect(getConfirm()?.content).toContain('覆盖目标现有的参数与 Prompt 配置')
+    expect(getConfirm()?.content).toContain('共享绑定同一提示词模板')
+    expect(getConfirm()?.content).toContain('不是独立副本')
     expect(mocks.api.copyModelConfig).not.toHaveBeenCalled()
 
     await buttonIn(wrapper, '复制配置').trigger('click')
@@ -447,7 +448,7 @@ describe('SettingsModelsTab · 跨模型复制', () => {
     expect(mocks.api.copyModelConfig).toHaveBeenCalledWith('qwen3-vl:8b', 'qwen3-vl:8b-thinking')
     const successText = String(mocks.message.success.mock.calls[0]?.[0] ?? '')
     expect(successText).toContain('参数覆盖：已复制')
-    expect(successText).toContain('Prompt：已复制')
+    expect(successText).toContain('Prompt：已共享同一模板')
     expect(wrapper.emitted('changed')?.[0]).toEqual([
       { model: 'qwen3-vl:8b-thinking', kind: 'copy' },
     ])

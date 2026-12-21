@@ -489,8 +489,9 @@ echo ""
 
 # ── 步骤 5：还原运行时配置 ──
 echo ">>> [5/6] 还原运行时配置..."
-for f in backend/.env backend/prompt_configs.json backend/model_configs.json \
-         backend/prompt_versions.json backend/prompt.txt web/.env.local; do
+for f in backend/.env backend/prompt_library.json backend/prompt_configs.json \
+         backend/model_configs.json backend/prompt_versions.json backend/prompt.txt \
+         web/.env.local; do
   if [ -f "$BACKUP/$f" ]; then
     if mkdir -p "$PROJECT_ROOT/$(dirname "$f")" && cp "$BACKUP/$f" "$PROJECT_ROOT/$f"; then
       echo "  还原 $f"

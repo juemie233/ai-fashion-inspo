@@ -876,21 +876,36 @@ async def get_history_prompt_versions(db: AsyncSession) -> list[dict]:
 
 
 async def get_history_prompt_names(db: AsyncSession) -> list[dict]:
-    """获取分析历史中出现过的提示词名称及记录数，供前端按名称筛选。"""
+    """获取分析历史中出现过的提示词名称及记录数，供前端按名称筛选。
+
+    新日志优先使用 prompt_name 快照；旧日志（prompt_name 为空）按
+    prompt_version 从提示词库/隐藏快照反查名称，与历史列表展示口径一致。
+    """
+    from app.services.model_prompt import prompt_label_map
+
     result = await db.execute(
         select(
             AIAnalysisLog.prompt_name,
+            AIAnalysisLog.prompt_version,
             func.count().label("count"),
+            func.max(AIAnalysisLog.id).label("max_id"),
         )
-        .where(
-            _analysis_log_filter(),
-            AIAnalysisLog.prompt_name.isnot(None),
-            AIAnalysisLog.prompt_name != "",
-        )
-        .group_by(AIAnalysisLog.prompt_name)
-        .order_by(func.max(AIAnalysisLog.id).desc())
+        .where(_analysis_log_filter())
+        .group_by(AIAnalysisLog.prompt_name, AIAnalysisLog.prompt_version)
     )
-    return [{"prompt_name": row.prompt_name, "count": row.count} for row in result.all()]
+    labels = prompt_label_map()
+    counts: dict[str, int] = {}
+    latest_ids: dict[str, int] = {}
+    for row in result.all():
+        prompt_name = row.prompt_name
+        version = row.prompt_version
+        label = prompt_name or (labels.get(version) if version else None)
+        if not label:
+            continue
+        counts[label] = counts.get(label, 0) + int(row.count or 0)
+        latest_ids[label] = max(latest_ids.get(label, 0), int(row.max_id or 0))
+    ordered = sorted(counts, key=lambda name: (-latest_ids[name], name))
+    return [{"prompt_name": name, "count": counts[name]} for name in ordered]
 
 
 async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:

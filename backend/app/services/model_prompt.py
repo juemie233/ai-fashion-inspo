@@ -19,6 +19,8 @@ import logging
 import os
 import tempfile
 import threading
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,10 @@ class PromptInUseError(PromptLibraryError):
 
 class PromptValidationError(PromptLibraryError):
     """提示词字段非法。"""
+
+
+class PromptLibraryCorruptError(PromptLibraryError):
+    """提示词库文件损坏：读取可降级，但拒绝写入以避免覆盖损坏数据。"""
 
 
 def prompt_version(prompt: str) -> str:
@@ -209,6 +215,17 @@ def _read_json_dict(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _read_json_any(path: Path) -> Any:
+    """读取旧版 JSON（兼容历史平铺 list 与常规 dict；损坏返回 None）。"""
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.debug("_read_json_any: 忽略异常（预期降级）：%s", exc)
+        return None
+
+
 def _append_revision(
     library: dict[str, Any],
     *,
@@ -241,7 +258,7 @@ def _migrate_legacy_files() -> dict[str, Any]:
     """
     library = _empty_library()
     legacy_prompts = _read_json_dict(_PROMPT_FILE) or {}
-    legacy_versions = _read_json_dict(_VERSIONS_FILE) or {}
+    legacy_versions = _read_json_any(_VERSIONS_FILE)
 
     models = sorted(
         {
@@ -270,13 +287,8 @@ def _migrate_legacy_files() -> dict[str, Any]:
         library["bindings"][model] = prompt_id
         _append_revision(library, prompt_id=prompt_id, name=name, content=content, created_at=now)
 
-    # 旧版本历史：全部进入隐藏快照；有当前模板的模型挂到该模板，未绑定模型的仍保留
-    for model in sorted(legacy_versions):
-        raw_versions = legacy_versions.get(model)
-        if not isinstance(raw_versions, list):
-            continue
-        prompt_id = library["bindings"].get(model)
-        for item in raw_versions:
+    def _migrate_version_items(model_label: str, prompt_id: int | None, items: list) -> None:
+        for item in items:
             if not isinstance(item, dict):
                 continue
             content = item.get("prompt")
@@ -286,35 +298,56 @@ def _migrate_legacy_files() -> dict[str, Any]:
             _append_revision(
                 library,
                 prompt_id=prompt_id,
-                name=f"{model} 历史版本",
+                name=model_label,
                 content=content,
                 created_at=str(saved_at) if saved_at else _now_iso(),
             )
+
+    # 旧版本历史：全部进入隐藏快照；有当前模板的模型挂到该模板，未绑定模型的仍保留。
+    # 兼容早期顶层直接是 list 的平铺格式（无模型归属，按通用历史快照保存）。
+    if isinstance(legacy_versions, dict):
+        for model in sorted(legacy_versions):
+            raw_versions = legacy_versions.get(model)
+            if isinstance(raw_versions, list):
+                _migrate_version_items(
+                    f"{model} 历史版本",
+                    library["bindings"].get(model),
+                    raw_versions,
+                )
+    elif isinstance(legacy_versions, list):
+        _migrate_version_items("旧版历史提示词", None, legacy_versions)
     return library
 
 
 def _load() -> dict[str, Any]:
     """读取提示词库（按 mtime 缓存）；文件不存在时尝试迁移旧版文件。
 
-    损坏文件降级为空库，不抛异常打断 AI 分析；返回内部缓存对象，调用方
-    修改前必须 deepcopy（所有写操作都如此）。
+    损坏文件降级为空库，不抛异常打断 AI 分析；同时记录 corrupt 标记，写操作
+    看到该标记会拒绝覆盖原文件。返回内部缓存对象，调用方修改前必须 deepcopy。
     """
     if _LIBRARY_FILE.exists():
         try:
             mtime = _LIBRARY_FILE.stat().st_mtime
         except OSError as exc:
             logger.debug("_load: 忽略异常（预期降级）：%s", exc)
-            return _cache["data"] or _empty_library()
-        if _cache["mtime"] == mtime and _cache["data"] is not None:
+            return _cache.get("data") or _empty_library()
+        if _cache.get("mtime") == mtime and _cache.get("data") is not None:
             return _cache["data"]
+        corrupt = False
         try:
             raw = json.loads(_LIBRARY_FILE.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("提示词库顶层不是 JSON 对象")
         except Exception as exc:
-            logger.debug("_load: 提示词库损坏，按空库降级：%s", exc)
+            logger.warning(
+                "提示词库文件损坏，读取降级为空库并拒绝写入以保护原文件: %s", exc
+            )
             raw = {}
+            corrupt = True
         data = _normalize_library(raw)
         _cache["mtime"] = mtime
         _cache["data"] = data
+        _cache["corrupt"] = corrupt
         return data
 
     # 文件不存在：先尝试旧版迁移（加线程锁并二次检查，避免并发重复写）
@@ -331,20 +364,124 @@ def _load() -> dict[str, Any]:
             data = _normalize_library(migrated)
             _cache["mtime"] = None
             _cache["data"] = data
+            _cache["corrupt"] = False
             return data
         _cache["mtime"] = None
         _cache["data"] = _empty_library()
+        _cache["corrupt"] = False
         return _cache["data"]
+
+
+def is_prompt_library_corrupt() -> bool:
+    """当前提示词库文件是否损坏（损坏时读取降级，写操作被拒绝）。"""
+    _load()
+    return bool(_cache.get("corrupt", False))
+
+
+def _ensure_writable() -> dict[str, Any]:
+    """读取提示词库供写操作使用；损坏时抛错拒绝覆盖原文件。"""
+    library = _load()
+    if _cache.get("corrupt"):
+        raise PromptLibraryCorruptError(
+            "提示词库文件 backend/prompt_library.json 无法解析，已拒绝写入以避免覆盖损坏数据；"
+            "请先备份并检查/修复该文件后再试"
+        )
+    return library
 
 
 def _invalidate_cache() -> None:
     """清空读缓存：任何写入后调用，保证下一次读取拿到磁盘上的最新内容。"""
     _cache["mtime"] = None
     _cache["data"] = None
+    _cache["corrupt"] = False
+
+
+# 跨进程写锁：锁文件放系统临时目录并以库文件绝对路径哈希命名，避免在仓库内
+# 产生运行时锁文件；Windows 用 msvcrt，POSIX 用 fcntl。API 多进程/脚本同时写
+# 提示词库时串行化「读-改-写」，超时抛出中文错误而不是后写覆盖前写。
+_WRITE_LOCK_TIMEOUT = 10.0
+
+
+def _write_lock_path() -> Path:
+    key = hashlib.sha256(str(_LIBRARY_FILE.resolve()).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"fashion-inspo-prompt-library-{key}.lock"
+
+
+def _try_acquire_file_lock(handle: Any) -> bool:
+    handle.seek(0)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _release_file_lock(handle: Any) -> None:
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def _open_and_lock_file() -> Any:
+    path = _write_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+b")
+    if os.name == "nt":
+        # msvcrt.locking 需要锁定 1 个字节，空文件先补一个字节
+        handle.seek(0)
+        if not handle.read(1):
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+    deadline = time.monotonic() + _WRITE_LOCK_TIMEOUT
+    while True:
+        if _try_acquire_file_lock(handle):
+            return handle
+        if time.monotonic() >= deadline:
+            handle.close()
+            raise PromptLibraryError("提示词库正被其他进程写入，请稍后重试")
+        time.sleep(0.05)
+
+
+@asynccontextmanager
+async def _write_guard():
+    """进程内 asyncio 锁 + 跨进程文件锁，覆盖整个读-改-写临界区。"""
+    async with _write_lock:
+        handle = await asyncio.to_thread(_open_and_lock_file)
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(_release_file_lock, handle)
 
 
 async def _save(library: dict[str, Any]) -> None:
-    """原子写回提示词库并清缓存（调用方必须已持有 _write_lock）。"""
+    """原子写回提示词库并清缓存（调用方必须已持有 _write_guard）。"""
+    if _cache.get("corrupt"):
+        raise PromptLibraryCorruptError(
+            "提示词库文件 backend/prompt_library.json 无法解析，已拒绝写入以避免覆盖损坏数据；"
+            "请先备份并检查/修复该文件后再试"
+        )
     normalized = _normalize_library(library)
 
     def _write() -> None:
@@ -416,8 +553,8 @@ def get_prompt(prompt_id: int) -> dict[str, Any] | None:
 
 async def create_prompt(name: str, note: str = "", content: str = "") -> dict[str, Any]:
     """新建命名提示词并写入隐藏内容快照。"""
-    async with _write_lock:
-        library = copy.deepcopy(_load())
+    async with _write_guard():
+        library = copy.deepcopy(_ensure_writable())
         cleaned_name = _validate_name(library, name)
         cleaned_note = _validate_note(note)
         cleaned_content = _validate_content(content)
@@ -449,8 +586,8 @@ async def update_prompt(
     content: str | None = None,
 ) -> dict[str, Any]:
     """修改命名提示词；正文变化时自动追加隐藏内容快照。"""
-    async with _write_lock:
-        library = copy.deepcopy(_load())
+    async with _write_guard():
+        library = copy.deepcopy(_ensure_writable())
         record = _find_prompt(library, prompt_id)
         if record is None:
             raise PromptNotFoundError(f"提示词 #{prompt_id} 不存在")
@@ -489,20 +626,36 @@ async def update_prompt(
 
 
 async def duplicate_prompt(prompt_id: int, name: str | None = None) -> dict[str, Any]:
-    """复制一条提示词为新模板（正文相同也生成独立模板与快照）。"""
-    async with _write_lock:
-        library = copy.deepcopy(_load())
+    """复制一条提示词为新模板（正文相同也生成独立模板与快照）。
+
+    显式传入名称时按名称唯一规则校验（重名抛 PromptNameConflictError）；未传名称
+    时自动生成「原名 副本」（冲突时追加序号），并保证总长度不超过 100 字。
+    """
+    async with _write_guard():
+        library = copy.deepcopy(_ensure_writable())
         source = _find_prompt(library, prompt_id)
         if source is None:
             raise PromptNotFoundError(f"提示词 #{prompt_id} 不存在")
-        base_name = name.strip() if isinstance(name, str) and name.strip() else f"{source['name']} 副本"
-        candidate = base_name
-        index = 2
-        existing_names = {item["name"].casefold() for item in library["prompts"]}
-        while candidate.casefold() in existing_names:
-            candidate = f"{base_name} {index}"
-            index += 1
-        cleaned_name = _validate_name(library, candidate)
+        explicit_name = name.strip() if isinstance(name, str) and name.strip() else ""
+        if explicit_name:
+            cleaned_name = _validate_name(library, explicit_name)
+        else:
+            max_len = 100
+            suffix = " 副本"
+            base_core = source["name"]
+            if len(base_core) + len(suffix) > max_len:
+                base_core = base_core[: max(1, max_len - len(suffix))]
+            existing_names = {item["name"].casefold() for item in library["prompts"]}
+            candidate = f"{base_core}{suffix}"
+            index = 2
+            while candidate.casefold() in existing_names:
+                num_suffix = f" 副本 {index}"
+                trimmed = base_core
+                if len(trimmed) + len(num_suffix) > max_len:
+                    trimmed = trimmed[: max(1, max_len - len(num_suffix))]
+                candidate = f"{trimmed}{num_suffix}"
+                index += 1
+            cleaned_name = _validate_name(library, candidate)
         new_id = int(library["next_id"])
         library["next_id"] = new_id + 1
         now = _now_iso()
@@ -525,8 +678,8 @@ async def duplicate_prompt(prompt_id: int, name: str | None = None) -> dict[str,
 
 async def delete_prompt(prompt_id: int) -> None:
     """删除未被任何模型绑定的提示词；历史快照保留供旧日志还原。"""
-    async with _write_lock:
-        library = copy.deepcopy(_load())
+    async with _write_guard():
+        library = copy.deepcopy(_ensure_writable())
         record = _find_prompt(library, prompt_id)
         if record is None:
             raise PromptNotFoundError(f"提示词 #{prompt_id} 不存在")
@@ -541,8 +694,8 @@ async def delete_prompt(prompt_id: int) -> None:
 
 async def bind_model_prompt(model_name: str, prompt_id: int | None) -> None:
     """把模型的当前提示词绑定到指定模板；None 表示回退系统默认。"""
-    async with _write_lock:
-        library = copy.deepcopy(_load())
+    async with _write_guard():
+        library = copy.deepcopy(_ensure_writable())
         if prompt_id is None:
             if model_name in library["bindings"]:
                 del library["bindings"][model_name]
@@ -592,8 +745,8 @@ def get_all_model_prompts() -> dict[str, str]:
 
 async def copy_model_prompt(source: str, destination: str) -> None:
     """把源模型当前绑定的提示词共享绑定给目标模型；源未绑定则不动目标。"""
-    async with _write_lock:
-        library = copy.deepcopy(_load())
+    async with _write_guard():
+        library = copy.deepcopy(_ensure_writable())
         source_id = library["bindings"].get(source)
         if source_id is None:
             return
@@ -675,3 +828,12 @@ def prompt_label_map() -> dict[str, str]:
     if default_hash:
         labels.setdefault(default_hash, "系统默认提示词")
     return labels
+
+
+def list_prompt_revision_texts() -> list[str]:
+    """返回隐藏内容快照正文列表（供评估脚本等只读场景还原历史 Prompt）。"""
+    return [
+        revision["content"]
+        for revision in _load()["revisions"]
+        if isinstance(revision.get("content"), str) and revision["content"]
+    ]

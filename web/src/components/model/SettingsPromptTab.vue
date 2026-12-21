@@ -40,6 +40,7 @@ const api = useAiSettingsApi()
 const prompts = ref<PromptLibraryItem[]>([])
 const libraryLoading = ref(false)
 const libraryError = ref('')
+const libraryReady = ref(false)
 const keyword = ref('')
 const selectedId = ref<number | null>(null)
 const isNew = ref(false)
@@ -102,14 +103,17 @@ function clearForm(): void {
   form.content = ''
 }
 
-async function loadLibrary() {
+async function loadLibrary(options: { openBound?: boolean } = {}) {
+  const openBound = options.openBound !== false
   libraryLoading.value = true
   libraryError.value = ''
+  libraryReady.value = false
   try {
     const data = await api.fetchPrompts()
     prompts.value = data.items ?? []
+    libraryReady.value = true
     // 首次加载：默认打开当前模型绑定的提示词，便于直接编辑
-    if (!editing.value && !isNew.value && props.prompt?.prompt_id != null) {
+    if (openBound && !editing.value && !isNew.value && props.prompt?.prompt_id != null) {
       const bound = prompts.value.find((item) => item.id === props.prompt?.prompt_id)
       if (bound) openPrompt(bound)
     }
@@ -120,6 +124,24 @@ async function loadLibrary() {
     libraryLoading.value = false
   }
 }
+
+/**
+ * props.prompt 可能晚于 onMounted 的 loadLibrary 返回（父组件先设 overview
+ * 再拉 prompt）：提示词库就绪后补一次自动打开，修复首次进入不自动打开绑定模板的竞态。
+ * 若外部（模型配置页）切换了绑定，列表已就绪时也重新拉列表同步 used_by_models。
+ */
+watch(
+  () => props.prompt?.prompt_id ?? null,
+  (id) => {
+    if (id == null || !libraryReady.value) return
+    const bound = prompts.value.find((item) => item.id === id)
+    if (!bound) {
+      void loadLibrary({ openBound: false })
+      return
+    }
+    if (!editing.value && !isNew.value) openPrompt(bound)
+  },
+)
 
 function openPrompt(item: PromptLibraryItem): void {
   selectedId.value = item.id
@@ -272,6 +294,8 @@ async function bindToModel(item: PromptLibraryItem): Promise<void> {
     const data = await api.bindPrompt(props.model, item.id)
     Message.success(data.message || `已设置模型「${props.model}」当前提示词为「${item.name}」`)
     emit('saved')
+    // 重新拉取词库，同步各模板的 used_by_models（决定删除按钮禁用与「使用模型」展示）
+    await loadLibrary({ openBound: false })
   } catch (e) {
     Message.error(getApiErrorMessage(e, '设置当前提示词失败'))
   } finally {
@@ -296,6 +320,7 @@ async function doResetDefault(): Promise<void> {
     const data = await api.resetPrompt(props.model)
     Message.success(data.message || '已恢复系统默认提示词')
     emit('saved')
+    await loadLibrary({ openBound: false })
   } catch (e) {
     Message.error(getApiErrorMessage(e, '恢复系统默认提示词失败'))
   } finally {
@@ -362,12 +387,12 @@ onMounted(() => {
             keyword.trim() ? `，匹配 ${filteredPrompts.length} 条` : ''
           }}
         </span>
-        <a-button size="small" :loading="libraryLoading" @click="loadLibrary">刷新</a-button>
+        <a-button size="small" :loading="libraryLoading" @click="loadLibrary()">刷新</a-button>
       </div>
 
       <a-alert v-if="libraryError" type="error" style="margin-bottom: 8px">
         {{ libraryError }}
-        <a-button size="mini" style="margin-left: 8px" @click="loadLibrary">重试</a-button>
+        <a-button size="mini" style="margin-left: 8px" @click="loadLibrary()">重试</a-button>
       </a-alert>
 
       <div class="prompt-list">

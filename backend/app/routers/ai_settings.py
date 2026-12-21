@@ -55,6 +55,7 @@ from app.services import model_prompt as prompt_lib
 from app.services.model_prompt import (
     copy_model_prompt,
     get_all_model_prompts,
+    PromptLibraryCorruptError,
     PromptLibraryError,
     PromptNameConflictError,
     PromptNotFoundError,
@@ -147,7 +148,7 @@ def _prompt_http_error(exc: PromptLibraryError) -> HTTPException:
     """把提示词库异常映射为中文 HTTP 错误。"""
     if isinstance(exc, PromptNotFoundError):
         status_code = 404
-    elif isinstance(exc, (PromptInUseError, PromptNameConflictError)):
+    elif isinstance(exc, (PromptInUseError, PromptNameConflictError, PromptLibraryCorruptError)):
         status_code = 409
     else:
         status_code = 400
@@ -177,6 +178,14 @@ def _prompt_info(model: str) -> dict[str, Any]:
 @router.get("/prompts", response_model=PromptListResponse)
 async def list_prompts_endpoint() -> dict[str, Any]:
     """列出全部命名提示词模板（按 id 升序）及当前被哪些模型使用。"""
+    if prompt_lib.is_prompt_library_corrupt():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "提示词库文件 backend/prompt_library.json 无法解析，已拒绝写入以保护原文件；"
+                "请先备份并检查/修复该文件后再试"
+            ),
+        )
     items = prompt_lib.list_prompts()
     return {"items": items, "total": len(items)}
 
@@ -193,6 +202,11 @@ async def create_prompt_endpoint(payload: PromptCreateRequest) -> dict[str, Any]
 @router.get("/prompts/{prompt_id}", response_model=PromptItem)
 async def get_prompt_endpoint(prompt_id: int) -> dict[str, Any]:
     """读取指定命名提示词模板详情。"""
+    if prompt_lib.is_prompt_library_corrupt():
+        raise HTTPException(
+            status_code=409,
+            detail="提示词库文件损坏，请先备份并检查/修复 backend/prompt_library.json",
+        )
     record = prompt_lib.get_prompt(prompt_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"提示词 #{prompt_id} 不存在")

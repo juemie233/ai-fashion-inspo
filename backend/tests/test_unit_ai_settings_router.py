@@ -515,6 +515,23 @@ class TestPromptLibraryEndpoints:
             await ai_settings.delete_prompt_endpoint(999)
         assert exc_info3.value.status_code == 404
 
+    async def test_corrupt_library_reports_409_and_refuses_write(self, env):
+        corrupt_text = "{broken"
+        env["paths"]["library"].write_text(corrupt_text, encoding="utf-8")
+        model_prompt._invalidate_cache()
+
+        with pytest.raises(HTTPException) as list_exc:
+            await ai_settings.list_prompts_endpoint()
+        assert list_exc.value.status_code == 409
+        assert "损坏" in list_exc.value.detail or "无法解析" in list_exc.value.detail
+
+        with pytest.raises(HTTPException) as create_exc:
+            await ai_settings.create_prompt_endpoint(
+                PromptCreateRequest(name="新模板", content="正文")
+            )
+        assert create_exc.value.status_code == 409
+        assert env["paths"]["library"].read_text(encoding="utf-8") == corrupt_text
+
 
 # ═══════════════════════════════════════════════════════════════
 #  GET /api/ai/model-config/overview

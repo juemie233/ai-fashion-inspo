@@ -157,6 +157,18 @@ describe('SettingsPromptTab · 列表与当前绑定', () => {
     expect(buttonIn(wrapper, '恢复系统默认提示词').attributes('disabled')).toBeDefined()
   })
 
+  it('prompt 晚于词库加载到达时补自动打开当前绑定模板', async () => {
+    const wrapper = mountTab(null)
+    await flushPromises()
+    expect(wrapper.find('textarea').exists()).toBe(false)
+
+    await wrapper.setProps({ prompt: makePrompt() })
+    await flushPromises()
+
+    expect(wrapper.find('textarea').exists()).toBe(true)
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('模板一正文')
+  })
+
   it('加载失败显示错误并可重试', async () => {
     mocks.api.fetchPrompts.mockRejectedValueOnce({ response: { data: { detail: '列表加载失败' } } })
     const wrapper = mountTab()
@@ -301,5 +313,59 @@ describe('SettingsPromptTab · 绑定、删除与恢复默认', () => {
     await flushPromises()
     expect(mocks.api.resetPrompt).toHaveBeenCalledWith(MODEL)
     expect(wrapper.emitted('saved')).toHaveLength(1)
+  })
+
+  it('设为当前后重新拉取词库，同步 used_by_models 与删除禁用状态', async () => {
+    mocks.api.fetchPrompts
+      .mockResolvedValueOnce({ items: [TEMPLATE_A, TEMPLATE_B], total: 2 })
+      .mockResolvedValueOnce({
+        items: [
+          { ...TEMPLATE_A, used_by_models: [] },
+          { ...TEMPLATE_B, used_by_models: [MODEL] },
+        ],
+        total: 2,
+      })
+    const wrapper = mountTab()
+    await flushPromises()
+
+    const rowB = rowOf(wrapper, '模板二')
+    await rowB
+      .findAll('button')
+      .find((b) => b.text().trim() === '设为当前')!
+      .trigger('click')
+    await flushPromises()
+
+    expect(mocks.api.fetchPrompts).toHaveBeenCalledTimes(2)
+    const deleteOf = (name: string) =>
+      rowOf(wrapper, name)
+        .findAll('button')
+        .find((b) => b.text().trim() === '删除')!
+    expect(deleteOf('模板二').attributes('disabled')).toBeDefined()
+    expect(deleteOf('模板一').attributes('disabled')).toBeUndefined()
+    expect(rowOf(wrapper, '模板二').text()).toContain('使用模型：qwen3-vl:8b')
+  })
+
+  it('恢复系统默认后重新拉取词库，原绑定模板可删除', async () => {
+    const getConfirm = captureConfirm()
+    mocks.api.fetchPrompts
+      .mockResolvedValueOnce({ items: [TEMPLATE_A, TEMPLATE_B], total: 2 })
+      .mockResolvedValueOnce({
+        items: [
+          { ...TEMPLATE_A, used_by_models: [] },
+          { ...TEMPLATE_B, used_by_models: [] },
+        ],
+        total: 2,
+      })
+    const wrapper = mountTab()
+    await flushPromises()
+    await buttonIn(wrapper, '恢复系统默认提示词').trigger('click')
+    await getConfirm()?.onOk?.()
+    await flushPromises()
+
+    expect(mocks.api.fetchPrompts).toHaveBeenCalledTimes(2)
+    const deleteA = rowOf(wrapper, '模板一')
+      .findAll('button')
+      .find((b) => b.text().trim() === '删除')!
+    expect(deleteA.attributes('disabled')).toBeUndefined()
   })
 })

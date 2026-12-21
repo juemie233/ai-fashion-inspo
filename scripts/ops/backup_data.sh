@@ -508,8 +508,9 @@ echo ""
 
 # ── 3. 运行时配置（不进 git 的文件，保持原相对路径，便于 restore 直接拷回）──
 echo ">>> [3/5] 备份运行时配置..."
-for f in backend/.env backend/prompt_configs.json backend/model_configs.json \
-         backend/prompt_versions.json backend/prompt.txt web/.env.local; do
+for f in backend/.env backend/prompt_library.json backend/prompt_configs.json \
+         backend/model_configs.json backend/prompt_versions.json backend/prompt.txt \
+         web/.env.local; do
   if [ -f "$f" ]; then
     mkdir -p "$DEST/$(dirname "$f")"
     if cp "$f" "$DEST/$f"; then
@@ -739,9 +740,9 @@ if os.path.exists(lance_stats_path):
 if not os.path.exists(os.path.join(dest, "backend", ".env")):
     errors.append("backend/.env 未备份")
 else:
-    for cfg in ("backend/prompt_configs.json", "backend/model_configs.json",
-                "backend/prompt_versions.json", "backend/prompt.txt",
-                "web/.env.local"):
+    for cfg in ("backend/prompt_library.json", "backend/prompt_configs.json",
+                "backend/model_configs.json", "backend/prompt_versions.json",
+                "backend/prompt.txt", "web/.env.local"):
         if not os.path.exists(os.path.join(dest, cfg)):
             warnings.append(f"{cfg} 未备份（可能本就不存在）")
 

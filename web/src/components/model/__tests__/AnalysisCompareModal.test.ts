@@ -218,7 +218,7 @@ describe('AnalysisCompareModal · 选择两条结果并对比', () => {
       makeData([analysis(1, { prompt_text: null }), analysis(2, { prompt_text: null })]),
     )
 
-    expect(wrapper.text()).toContain('未找到该提示词版本的原文')
+    expect(wrapper.text()).toContain('未找到该提示词的原文（可能提示词快照缺失或来自更早版本）')
     expect(wrapper.findAll('.prompt-code')).toHaveLength(0)
   })
 })

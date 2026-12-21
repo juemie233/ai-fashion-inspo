@@ -194,6 +194,55 @@ async def test_execute_multi_analyze_writes_log_per_combination(client, upload, 
         assert task.result["failed_count"] == 0
 
 
+async def test_execute_multi_analyze_legacy_combo_prompt_id_not_treated_as_template(
+    client, upload, monkeypatch
+):
+    """旧版排队任务 combo 的 prompt_id 是旧版本序号，不能当成提示词模板 id。"""
+    insp_id = upload().json()["id"]
+    monkeypatch.setattr(
+        "app.services.task_runners.batch_analyze.analyze_image",
+        _fake_analyze_image_factory(),
+    )
+    monkeypatch.setattr(
+        "app.services.task_runners.batch_analyze.resolve_prompt_metadata",
+        lambda model, prompt: {"prompt_id": 5, "prompt_name": "反查模板"},
+    )
+    from app.services.task_runners.batch_analyze import create_multi_analyze_task
+
+    # 旧版载荷：只有 prompt_id（版本序号 77），没有 prompt_name 字段
+    combinations = [
+        {
+            "model": "model-a",
+            "prompt": "legacy prompt",
+            "prompt_label": "版本 #2",
+            "prompt_id": 77,
+        }
+    ]
+    async with async_session() as db:
+        task = await create_multi_analyze_task(
+            db, [insp_id], combinations, apply_tags=False
+        )
+        task_id = task.id
+    async with async_session() as db:
+        from app.models.task import TaskQueue
+
+        task = await db.get(TaskQueue, task_id)
+        task.status = "running"
+        await db.commit()
+        await db.refresh(task)
+        await execute_multi_analyze(db, task)
+        log = (
+            await db.execute(
+                select(AIAnalysisLog)
+                .where(AIAnalysisLog.inspiration_id == insp_id)
+                .order_by(AIAnalysisLog.id.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert log.prompt_id == 5
+    assert log.prompt_name == "反查模板"
+
+
 async def test_compare_batch_and_apply_to_material(client, upload):
     """批量对比接口返回共有/差异标签；应用到素材覆盖 AI 标签、保留手动标签。"""
     insp_id = upload().json()["id"]

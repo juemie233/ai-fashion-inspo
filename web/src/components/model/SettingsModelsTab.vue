@@ -211,7 +211,7 @@ function handleDestinationChange(value: unknown) {
 /** 复制结果提示：把 copied_config / copied_prompt 两个布尔值翻译成可读文案 */
 function formatCopyResult(data: ModelConfigCopyResult): string {
   const configText = data.copied_config ? '参数覆盖：已复制' : '参数覆盖：无（未复制）'
-  const promptText = data.copied_prompt ? 'Prompt：已复制' : 'Prompt：无（未复制）'
+  const promptText = data.copied_prompt ? 'Prompt：已共享同一模板' : 'Prompt：无（未复制）'
   return `${configText}；${promptText}`
 }
 
@@ -221,7 +221,7 @@ function confirmCopy() {
   const destination = copyDestination.value
   Modal.confirm({
     title: '确认复制模型配置',
-    content: `将把源模型「${source}」的参数覆盖与 Prompt 覆盖复制到目标「${destination}」，并覆盖目标现有的参数与 Prompt 配置（目标原有但源没有的覆盖项会被清除；源没有覆盖项时不会改动目标对应项）。${unsavedWarning()}确定继续？`,
+    content: `将把源模型「${source}」的参数覆盖复制到目标「${destination}」（整份替换目标现有参数覆盖）；若源模型绑定了命名提示词，目标将共享绑定同一提示词模板（不是独立副本，之后修改该模板会同时影响源/目标模型；源未绑定时不改目标 Prompt）。${unsavedWarning()}确定继续？`,
     okText: '确认复制',
     cancelText: '取消',
     onOk: () => doCopy(source, destination),
@@ -360,9 +360,9 @@ async function doCopy(source: string, destination: string) {
     <!-- 跨模型复制 -->
     <a-card title="跨模型复制" size="small">
       <p class="hint-text">
-        把源模型的参数覆盖与 Prompt 覆盖复制到目标模型（整份替换目标现有覆盖）：源没有 Prompt
-        覆盖时不会改动目标
-        Prompt；源没有任何覆盖时无法复制。目标仅可从可用模型下拉选择，未安装模型会标注。
+        把源模型的参数覆盖复制到目标模型（整份替换目标现有参数覆盖）；若源模型绑定了命名提示词，
+        目标将共享绑定同一提示词模板（不是独立副本，修改该模板会同时影响两个模型；源未绑定时不改目标
+        Prompt）；源没有任何覆盖时无法复制。目标仅可从可用模型下拉选择，未安装模型会标注。
       </p>
       <div class="copy-row">
         <div class="copy-field">
