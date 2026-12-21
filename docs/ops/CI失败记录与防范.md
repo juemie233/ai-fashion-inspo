@@ -61,9 +61,30 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 | 文档引用被 gitignore 的本地私有文件 | 本机文档漂移绿、CI 报断链或路径不存在 | 私有文档只写《标题》纯文本、不建 `.md` 相对链接；检查器按干净 checkout 口径判断存在性；提交前用干净 clone 跑 `check_docs_drift.py` |
 | 跨平台分支测试的平台盲区 | Windows 本机绿、CI ubuntu 报 `AttributeError: 'ManagedService' object has no attribute 'terminated'` | 跨平台逻辑用 `monkeypatch.setattr(mod.os, "name", ...)` 同时跑两条分支并断言 stop 前保存的对象（不要在宿主 OS 才走的分支里写错断言对象） |
 | 脚本依赖外部虚拟环境才有的包 | 后端 pytest 报 `ModuleNotFoundError: No module named 'requests'` | 外部 Spider_XHS venv 专属依赖（如 `requests`）延迟到真正下载时再 import；存在性判断/跳过路径不依赖后端未声明的包 |
-| 仅本模块使用的常量/类型被 `export` | `前端新增死代码 2 条：src/utils/browseQuery.ts - BROWSE_SORT_VALUES / BrowseSort (used in module)` | 仅文件内部使用的常量/类型不要 `export`；新增导出前先想清楚消费者；提交前跑 `node scripts/ci/check-web-dead-code.mjs` |
+| 仅本模块使用的常量/类型被 `export` | `前端新增死代码 2 条：src/utils/browseQuery.ts - BROWSE_SORT_VALUES / BrowseSort (used in module)` | 仅文件内部使用的常量/类型不要 `export`；新增导出前先想清楚消费者；提交前直接跑 `node scripts/ci/check-web-dead-code.mjs`（2026-12-21 提示词库类型导出再次复发） |
+| 新增 `except` 只有 `pass`/`continue`/`return` | `test_logging_conventions.py` 报「静默吞掉异常」并指出 `file:line` | 预期降级分支必须 `logger.debug` 带分类说明与异常对象，非预期用 `logger.exception`；涉及 AI 校验/解析改动先跑 `tests/test_logging_conventions.py` |
 
 ## 5. 失败档案（按时间倒序，只追加）
+
+### 2026-12-21｜本地门禁：袜类验证置信度解析新增静默 except（并发提交 8efce2a）
+
+- **运行**：本地 `bash scripts/ci/test.sh --no-cache`（提示词库批次；无远端 run 链接；失败代码来自并发会话已推送提交 `8efce2a`）。
+- **失败 job/step**：第 1 项后端 pytest；`tests/test_logging_conventions.py::test_静默except必须分类记录`。
+- **报错原文**：`以下 except 处理器静默吞掉异常（加 logger.debug 分类或 logger.exception）： - app/services/ai_service/sock_verify.py:241`。
+- **根因**：`_parse_confidence` 解析非法字符串时 `except ValueError: return None`，只返回空值未记录降级日志；该分支由 `8efce2a` 新增，提交时未跑全量后端 pytest。
+- **修复**：`except ValueError as exc:` 补 `logger.debug("袜类验证置信度无法解析，按缺失处理: %s", exc)`；与提示词库批次分开提交。
+- **验证**：`pytest tests/test_logging_conventions.py tests/test_unit_sock_verify.py -q` 通过；修复后最终 `bash scripts/ci/test.sh` 16/16 通过（后端 5990 passed，前端 309 文件/3026 条，移动端 863 条）。
+- **防复发**：新增「预期降级」的静默 `except` 必须带 `logger.debug` 分类日志并传异常对象；提交前跑 `tests/test_logging_conventions.py`；并发会话的已推送提交也可能是红灯来源，门禁失败先看失败文件是否属于本批改动。
+
+### 2026-12-21｜本地门禁：提示词库 API 仅内部使用的 3 个类型被 export 触发死代码基线
+
+- **运行**：本地 `bash scripts/ci/test.sh`（提示词库批次；无远端 run 链接）。
+- **失败 job/step**：第 11 项「前端死代码基线（ts-prune + Vue 组件引用）」。
+- **报错原文**：`前端新增死代码 3 条：src/composables/useAiSettingsApi.ts - PromptCreateInput (used in module)`、`PromptListResult (used in module)`、`PromptUpdateInput (used in module)`。
+- **根因**：提示词库 API 层把只在模块内部使用的请求/响应类型标记为 `export`，ts-prune 按无外部消费者记为新增死代码；与 2026-12-20 `browseQuery.ts` 条目同类。
+- **修复**：去掉 `PromptCreateInput` / `PromptUpdateInput` / `PromptListResult` 的 `export`，保留 `PromptLibraryItem` / `PromptData` 等跨组件类型导出（行为与类型不变）。
+- **验证**：`node scripts/ci/check-web-dead-code.mjs`、`check-web-unused-components.mjs`、`npx vue-tsc --noEmit`、相关 vitest 与最终 `bash scripts/ci/test.sh` 16/16 通过（前端 309 文件/3026 条）。
+- **防复发**：新增 composable 类型先盘点跨文件消费者，只给外部使用的类型加 `export`；提交前直接跑第 11 项死代码基线。§4 已有同类行，本次为第二次复发。
 
 ### 2026-12-20｜本地门禁（干净 clone）：素材库审查提交遗留 browseQuery 未使用导出触发死代码基线
 
@@ -74,6 +95,7 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 - **修复**：同批提交（含本条目，提交信息引用本节条目）：移除 `BROWSE_SORT_VALUES` 与 `BrowseSort` 的 `export`（仍保留模块内使用，行为/类型不变）。
 - **验证**：`node scripts/ci/check-web-dead-code.mjs` 通过、Web 类型检查与后续范围门禁第 8~16 项通过。
 - **防复发**：见 §4 新增行——仅本模块使用的常量/类型不要导出；新增导出前确认有跨文件消费者，提交前跑死代码基线。
+- **复发记录**：2026-12-21「提示词库 API 内部类型多导出」再次触发第 11 项死代码基线（`useAiSettingsApi.ts` 的 `PromptCreateInput` / `PromptUpdateInput` / `PromptListResult`），见 §5 顶部条目；仅靠人工记忆不可靠，提交前应直接执行死代码检查脚本。
 
 ### 2026-12-20｜run #50564838291｜backend：Linux 平台盲区的 supervisor 测试断言 + 桥接脚本跳过分支提前 import requests
 

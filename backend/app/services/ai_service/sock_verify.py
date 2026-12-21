@@ -238,7 +238,8 @@ def _parse_confidence(value: object) -> float | None:
     if isinstance(value, str):
         try:
             return max(0.0, min(1.0, float(value.strip())))
-        except ValueError:
+        except ValueError as exc:
+            logger.debug("袜类验证置信度无法解析，按缺失处理: %s", exc)
             return None
     return None
 
