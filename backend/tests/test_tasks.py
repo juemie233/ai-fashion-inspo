@@ -101,20 +101,41 @@ async def test_list_tasks_result_returns_summary_not_huge_result(client):
     assert client.get(f"/api/tasks/{small_id}").json()["result"] == small
 
 
-async def test_list_tasks_paused_first(client):
-    """已暂停的任务排最前（哪怕它比别的任务更早创建），同组内仍按最新在前。"""
+async def test_list_tasks_running_first_then_paused_and_terminal(client):
+    """任务队列排序：运行中最前，其次已暂停，其余终态最新在前。"""
     paused_old = await _add_task(status="paused", type_="batch_analyze")
     running_new = await _add_task(status="running", type_="batch_analyze")
     success_newest = await _add_task(status="success", type_="deduplicate")
 
     data = client.get("/api/tasks").json()
     assert data["total"] == 3
-    assert [t["id"] for t in data["items"]] == [paused_old, success_newest, running_new]
-    assert data["items"][0]["status"] == "paused"
+    assert [t["id"] for t in data["items"]] == [running_new, paused_old, success_newest]
+    assert data["items"][0]["status"] == "running"
 
-    # 分页第二页不该重复出现暂停任务（排序发生在 SQL 里，不是前端重排）
+    # 排序发生在 SQL 里，分页不重不漏
     second = client.get("/api/tasks", params={"page": 2, "size": 1}).json()
-    assert second["items"][0]["id"] == success_newest
+    assert second["items"][0]["id"] == paused_old
+
+
+async def test_list_tasks_pending_sorted_chronologically(client):
+    """排队中任务按创建时间正序展示（先入队先展示），运行中仍排最前。"""
+    base = utcnow()
+    pending_new = await _add_task(
+        status="pending", created_at=base - timedelta(minutes=1)
+    )
+    pending_old = await _add_task(
+        status="pending", created_at=base - timedelta(minutes=5)
+    )
+    running_oldest = await _add_task(
+        status="running", created_at=base - timedelta(minutes=10)
+    )
+
+    data = client.get("/api/tasks").json()
+    assert [t["id"] for t in data["items"]] == [
+        running_oldest,
+        pending_old,
+        pending_new,
+    ]
 
 
 async def test_list_tasks_filter_by_status(client):
@@ -805,8 +826,8 @@ async def test_execute_batch_analyze_counts_unavailable_video(client, monkeypatc
 # ============ 任务中心统一列表（服务端聚合 queue + scraper） ============
 
 
-async def test_unified_merges_paginates_and_sorts_paused_first(client):
-    """跨两张表合并排序 + 分页：paused 最前，其后 created_at 倒序；两表分页不重不漏。"""
+async def test_unified_merges_paginates_and_sorts_running_first(client):
+    """跨两张表合并排序 + 分页：running 最前，其次 paused，其余终态最新在前；分页不重不漏。"""
     base = utcnow()
     paused_old = await _add_task(
         status="paused", type_="batch_analyze", created_at=base - timedelta(minutes=10)
@@ -832,24 +853,50 @@ async def test_unified_merges_paginates_and_sorts_paused_first(client):
     assert page1["has_active"] is True
     assert page1["has_failed_scraper"] is True
     assert [(i["source"], i["id"]) for i in page1["items"]] == [
+        ("queue", queue_new),
         ("queue", paused_old),
-        ("scraper", scraper_new),
     ]
-    assert page1["items"][0]["status"] == "paused"
-    assert page1["items"][0]["claimed_by"] is None
-    assert page1["items"][1]["status"] == "completed"  # 采集任务保留原始状态值
-    assert page1["items"][1]["platform"] == "xiaohongshu"
+    assert page1["items"][0]["status"] == "running"
+    assert page1["items"][1]["status"] == "paused"
+    assert page1["items"][1]["claimed_by"] is None
 
     page2 = client.get("/api/tasks/unified", params={"page": 2, "size": 2}).json()
     assert page2["total"] == 4
     assert [(i["source"], i["id"]) for i in page2["items"]] == [
-        ("queue", queue_new),
+        ("scraper", scraper_new),
         ("scraper", scraper_old),
     ]
+    assert page2["items"][0]["status"] == "completed"  # 采集任务保留原始状态值
+    assert page2["items"][0]["platform"] == "xiaohongshu"
     assert page2["items"][1]["items_found"] == 7
     assert page2["items"][1]["items_added"] == 3
     all_items = page1["items"] + page2["items"]
     assert len({(i["source"], i["id"]) for i in all_items}) == 4
+
+
+async def test_unified_pending_sorted_chronologically_across_sources(client):
+    """跨队列/采集两表的排队中任务按创建时间正序，运行中仍在它们之前。"""
+    base = utcnow()
+    pending_queue = await _add_task(
+        status="pending", created_at=base - timedelta(minutes=4)
+    )
+    pending_scraper = await _add_scraper_task(
+        status="pending", created_at=base - timedelta(minutes=2)
+    )
+    pending_queue_new = await _add_task(
+        status="pending", created_at=base - timedelta(minutes=3)
+    )
+    running_old = await _add_task(
+        status="running", created_at=base - timedelta(minutes=9)
+    )
+
+    data = client.get("/api/tasks/unified", params={"page": 1, "size": 10}).json()
+    assert [(i["source"], i["id"]) for i in data["items"]] == [
+        ("queue", running_old),
+        ("queue", pending_queue),
+        ("queue", pending_queue_new),
+        ("scraper", pending_scraper),
+    ]
 
 
 async def test_unified_status_filter_normalizes_scraper_completed(client):

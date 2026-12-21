@@ -78,8 +78,8 @@ export function useTaskCenter() {
   }
 
   function applyPage(data: UnifiedTasksResponse) {
-    // 后端已按「paused 优先、created_at desc」排序；这里用同一口径做稳定兜底，
-    // 保证异常响应下顺序不会乱（与 compareUnifiedTasks 注释的排序口径一致）。
+    // 后端已按「running 优先、pending 时间正序、paused/终态倒序」排序；这里用同一
+    // 口径做稳定兜底，保证异常响应下顺序不会乱（与 compareUnifiedTasks 一致）。
     tasks.value = (data.items || [])
       .map((item) => normalizeUnifiedItem(item))
       .sort(compareUnifiedTasks)

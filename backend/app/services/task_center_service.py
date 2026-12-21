@@ -136,16 +136,16 @@ def _unified_scraper_conditions(status: TaskStatus | str | None) -> list[Any]:
 
 
 async def _fetch_unified_queue_rows(db: AsyncSession, conditions: list[Any], limit: int) -> list[Any]:
-    """取统一列表窗口内（前 limit 条）的队列任务行，轻量列不读大 result。"""
+    """取统一列表窗口内（前 limit 条）的队列任务行，轻量列不读大 result。
+
+    排序口径：running 最前，其次 pending（按创建时间正序排队），再次 paused，
+    其余终态按创建时间倒序。与前端 ``compareUnifiedTasks`` 保持一致。
+    """
     rows = (
         await db.execute(
             select(*_LIGHT_COLUMNS)
             .where(*conditions)
-            .order_by(
-                case((TaskQueue.status == "paused", 0), else_=1),
-                TaskQueue.created_at.desc(),
-                TaskQueue.id.desc(),
-            )
+            .order_by(*_task_order_by(TaskQueue.status, TaskQueue.created_at, TaskQueue.id))
             .limit(limit)
         )
     ).all()
@@ -155,16 +155,16 @@ async def _fetch_unified_queue_rows(db: AsyncSession, conditions: list[Any], lim
 async def _fetch_unified_scraper_rows(
     db: AsyncSession, conditions: list[Any], limit: int
 ) -> list[ScraperTask]:
-    """取统一列表窗口内（前 limit 条）的采集任务行（暂停优先同前端排序口径）。"""
+    """取统一列表窗口内（前 limit 条）的采集任务行（与队列任务同一排序口径）。"""
     rows = (
         (
             await db.execute(
                 select(ScraperTask)
                 .where(*conditions)
                 .order_by(
-                    case((ScraperTask.status == "paused", 0), else_=1),
-                    ScraperTask.created_at.desc(),
-                    ScraperTask.id.desc(),
+                    *_task_order_by(
+                        ScraperTask.status, ScraperTask.created_at, ScraperTask.id
+                    )
                 )
                 .limit(limit)
             )
@@ -178,6 +178,61 @@ async def _fetch_unified_scraper_rows(
 def _created_at_or_min(value: datetime | None) -> datetime:
     """排序用 created_at 兜底：异常空值排到最旧，避免排序时 None 比较报错。"""
     return value or datetime.min
+
+
+def _task_status_rank(status: str | None) -> int:
+    """任务展示优先级：运行中 → 排队中（按时间先后）→ 已暂停 → 终态。"""
+    if status == "running":
+        return 0
+    if status == "pending":
+        return 1
+    if status == "paused":
+        return 2
+    return 3
+
+
+def _task_order_by(status_col: Any, created_col: Any, id_col: Any) -> list[Any]:
+    """SQL 任务排序：running 最前，pending 创建时间正序，其余组按创建时间倒序。
+
+    pending 与其它组方向相反，用两组 CASE 键分别排序；状态优先级在前，
+    不同状态之间不会受 NULL/占位值影响。id 在同一秒创建时兜底保证分页稳定。
+    """
+    sentinel_id = 2**31 - 1
+    return [
+        case(
+            (status_col == "running", 0),
+            (status_col == "pending", 1),
+            (status_col == "paused", 2),
+            else_=3,
+        ),
+        case((status_col == "pending", created_col), else_=datetime.max).asc(),
+        case((status_col != "pending", created_col), else_=datetime.min).desc(),
+        case((status_col == "pending", id_col), else_=sentinel_id).asc(),
+        case((status_col != "pending", id_col), else_=0).desc(),
+    ]
+
+
+def _task_sort_key(
+    status: str | None,
+    created_at: datetime | None,
+    task_id: int,
+    source: str,
+) -> tuple[int, float, int, int]:
+    """统一列表跨表合并排序键：与 ``_task_order_by`` 同口径。
+
+    pending 用正序时间、id；其它状态用负序时间、id，让 running 内的较新任务
+    排在前面、终态内较新任务也排在前面。source 仅作同时间同 id 的稳定兜底。
+    """
+    rank = _task_status_rank(status)
+    created = _created_at_or_min(created_at)
+    age_seconds = (created - datetime.min).total_seconds()
+    if status == "pending":
+        time_key = age_seconds
+        id_key = task_id
+    else:
+        time_key = -age_seconds
+        id_key = -task_id
+    return (rank, time_key, id_key, 0 if source == "queue" else 1)
 
 
 def _type_names(types: tuple[str, ...]) -> str:
@@ -194,9 +249,9 @@ async def list_tasks(
 ) -> dict:
     """分页查询任务列表，可按状态 / 类型筛选。
 
-    排序：**已暂停的排最前**（等着用户点「继续」或「取消」，不该被新任务挤到后面），
-    同组内仍按 id 倒序（最新在前）。与前端 `compareUnifiedTasks` 同一口径——前端把
-    队列任务与采集任务合并后才分页，两侧顺序一致才不会来回跳。
+    排序：**运行中排最前，其次是待排队任务（按创建时间正序，即先入队先展示）**，
+    再次是已暂停任务，其余终态按创建时间倒序。同一时间用 id 稳定兜底；
+    与前端 `compareUnifiedTasks` 保持同一口径。
 
     性能：分页只取「除 result 外的所有列」，再按 8KB 前缀单独查 result——避免把
     单条 2.9MB 的重型结果整列读出来（历史数据 200 行会到 30MB/次，前端还每 5 秒
@@ -214,10 +269,7 @@ async def list_tasks(
         await db.execute(
             select(*_LIGHT_COLUMNS)
             .where(*conditions)
-            .order_by(
-                case((TaskQueue.status == "paused", 0), else_=1),
-                TaskQueue.id.desc(),
-            )
+            .order_by(*_task_order_by(TaskQueue.status, TaskQueue.created_at, TaskQueue.id))
             .offset((page - 1) * size)
             .limit(size)
         )
@@ -258,8 +310,9 @@ async def list_unified_tasks(
     这里把两表合并排序后切页：各自最多取前 ``page * size`` 条（有界，不整表
     load），合并后再切出当前页，跨表分页精确。
 
-    **排序**：``paused`` 优先，其后 ``created_at`` 倒序（同前端
-    ``compareUnifiedTasks`` 口径）；同时间用 id 倒序兜底保证翻页顺序稳定。
+    **排序**：``running`` 最前，随后 ``pending`` 按 ``created_at`` 正序（排队先后），
+    再次 ``paused``，其余终态按 ``created_at`` 倒序；同时间用 id 兜底保证
+    翻页顺序稳定（同前端 ``compareUnifiedTasks`` 口径）。
 
     **筛选**：
     - ``status``：空=全部；``success`` 同时匹配采集任务的 ``completed``
@@ -301,38 +354,26 @@ async def list_unified_tasks(
         )
         scraper_rows = await _fetch_unified_scraper_rows(db, scraper_conditions, window)
 
-    # 两表各自已按「paused 优先, created_at desc, id desc」取出前 window 条；
+    # 两表各自已按运行中优先、排队中正序、其他倒序取出前 window 条；
     # 合并排序后切出当前页（同时间戳时队列条目在前，稳定且可复现）。
-    records: list[tuple[bool, datetime, int, str, Any]] = []
+    records: list[tuple[str, Any]] = []
     for row in queue_rows:
-        records.append(
-            (
-                row.status == "paused",
-                _created_at_or_min(row.created_at),
-                row.id,
-                "queue",
-                row,
-            )
-        )
+        records.append(("queue", row))
     for row in scraper_rows:
-        records.append(
-            (
-                row.status == "paused",
-                _created_at_or_min(row.created_at),
-                row.id,
-                "scraper",
-                row,
-            )
+        records.append(("scraper", row))
+    records.sort(
+        key=lambda rec: _task_sort_key(
+            rec[1].status, rec[1].created_at, rec[1].id, rec[0]
         )
-    records.sort(key=lambda rec: (rec[0], rec[1], rec[2]), reverse=True)
+    )
     start = (page - 1) * size
     page_records = records[start : start + size]
 
     # 只对当前页的队列行解析 result（历史空摘要才回退 result 前缀），不在窗口期读大字段
-    page_queue_rows = [rec[4] for rec in page_records if rec[3] == "queue"]
+    page_queue_rows = [rec[1] for rec in page_records if rec[0] == "queue"]
     fallback = await _resolve_result_summaries(db, page_queue_rows)
     items: list[UnifiedQueueTaskOut | UnifiedScraperTaskOut] = []
-    for _, _, _, source, row in page_records:
+    for source, row in page_records:
         if source == "queue":
             payload = dict(row._mapping)
             result = payload.get("result_summary")

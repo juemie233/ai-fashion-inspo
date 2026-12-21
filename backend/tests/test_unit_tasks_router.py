@@ -301,11 +301,11 @@ def test_light_columns_expose_claimed_by_without_large_json():
 
 
 async def test_unified_handler_direct_call_paginates_and_filters():
-    """统一列表直接调用：items 带 source、paused 优先、空 type 等价全部、全局标记正确。"""
+    """统一列表直接调用：items 带 source、pending 优先于 paused、空 type 等价全部、全局标记正确。"""
     from app.models.scraper import ScraperTask
 
     paused_id = await _task("batch_analyze", "paused")
-    await _task("batch_analyze", "pending")
+    pending_id = await _task("batch_analyze", "pending")
     async with async_session() as db:
         db.add(ScraperTask(platform="douyin", status="failed"))
         await db.commit()
@@ -325,8 +325,10 @@ async def test_unified_handler_direct_call_paginates_and_filters():
     assert page["page"] == 1 and page["size"] == 2
     assert len(page["items"]) == 2
     assert page["items"][0].source == "queue"
-    assert page["items"][0].id == paused_id
-    assert page["items"][0].status == "paused"
+    assert page["items"][0].id == pending_id
+    assert page["items"][0].status == "pending"
+    assert page["items"][1].id == paused_id
+    assert page["items"][1].status == "paused"
     assert page["has_active"] is True  # pending 队列任务
     assert page["has_failed_scraper"] is True
 

@@ -33,19 +33,34 @@ export interface QueueTask {
 }
 
 /**
- * 任务列表排序：**已暂停的排最前**，其余按创建时间倒序（最新在前）。
+ * 任务列表排序：运行中 → 排队中（created_at 正序，先入队先展示）→ 已暂停 →
+ * 其余终态（后三者按 created_at 倒序，最新在前）。
  *
- * 为什么暂停优先：暂停任务是需要用户处理的（点「继续」或「取消」），把它留在
- * 「等你去点」的位置最顺手；否则它会被源源不断的新任务一层层压到后面。
- * 与后端 `/api/tasks` 的排序口径一致（`ORDER BY status='paused' 优先, id DESC`），
- * 双端一致才不会出现「翻页时顺序跳变」。
+ * 与后端 `/api/tasks` 与 `/api/tasks/unified` 的排序口径一致；双端一致才不会
+ * 出现「翻页时顺序跳变」。同时间用 id 兜底，队列条目优先于采集任务。
  *
  * 纯函数：入参是已归一化的任务，可在 vitest 里直接断言，无需 mock HTTP。
  */
 export function compareUnifiedTasks(a: UnifiedTask, b: UnifiedTask): number {
-  const pausedDiff = Number(b.status === 'paused') - Number(a.status === 'paused')
-  if (pausedDiff !== 0) return pausedDiff
-  return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  const rank = (status: string): number => {
+    if (status === 'running') return 0
+    if (status === 'pending') return 1
+    if (status === 'paused') return 2
+    return 3
+  }
+  const rankDiff = rank(a.status) - rank(b.status)
+  if (rankDiff !== 0) return rankDiff
+  const ta = new Date(a.created_at).getTime() || 0
+  const tb = new Date(b.created_at).getTime() || 0
+  if (a.status === 'pending') {
+    if (ta !== tb) return ta - tb
+    if (a.id !== b.id) return a.id - b.id
+  } else {
+    if (ta !== tb) return tb - ta
+    if (a.id !== b.id) return b.id - a.id
+  }
+  if (a.source !== b.source) return a.source === 'queue' ? -1 : 1
+  return 0
 }
 
 /** 支持「运行中暂停 / 已暂停恢复」的任务类型（与后端 _PAUSABLE_RUNNING_TYPES 对齐）：

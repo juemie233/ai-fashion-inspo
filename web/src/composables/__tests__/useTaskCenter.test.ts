@@ -293,6 +293,46 @@ describe('useTaskCenter 统一列表归一化与排序', () => {
     expect(scraper.title).toContain('小红书')
   })
 
+  it('运行中优先、排队中按创建时间正序、暂停/终态倒序展示', async () => {
+    mocks.get.mockResolvedValue(
+      unifiedResponse(
+        [
+          queueRaw({
+            id: 1,
+            status: 'success',
+            created_at: '2026-01-02T00:00:00Z',
+          }),
+          queueRaw({
+            id: 2,
+            status: 'pending',
+            created_at: '2026-01-02T00:00:00Z',
+          }),
+          queueRaw({
+            id: 3,
+            status: 'running',
+            created_at: '2026-01-01T00:00:00Z',
+          }),
+          queueRaw({
+            id: 4,
+            status: 'paused',
+            created_at: '2026-01-03T00:00:00Z',
+          }),
+          queueRaw({
+            id: 5,
+            status: 'pending',
+            created_at: '2026-01-01T00:00:00Z',
+          }),
+        ],
+        { total: 5 },
+      ),
+    )
+
+    const tc = makeTaskCenter()
+    await tc.loadTasks()
+
+    expect(tc.tasks.value.map((t) => t.id)).toEqual([3, 5, 2, 4, 1])
+  })
+
   it('total 使用服务端 total（不按当前页长度计算）', async () => {
     mocks.get.mockResolvedValue(unifiedResponse([queueRaw()], { total: 123 }))
     const tc = makeTaskCenter()
