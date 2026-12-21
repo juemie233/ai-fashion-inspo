@@ -12,7 +12,7 @@
  * 背后铺一层放大模糊的同款封面兜底，比例不一致时也不会露出两块纯黑。
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { StyleSheet, TouchableOpacity, View, type StyleProp, type ViewStyle } from 'react-native'
 import { Image } from 'expo-image'
 import { useVideoPlayer, VideoView } from 'expo-video'
@@ -41,6 +41,8 @@ export default function VideoPlayer({ uri, posterUri, style }: Props) {
   const styles = useStyles(makeStyles)
   /** 是否已开始播放（用于隐藏封面与播放按钮） */
   const [started, setStarted] = useState(false)
+  /** 是否正在播放（右上角常驻按钮的图标/读屏文案；原生控制条不稳定的机型也总能暂停） */
+  const [playing, setPlaying] = useState(false)
   /** 容器比例 = 封面帧比例（P0-9）：首帧用 3:4 兜底，封面加载完按真实比例修正 */
   const { ratio, onLoad } = useAspectRatio(posterUri, DEFAULT_RATIO)
 
@@ -49,9 +51,44 @@ export default function VideoPlayer({ uri, posterUri, style }: Props) {
     p.loop = true
   })
 
+  // 换视频（如详情面板切到另一条视频）时回到封面态
+  useEffect(() => {
+    setStarted(false)
+    setPlaying(false)
+  }, [uri])
+
+  // 跟随播放器真实播放状态（原生控制条/暂停恢复/播完都会同步；测试替身无 addListener 时跳过）
+  useEffect(() => {
+    const p = player as unknown as {
+      addListener?: (
+        event: string,
+        cb: (payload: { isPlaying?: boolean }) => void,
+      ) => { remove?: () => void } | undefined
+    }
+    if (typeof p.addListener !== 'function') return
+    const sub = p.addListener('playingChange', (payload) => {
+      if (typeof payload?.isPlaying === 'boolean') setPlaying(payload.isPlaying)
+    })
+    return () => {
+      sub?.remove?.()
+    }
+  }, [player])
+
   const handlePlay = () => {
     setStarted(true)
+    setPlaying(true)
     player.play()
+  }
+
+  /** 播放/暂停切换（常驻按钮，避免依赖机型上不一定出现的原生控制条） */
+  const handleToggle = () => {
+    if (playing) {
+      player.pause()
+      setPlaying(false)
+    } else {
+      player.play()
+      setPlaying(true)
+    }
   }
 
   return (
@@ -109,6 +146,24 @@ export default function VideoPlayer({ uri, posterUri, style }: Props) {
           </View>
         </TouchableOpacity>
       ) : null}
+
+      {/* 播放后常驻的播放/暂停按钮（右上角）：不依赖原生控制条是否弹出 */}
+      {started ? (
+        <TouchableOpacity
+          testID="video-toggle"
+          style={styles.toggleBtn}
+          activeOpacity={0.85}
+          onPress={handleToggle}
+          accessibilityRole="button"
+          accessibilityLabel={playing ? '暂停视频' : '播放视频'}
+        >
+          <Icon
+            name={playing ? 'pause' : 'play'}
+            size={theme.icon.md}
+            color={theme.color.textOnMedia}
+          />
+        </TouchableOpacity>
+      ) : null}
     </View>
   )
 }
@@ -143,5 +198,16 @@ const makeStyles = (t: Theme) =>
       paddingVertical: 2,
       borderRadius: t.radius.badge,
       backgroundColor: t.color.scrim,
+    },
+    toggleBtn: {
+      position: 'absolute',
+      top: t.space.sm,
+      right: t.space.sm,
+      width: 40,
+      height: 40,
+      borderRadius: t.radius.pill,
+      backgroundColor: t.color.scrim,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
   })

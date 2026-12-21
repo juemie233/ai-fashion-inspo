@@ -76,6 +76,30 @@ describe('VideoPlayer', () => {
     expect(findBareText(utils.toJSON())).toEqual([])
   })
 
+  it('视频播放后可暂停/恢复：右上角常驻按钮切换 play/pause 并更新读屏文案', () => {
+    const play = jest.fn()
+    const pause = jest.fn()
+    ;(useVideoPlayer as unknown as jest.Mock).mockReturnValue({ play, pause })
+
+    render(<VideoPlayer uri="http://h:18888/api/files/clip.mp4" posterUri="http://h/t.jpg" />)
+
+    // 未开始时只有封面上的大播放按钮
+    expect(screen.queryByTestId('video-toggle')).toBeNull()
+    fireEvent.press(screen.getByTestId('video-poster'))
+    expect(play).toHaveBeenCalledTimes(1)
+
+    // 播放中：右上角是「暂停视频」
+    expect(screen.getByLabelText('暂停视频')).toBeTruthy()
+    fireEvent.press(screen.getByTestId('video-toggle'))
+    expect(pause).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('播放视频')).toBeTruthy()
+
+    // 再点恢复播放
+    fireEvent.press(screen.getByTestId('video-toggle'))
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('暂停视频')).toBeTruthy()
+  })
+
   it('没有封面帧时也能渲染并播放', () => {
     const play = jest.fn()
     ;(useVideoPlayer as unknown as jest.Mock).mockReturnValue({ play, pause: jest.fn() })
