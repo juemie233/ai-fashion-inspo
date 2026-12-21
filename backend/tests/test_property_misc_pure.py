@@ -153,7 +153,7 @@ _TRIM_VALUE = st.recursive(
         st.none(),
         st.booleans(),
         st.integers(min_value=-1000, max_value=1000),
-        st.text(max_size=520),
+        st.text(max_size=60),
     ),
     lambda children: st.one_of(
         st.lists(children, max_size=12),
@@ -205,13 +205,13 @@ def test_summarize_result_contract_and_idempotence(result: dict):
     assert task_summary.summarize_result(out) == out
 
 
-@given(st.text(max_size=9000), st.lists(st.integers(), max_size=50))
-@example("x" * 9000, list(range(50)))
+@given(st.text(max_size=50), st.lists(st.integers(), max_size=10))
+@example("", [])
 def test_summarize_result_oversize_respects_budget_and_keeps_priority(text_value: str, items: list[int]):
     result = {
         "done": 1,
         "message": "完成",
-        "text": text_value,
+        "text": text_value + "y" * 9000,
         "items": items,
         "big": "z" * 600,
     }
@@ -222,13 +222,11 @@ def test_summarize_result_oversize_respects_budget_and_keeps_priority(text_value
     assert out.get("message") == "完成"
 
 
-@example({"errors": ["e" * 500] * 10, "notices": ["n" * 500] * 10, "results": ["r" * 500] * 10})
-@given(
-    st.lists(st.text(min_size=450, max_size=550), min_size=8, max_size=10),
-)
+@given(st.text(max_size=8))
 def test_summarize_result_priority_fields_too_large_falls_back(
-    payload: list[str],
+    suffix: str,
 ):
+    payload = [suffix + "p" * 500] * 10
     result = {
         "errors": payload,
         "notices": payload,

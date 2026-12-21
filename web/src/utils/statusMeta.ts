@@ -30,6 +30,11 @@ const QUALITY_STATUS_META: Record<string, StatusMeta> = {
   },
 }
 
+/** 只在自有属性中查表：避免 `__proto__`/`constructor` 等键命中原型链成员 */
+function ownMeta(table: Record<string, StatusMeta>, key: string): StatusMeta | undefined {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined
+}
+
 /** AI 生成标记 */
 export function aiStatusMeta(isAi: boolean, sourceType?: string | null): StatusMeta | null {
   if (!isAi) return null
@@ -74,7 +79,7 @@ const TRASH_REASON_META: Record<string, StatusMeta> = {
 
 export function trashReasonMeta(reason: string | null | undefined): StatusMeta {
   return (
-    TRASH_REASON_META[reason || ''] || {
+    ownMeta(TRASH_REASON_META, reason || '') || {
       label: reason || '未知',
       color: 'gray',
       bg: STATUS_BG.neutral,
@@ -84,7 +89,7 @@ export function trashReasonMeta(reason: string | null | undefined): StatusMeta {
 
 export function qualityStatusMeta(status: string | null | undefined): StatusMeta {
   return (
-    QUALITY_STATUS_META[status || ''] || {
+    ownMeta(QUALITY_STATUS_META, status || '') || {
       label: status || '未知',
       color: 'gray',
       bg: STATUS_BG.neutral,
