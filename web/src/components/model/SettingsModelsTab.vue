@@ -141,12 +141,12 @@ async function clearConfig(name: string) {
   }
 }
 
-/** 清除 Prompt 覆盖：确认后 DELETE /ai/prompt?model=，回退默认 Prompt */
+/** 解除提示词绑定：确认后 DELETE /ai/prompt?model=，回退系统默认 Prompt */
 function confirmClearPrompt(record: ModelConfigOverviewItem) {
   if (!record.has_prompt || busyKey.value) return
   Modal.confirm({
-    title: '清除 Prompt 覆盖',
-    content: `将删除模型「${record.name}」的自定义 Prompt，回退到全局默认 Prompt。${unsavedWarning()}确定继续？`,
+    title: '解除提示词绑定',
+    content: `将解除模型「${record.name}」当前绑定的命名提示词，回退到只读系统默认 Prompt；提示词库模板不会被删除。${unsavedWarning()}确定继续？`,
     okText: '确认清除',
     cancelText: '取消',
     onOk: () => clearPrompt(record.name),
@@ -158,10 +158,10 @@ async function clearPrompt(name: string) {
   busyKey.value = `prompt:${name}`
   try {
     const data = await api.resetPrompt(name)
-    Message.success(`${data.message || '已清除自定义 Prompt'}；已回退到全局默认 Prompt`)
+    Message.success(data.message || '已恢复系统默认提示词')
     emit('changed', { model: name, kind: 'prompt' })
   } catch (e) {
-    Message.error(getApiErrorMessage(e, '清除 Prompt 覆盖失败'))
+    Message.error(getApiErrorMessage(e, '解除提示词绑定失败'))
   } finally {
     busyKey.value = ''
   }
@@ -347,7 +347,7 @@ async function doCopy(source: string, destination: string) {
                   :loading="busyKey === `prompt:${record.name}`"
                   :disabled="!record.has_prompt || !!busyKey"
                   @click="confirmClearPrompt(record)"
-                  >清除 Prompt 覆盖</a-button
+                  >解除提示词绑定</a-button
                 >
               </a-space>
             </template>

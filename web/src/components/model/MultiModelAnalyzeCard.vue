@@ -50,7 +50,7 @@ async function loadOptions() {
     modelOptions.value = modelsRes.models.filter((m) => !m.is_embedding).map((m) => m.name)
     activeModel.value = promptsRes.model || modelsRes.active_model
     promptOptions.value = promptsRes.options
-    // 默认勾选当前默认视觉模型 + 当前默认提示词
+    // 默认勾选当前默认视觉模型 + 当前模型提示词
     if (activeModel.value && modelOptions.value.includes(activeModel.value)) {
       selectedModels.value = [activeModel.value]
     }
@@ -101,7 +101,7 @@ onMounted(loadOptions)
             v-model="selectedPromptIds"
             :options="promptOptions.map((o) => ({ label: o.label, value: o.id }))"
             multiple
-            placeholder="勾选要对比的 Prompt 版本（可多选，含当前默认提示词）"
+            placeholder="勾选要对比的提示词（可多选，来自全局提示词库）"
             size="small"
             style="flex: 1; min-width: 260px"
             :max-tag-count="3"
@@ -116,7 +116,7 @@ onMounted(loadOptions)
           <span class="form-label">结果去向</span>
           <span class="form-tip">
             仅写入分析历史，不修改素材标签（也不会自动删除图片）；可在下方历史中对比后手动「应用到素材」。
-            不选模型 / 提示词时使用当前默认模型与默认提示词。
+            不选模型 / 提示词时使用当前默认模型与当前模型提示词。
           </span>
         </div>
         <div class="form-row submit-row">

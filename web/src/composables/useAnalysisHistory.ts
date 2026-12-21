@@ -40,6 +40,7 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
   const historyFilter = ref<string | null>(null)
   const historyModelFilter = ref<string | null>(null)
   const historyPromptFilter = ref<string | null>(null)
+  const historyPromptNameFilter = ref<string | null>(null)
   const historySearchId = ref('')
   const historyStartDate = ref<number | null>(null)
   const historyEndDate = ref<number | null>(null)
@@ -49,6 +50,8 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
   const historyModelNames = ref<string[]>([])
   /** 历史中出现过的提示词版本（内容哈希 + 记录数），供筛选下拉 */
   const historyPromptVersions = ref<Array<{ prompt_version: string; count: number }>>([])
+  /** 历史中出现过的提示词名称（当时名称快照 + 记录数），供筛选下拉 */
+  const historyPromptNames = ref<Array<{ prompt_name: string; count: number }>>([])
   const clearingFailed = ref(false)
   const retryingAll = ref(false)
 
@@ -76,6 +79,7 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
     const params: Record<string, string> = {}
     if (historyFilter.value) params.status = historyFilter.value
     if (historyModelFilter.value) params.model_name = historyModelFilter.value
+    if (historyPromptNameFilter.value) params.prompt_name = historyPromptNameFilter.value
     if (historyPromptFilter.value) params.prompt_version = historyPromptFilter.value
     if (historySearchId.value.trim()) params.inspiration_id = historySearchId.value.trim()
     if (historyStartDate.value) params.start_date = toStartIso(historyStartDate.value)
@@ -165,6 +169,13 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
     loadHistory()
   }
 
+  /** 按提示词名称（当时名称快照）筛选 */
+  function filterByPromptName(name: string | null) {
+    historyPromptNameFilter.value = name
+    resetPagingAndSelection()
+    loadHistory()
+  }
+
   /** 按素材 ID 搜索 */
   function searchById() {
     resetPagingAndSelection()
@@ -233,6 +244,18 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
     }
   }
 
+  /** 加载历史提示词名称下拉选项 */
+  async function loadPromptNames() {
+    try {
+      const { data } = await apiClient.get<{
+        names: Array<{ prompt_name: string; count: number }>
+      }>('/ai/history/prompt-names')
+      historyPromptNames.value = data.names
+    } catch {
+      /* 静默 */
+    }
+  }
+
   /**
    * 刷新历史筛选的模型/提示词下拉选项（任务完成/历史刷新时调用）。
    *
@@ -243,7 +266,7 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
     const now = Date.now()
     if (!force && now - lastOptionsRefreshAt < OPTIONS_REFRESH_MIN_MS) return
     lastOptionsRefreshAt = now
-    await Promise.all([loadModelNames(), loadPromptVersions()])
+    await Promise.all([loadModelNames(), loadPromptVersions(), loadPromptNames()])
   }
 
   /** 把某条分析记录提取的标签应用到素材（覆盖 AI 标签，保留手动标签） */
@@ -430,6 +453,7 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
     historyFilter,
     historyModelFilter,
     historyPromptFilter,
+    historyPromptNameFilter,
     historySearchId,
     historyStartDate,
     historyEndDate,
@@ -438,18 +462,21 @@ export function useAnalysisHistory(options: UseAnalysisHistoryOptions = {}) {
     selectedHistoryIds,
     historyModelNames,
     historyPromptVersions,
+    historyPromptNames,
     clearingFailed,
     retryingAll,
     loadHistory,
     filterHistory,
     filterByModel,
     filterByPrompt,
+    filterByPromptName,
     searchById,
     filterByDate,
     sortByTime,
     exportHistoryCsv,
     loadModelNames,
     loadPromptVersions,
+    loadPromptNames,
     refreshFilterOptions,
     applyLogToMaterial,
     toggleSelectHistory,

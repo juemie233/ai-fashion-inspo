@@ -43,11 +43,14 @@ from app.services.ai_tag_saver import (
     save_tags,
 )
 from app.services.model_config import get_model_config
-from app.services.model_prompt import get_model_prompt
+from app.services.model_prompt import get_model_prompt, resolve_prompt_metadata
 from app.services.tag_service import get_or_create_tag
 
 
 _ANALYSIS_TASK_ID: ContextVar[int | None] = ContextVar("analysis_task_id", default=None)
+_ANALYSIS_PROMPT_META: ContextVar[tuple[int | None, str | None] | None] = ContextVar(
+    "analysis_prompt_meta", default=None
+)
 
 
 def set_analysis_task_id(task_id: int | None) -> Token[int | None]:
@@ -69,6 +72,29 @@ def reset_analysis_task_id(token: Token[int | None]) -> None:
 def get_analysis_task_id() -> int | None:
     """读取当前分析上下文的任务 id；未设置时返回 None。"""
     return _ANALYSIS_TASK_ID.get()
+
+
+def set_analysis_prompt_metadata(
+    prompt_id: int | None, prompt_name: str | None
+) -> Token[tuple[int | None, str | None] | None]:
+    """设置当前协程上下文的分析提示词快照（模板 id / 名称），供日志写入使用。
+
+    组合分析在 gather 前按组合设置一次，子协程继承；直接调用分析函数时保持 None，
+    由分析器按提示词文本与模型当前绑定实时反查。
+    """
+    return _ANALYSIS_PROMPT_META.set((prompt_id, prompt_name))
+
+
+def reset_analysis_prompt_metadata(
+    token: Token[tuple[int | None, str | None] | None],
+) -> None:
+    """恢复进入分析上下文前的提示词快照。"""
+    _ANALYSIS_PROMPT_META.reset(token)
+
+
+def get_analysis_prompt_metadata() -> tuple[int | None, str | None] | None:
+    """读取当前协程上下文的分析提示词快照；未设置时返回 None。"""
+    return _ANALYSIS_PROMPT_META.get()
 
 
 @dataclass(frozen=True)
@@ -99,6 +125,8 @@ async def write_unavailable_log(
     model_name: str | None = None,
     prompt: str | None = None,
     apply_tags: bool = True,
+    prompt_id: int | None = None,
+    prompt_name: str | None = None,
 ) -> bool:
     """写入「分析源不可用」的失败日志（视频抽帧失败 / 素材已删除）。
 
@@ -114,6 +142,8 @@ async def write_unavailable_log(
         prompt: 本次分析所用 Prompt 文本（写 prompt_version，供重试恢复上下文）；
             缺省写空版本。
         apply_tags: 本次分析是否会合并标签（组合分析 False 时不能算「已分析」）。
+        prompt_id / prompt_name: 本次实际使用的提示词模板 id 与名称快照；
+            缺省时按 prompt 文本与模型当前绑定反查（找不到则为 NULL）。
 
     Returns:
         日志是否成功写入（失败不抛异常，由调用方计入 failed_items）。
@@ -122,6 +152,14 @@ async def write_unavailable_log(
 
     normalized_error = (error or "").strip() or "分析源不可用（未记录具体原因）"
     used_model = model_name or settings.ollama_vision_model
+    if prompt_id is None and prompt_name is None and prompt:
+        context_meta = get_analysis_prompt_metadata()
+        if context_meta is not None:
+            prompt_id, prompt_name = context_meta
+        else:
+            meta = resolve_prompt_metadata(used_model, prompt)
+            prompt_id = meta.get("prompt_id")
+            prompt_name = meta.get("prompt_name")
     try:
         async with async_session() as db:
             db.add(
@@ -131,6 +169,8 @@ async def write_unavailable_log(
                     model_name=used_model,
                     model_version=used_model,
                     prompt_version=_prompt_version(prompt) if prompt else "",
+                    prompt_id=prompt_id,
+                    prompt_name=prompt_name,
                     processing_time_ms=0,
                     error=normalized_error,
                     apply_tags=apply_tags,
@@ -431,6 +471,8 @@ async def _write_analysis_log(
     model_name: str | None = None,
     apply_tags: bool = True,
     frame_details: dict[str, Any] | None = None,
+    prompt_id: int | None = None,
+    prompt_name: str | None = None,
 ) -> bool:
     """记录分析日志与标签快照（同一会话写入，失败时回滚，避免脏会话）。
 
@@ -438,6 +480,8 @@ async def _write_analysis_log(
         model_name: 本次分析所用模型名，缺省回退到全局默认视觉模型
         apply_tags: 本次分析是否合并素材标签（组合分析 False 时日志不计入「已分析」）
         frame_details: 视频帧级分析快照（每帧时间戳/标签/置信度/成败），图片日志留空
+        prompt_id / prompt_name: 本次实际使用的提示词模板 id 与名称快照；
+            缺省时按 prompt 文本与模型当前绑定反查。
 
     返回:
         True 表示日志已成功提交；False 表示写入失败（已回滚，调用方须把结果视为
@@ -458,11 +502,21 @@ async def _write_analysis_log(
 
     try:
         used_model = model_name or settings.ollama_vision_model
+        if prompt_id is None and prompt_name is None and prompt:
+            context_meta = get_analysis_prompt_metadata()
+            if context_meta is not None:
+                prompt_id, prompt_name = context_meta
+            else:
+                meta = resolve_prompt_metadata(used_model, prompt)
+                prompt_id = meta.get("prompt_id")
+                prompt_name = meta.get("prompt_name")
         log_entry = AIAnalysisLog(
             inspiration_id=inspiration_id,
             task_id=get_analysis_task_id(),
             model_name=used_model,
             prompt_version=_prompt_version(prompt) if prompt else "",
+            prompt_id=prompt_id,
+            prompt_name=prompt_name,
             model_version=used_model,
             raw_response=raw_response,
             frame_details=(
@@ -565,6 +619,8 @@ async def analyze_image_detail(
     model_name: str | None = None,
     prompt: str | None = None,
     apply_tags: bool = True,
+    prompt_id: int | None = None,
+    prompt_name: str | None = None,
 ) -> AnalysisOutcome:
     """分析单张图片：调用视觉模型并保存提取的标签。
 
@@ -576,6 +632,8 @@ async def analyze_image_detail(
         prompt: 分析 Prompt 文本（缺省用该模型当前配置的 Prompt）
         apply_tags: 是否把标签合并到素材；False 时只写分析日志与标签快照，
             素材的正式标签（inspiration_tags）与主色调字段保持不变
+        prompt_id / prompt_name: 本次实际使用的提示词模板 id 与名称快照；
+            缺省时按 prompt 文本与模型当前绑定反查
 
     返回:
         :class:`AnalysisOutcome`：``success`` 为真表示分析成功（含模型判定「无穿搭内容」
@@ -600,6 +658,14 @@ async def analyze_image_detail(
         # 不再写入 sha256("") 的假版本。
         model_cfg = get_model_config(used_model)
         used_prompt = prompt or get_model_prompt(used_model)
+        if prompt_id is None and prompt_name is None:
+            context_meta = get_analysis_prompt_metadata()
+            if context_meta is not None:
+                prompt_id, prompt_name = context_meta
+            else:
+                prompt_meta = resolve_prompt_metadata(used_model, used_prompt)
+                prompt_id = prompt_meta.get("prompt_id")
+                prompt_name = prompt_meta.get("prompt_name")
 
         image_data, file_size_mb = await _read_image_base64(file_path)
 
@@ -703,6 +769,8 @@ async def analyze_image_detail(
                 extracted_tags,
                 model_name=used_model,
                 apply_tags=apply_tags,
+                prompt_id=prompt_id,
+                prompt_name=prompt_name,
             )
             if not logged:
                 # 日志写入失败：即使标签已提交也不能算成功（素材会被当成已分析
@@ -729,6 +797,8 @@ async def analyze_image(
     model_name: str | None = None,
     prompt: str | None = None,
     apply_tags: bool = True,
+    prompt_id: int | None = None,
+    prompt_name: str | None = None,
 ) -> bool:
     """分析单张图片，返回是否成功（保留既有布尔契约）。
 
@@ -742,6 +812,8 @@ async def analyze_image(
         model_name=model_name,
         prompt=prompt,
         apply_tags=apply_tags,
+        prompt_id=prompt_id,
+        prompt_name=prompt_name,
     )
     return bool(outcome)
 
@@ -1024,6 +1096,8 @@ async def analyze_video_detail(
     model_name: str | None = None,
     prompt: str | None = None,
     apply_tags: bool = True,
+    prompt_id: int | None = None,
+    prompt_name: str | None = None,
 ) -> AnalysisOutcome:
     """多帧融合分析视频素材：逐帧调用视觉模型，标签按帧支持率加权融合后一次性落库。
 
@@ -1050,6 +1124,8 @@ async def analyze_video_detail(
         model_name: 视觉模型名（缺省用全局默认，多模型组合分析时传入）
         prompt: 分析 Prompt 文本（缺省用该模型当前配置的 Prompt）
         apply_tags: 是否把融合标签写入素材；False 时只写日志与快照
+        prompt_id / prompt_name: 本次实际使用的提示词模板 id 与名称快照；
+            缺省时按 prompt 文本与模型当前绑定反查
 
     返回:
         :class:`AnalysisOutcome`：至少一帧解析成功即 ``success``；``empty_payload`` 表示
@@ -1060,6 +1136,14 @@ async def analyze_video_detail(
     """
     used_model = model_name or settings.ollama_vision_model
     used_prompt = prompt or get_model_prompt(used_model)
+    if prompt_id is None and prompt_name is None:
+        context_meta = get_analysis_prompt_metadata()
+        if context_meta is not None:
+            prompt_id, prompt_name = context_meta
+        else:
+            prompt_meta = resolve_prompt_metadata(used_model, used_prompt)
+            prompt_id = prompt_meta.get("prompt_id")
+            prompt_name = prompt_meta.get("prompt_name")
     video_prompt = _video_prompt_with_suffix(used_prompt)
     if not frame_paths:
         message = "视频无可用关键帧"
@@ -1070,6 +1154,8 @@ async def analyze_video_detail(
             model_name=used_model,
             prompt=used_prompt,
             apply_tags=apply_tags,
+            prompt_id=prompt_id,
+            prompt_name=prompt_name,
         )
         return AnalysisOutcome(success=False, error=message)
 
@@ -1322,6 +1408,8 @@ async def analyze_video_detail(
             model_name=used_model,
             apply_tags=apply_tags,
             frame_details=video_frame_snapshot,
+            prompt_id=prompt_id,
+            prompt_name=prompt_name,
         )
         if not logged:
             success = False
@@ -1346,6 +1434,8 @@ async def analyze_video(
     model_name: str | None = None,
     prompt: str | None = None,
     apply_tags: bool = True,
+    prompt_id: int | None = None,
+    prompt_name: str | None = None,
 ) -> bool:
     """多帧融合分析视频，返回是否成功（保留既有布尔契约）。
 
@@ -1358,6 +1448,8 @@ async def analyze_video(
         model_name=model_name,
         prompt=prompt,
         apply_tags=apply_tags,
+        prompt_id=prompt_id,
+        prompt_name=prompt_name,
     )
     return bool(outcome)
 

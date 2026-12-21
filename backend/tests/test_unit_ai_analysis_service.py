@@ -836,15 +836,118 @@ async def test_analysis_comparison_needs_two_success_logs(client):
     assert result["tag_diff"] is None
 
 
-async def test_comparison_includes_prompt_text_for_current_and_versions(client, monkeypatch):
+async def test_analysis_log_records_prompt_id_and_name(client):
+    """分析日志写入实际使用的提示词模板 id 与名称快照（旧日志可为 NULL）。"""
+    from app.services import model_prompt
+    from app.services.ai_service import analyze as az
+
+    await _insp("plog1")
+    record = await model_prompt.create_prompt("日志模板", content="模板正文")
+    async with async_session() as db:
+        ok = await az._write_analysis_log(
+            db,
+            "plog1",
+            "模板正文",
+            '{"style": ["法式"]}',
+            None,
+            10,
+            [],
+            model_name="m",
+        )
+        assert ok is True
+
+    async with async_session() as db:
+        log = (
+            await db.execute(
+                select(AIAnalysisLog)
+                .where(AIAnalysisLog.inspiration_id == "plog1")
+                .order_by(AIAnalysisLog.id.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert log.prompt_id == record["id"]
+    assert log.prompt_name == "日志模板"
+    assert log.prompt_version == model_prompt.prompt_version("模板正文")
+
+
+async def test_analysis_log_uses_context_prompt_metadata(client):
+    """组合分析执行器通过 contextvar 传入模板 id/名称时，离线查库也能准确落库。"""
+    from app.services.ai_service import analyze as az
+
+    await _insp("plog2")
+    token = az.set_analysis_prompt_metadata(88, "组合模板")
+    try:
+        async with async_session() as db:
+            ok = await az._write_analysis_log(
+                db,
+                "plog2",
+                "任意上下文提示词",
+                '{"style": ["法式"]}',
+                None,
+                10,
+                [],
+                model_name="m",
+            )
+            assert ok is True
+    finally:
+        az.reset_analysis_prompt_metadata(token)
+    async with async_session() as db:
+        log = (
+            await db.execute(
+                select(AIAnalysisLog)
+                .where(AIAnalysisLog.inspiration_id == "plog2")
+                .order_by(AIAnalysisLog.id.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert log.prompt_id == 88
+    assert log.prompt_name == "组合模板"
+
+
+async def test_history_prompt_name_fields_and_filter(client):
+    """历史接口返回 prompt_id/prompt_name，并支持按名称筛选及名称下拉计数。"""
+    await _insp("pname1")
+    async with async_session() as db:
+        db.add(
+            AIAnalysisLog(
+                inspiration_id="pname1",
+                model_name="m",
+                log_type="analysis",
+                prompt_version="hash-a",
+                prompt_id=3,
+                prompt_name="模板 A",
+                raw_response='{"style": ["法式"]}',
+            )
+        )
+        await db.commit()
+
+    async with async_session() as db:
+        page = await svc.get_analysis_history(
+            db,
+            page=1,
+            size=10,
+            status=None,
+            model_name=None,
+            inspiration_id=None,
+            prompt_name="模板 A",
+        )
+        names = await svc.get_history_prompt_names(db)
+    assert page["total"] == 1
+    item = page["items"][0]
+    assert item["prompt_id"] == 3
+    assert item["prompt_name"] == "模板 A"
+    assert names == [{"prompt_name": "模板 A", "count": 1}]
+
+
+async def test_comparison_includes_prompt_text_for_current_and_versions(client):
     """对比接口按 prompt_version 还原提示词原文；找不到时返回 None，不冒充当前 Prompt。"""
     from app.services import model_prompt
     from app.services.model_prompt import prompt_version as pv
 
     current = "当前分析的提示词"
     old = "历史保存的提示词"
-    monkeypatch.setattr(model_prompt, "get_model_prompt", lambda _name: current)
-    monkeypatch.setattr(model_prompt, "get_prompt_versions", lambda _name: [{"prompt": old}])
+    await model_prompt.create_prompt("当前模板", content=current)
+    await model_prompt.create_prompt("历史模板", content=old)
 
     await _insp("cmpp")
     l1 = await _log("cmpp", model="m", prompt_hash=pv(current))

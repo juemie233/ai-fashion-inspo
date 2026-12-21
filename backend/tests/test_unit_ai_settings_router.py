@@ -8,10 +8,8 @@
   Ollama 离线降级、覆盖项/字段/Prompt 长度；
 - ``DELETE /api/ai/model-config?model=``：只清参数不动 Prompt、缺省 active、幂等、未知 404；
 - ``POST /api/ai/model-config/copy``：可用模型校验、同模型/缺参/无覆盖 400、整份覆盖复制；
-- ``GET/PUT/DELETE /api/ai/prompt?model=``：按模型读写、``is_custom``、内容 hash、
-  回退默认 Prompt、幂等；
-- Prompt 版本：按模型读写、最新在前、``save-version`` 保存当前生效 Prompt、
-  ``rollback`` 支持 ``model``；
+- ``GET/PUT/DELETE /api/ai/prompt?model=``：模型当前提示词绑定/恢复系统默认；
+- ``/api/ai/prompts`` 命名提示词模板 CRUD、隐藏内容快照与删除保护；
 - 人物简介 Prompt：保留原行为（非字符串/全空白 400、恢复默认）。
 """
 
@@ -27,7 +25,9 @@ from app.routers import ai_settings, ai_shared
 from app.schemas.ai_settings import (
     AIConfigUpdate,
     ModelConfigCopyRequest,
-    PromptRollbackRequest,
+    PromptBindRequest,
+    PromptCreateRequest,
+    PromptDuplicateRequest,
     PromptUpdateRequest,
 )
 from app.services import model_config, model_prompt
@@ -56,15 +56,13 @@ def _hash(text: str) -> str:
 def env(tmp_path, monkeypatch):
     """隔离所有运行时文件，固定全局默认与 Ollama 已安装模型列表。"""
     paths = {
-        "versions": tmp_path / "prompt_versions.json",
         "configs": tmp_path / "model_configs.json",
-        "prompts": tmp_path / "prompt_configs.json",
+        "library": tmp_path / "prompt_library.json",
     }
-    monkeypatch.setattr(ai_settings, "_prompt_versions_file", paths["versions"])
     monkeypatch.setattr(pbp, "_PROMPT_FILE", tmp_path / "person_bio_prompt.json")
     monkeypatch.setattr(model_config, "_CONFIG_FILE", paths["configs"])
     monkeypatch.setattr(model_config, "_cache", {"mtime": None, "data": None})
-    monkeypatch.setattr(model_prompt, "_PROMPT_FILE", paths["prompts"])
+    monkeypatch.setattr(model_prompt, "_LIBRARY_FILE", paths["library"])
     monkeypatch.setattr(model_prompt, "_cache", {"mtime": None, "data": None})
     for key, value in {
         "ollama_vision_model": _ACTIVE,
@@ -103,77 +101,57 @@ def _read_configs(env) -> dict:
 
 
 def _write_prompts(env, data: dict) -> None:
-    env["paths"]["prompts"].write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    """按模型绑定写入提示词库（测试用便捷入口；空汇总为默认 Prompt 不建记录）。"""
+    library = {
+        "version": 1,
+        "next_id": 1,
+        "prompts": [],
+        "revisions": [],
+        "bindings": {},
+    }
+    for model, content in data.items():
+        if not isinstance(content, str) or not content:
+            continue
+        prompt_id = library["next_id"]
+        library["next_id"] = prompt_id + 1
+        content_hash = model_prompt.prompt_version(content)
+        library["prompts"].append(
+            {
+                "id": prompt_id,
+                "name": f"测试提示词 #{prompt_id}",
+                "note": "",
+                "content": content,
+                "content_hash": content_hash,
+                "created_at": "2026-12-21T00:00:00Z",
+                "updated_at": "2026-12-21T00:00:00Z",
+            }
+        )
+        library["revisions"].append(
+            {
+                "prompt_id": prompt_id,
+                "name": f"测试提示词 #{prompt_id}",
+                "content": content,
+                "content_hash": content_hash,
+                "created_at": "2026-12-21T00:00:00Z",
+            }
+        )
+        library["bindings"][model] = prompt_id
+    model_prompt.atomic_write_json(env["paths"]["library"], library)
     model_prompt._cache["mtime"] = None
     model_prompt._cache["data"] = None
 
 
 def _read_prompts(env) -> dict:
-    path = env["paths"]["prompts"]
+    path = env["paths"]["library"]
     if not path.exists():
         return {}
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _write_versions(env, data) -> None:
-    env["paths"]["versions"].write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-
-
-def _read_versions(env):
-    path = env["paths"]["versions"]
-    if not path.exists():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-# ═══════════════════════════════════════════════════════════════
-#  Prompt 版本历史存储（路由层保留旧版平铺格式兼容）
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestPromptVersionsStorage:
-    def test_load_missing_file_returns_empty(self, env):
-        assert ai_settings._load_prompt_versions(_ACTIVE) == []
-
-    def test_load_model_isolated_versions(self, env):
-        versions = [{"prompt": "v1"}]
-        _write_versions(env, {_ACTIVE: versions, "other-model": [{"prompt": "o"}]})
-        assert ai_settings._load_prompt_versions(_ACTIVE) == versions
-        assert ai_settings._load_prompt_versions("other-model") == [{"prompt": "o"}]
-        assert ai_settings._load_prompt_versions("missing") == []
-
-    def test_load_legacy_flat_list(self, env):
-        """旧格式（顶层直接是列表）仍要读出来，不能让老用户的版本历史消失。"""
-        versions = [{"prompt": "old"}]
-        _write_versions(env, versions)
-        assert ai_settings._load_prompt_versions(_ACTIVE) == versions
-
-    def test_load_corrupt_file_returns_empty(self, env):
-        env["paths"]["versions"].write_text("{坏掉的", encoding="utf-8")
-        assert ai_settings._load_prompt_versions(_ACTIVE) == []
-
-    def test_save_keeps_only_last_50(self, env):
-        versions = [{"prompt": f"v{i}"} for i in range(60)]
-        ai_settings._save_prompt_versions(_ACTIVE, versions)
-
-        saved = _read_versions(env)
-        assert len(saved[_ACTIVE]) == 50
-        assert saved[_ACTIVE][0] == {"prompt": "v10"}  # 最早的 10 条被丢弃
-
-    def test_save_resets_non_dict_or_corrupt_file(self, env):
-        env["paths"]["versions"].write_text(json.dumps(["旧格式"]), encoding="utf-8")
-        ai_settings._save_prompt_versions(_ACTIVE, [{"prompt": "new"}])
-        assert _read_versions(env) == {_ACTIVE: [{"prompt": "new"}]}
-
-        env["paths"]["versions"].write_text("{坏", encoding="utf-8")
-        ai_settings._save_prompt_versions(_ACTIVE, [{"prompt": "new2"}])
-        assert _read_versions(env) == {_ACTIVE: [{"prompt": "new2"}]}
-
-    def test_save_keeps_other_models_versions(self, env):
-        _write_versions(env, {"other-model": [{"prompt": "o1"}]})
-        ai_settings._save_prompt_versions(_ACTIVE, [{"prompt": "a1"}])
-        saved = _read_versions(env)
-        assert saved == {"other-model": [{"prompt": "o1"}], _ACTIVE: [{"prompt": "a1"}]}
+    library = json.loads(path.read_text(encoding="utf-8"))
+    by_id = {item["id"]: item for item in library.get("prompts", [])}
+    return {
+        model: by_id[prompt_id]["content"]
+        for model, prompt_id in library.get("bindings", {}).items()
+        if prompt_id in by_id
+    }
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -388,7 +366,7 @@ class TestConfigPut:
 
 
 # ═══════════════════════════════════════════════════════════════
-#  按模型 Prompt：GET/PUT/DELETE
+#  按模型 Prompt：绑定 / 恢复系统默认
 # ═══════════════════════════════════════════════════════════════
 
 
@@ -398,96 +376,63 @@ class TestPromptEndpoints:
 
         assert result == {
             "prompt": _DEFAULT_PROMPT,
+            "default_prompt": _DEFAULT_PROMPT,
             "length": len(_DEFAULT_PROMPT),
             "model": _ACTIVE,
             "is_custom": False,
             "prompt_version": _hash(_DEFAULT_PROMPT),
             "default_prompt_version": _hash(_DEFAULT_PROMPT),
+            "prompt_id": None,
+            "prompt_name": "系统默认提示词",
         }
 
-    async def test_get_prompt_custom_model_isolated(self, env):
-        _write_prompts(env, {_OTHER: "自定义 Prompt"})
+    async def test_bind_prompt_and_custom_model_isolated(self, env):
+        record = await model_prompt.create_prompt("其他模型模板", content="自定义 Prompt")
+        result = await ai_settings.update_prompt(
+            PromptBindRequest(prompt_id=record["id"]), model=_OTHER
+        )
 
-        other = await ai_settings.get_prompt(model=_OTHER)
+        assert result["is_custom"] is True
+        assert result["prompt_id"] == record["id"]
+        assert result["prompt_name"] == "其他模型模板"
+        assert result["prompt"] == "自定义 Prompt"
+        assert _read_prompts(env) == {_OTHER: "自定义 Prompt"}
         active = await ai_settings.get_prompt(model=None)
-
-        assert other["prompt"] == "自定义 Prompt"
-        assert other["length"] == len("自定义 Prompt")
-        assert other["is_custom"] is True
-        assert other["prompt_version"] == _hash("自定义 Prompt")
-        assert other["default_prompt_version"] == _hash(_DEFAULT_PROMPT)
-        assert active["prompt"] == _DEFAULT_PROMPT
         assert active["is_custom"] is False
+        assert active["prompt"] == _DEFAULT_PROMPT
 
     async def test_get_prompt_unknown_model_404(self, env):
         with pytest.raises(HTTPException) as exc_info:
             await ai_settings.get_prompt(model="ghost")
         assert exc_info.value.status_code == 404
 
-    async def test_put_prompt_persists_and_returns_hash(self, env):
-        result = await ai_settings.update_prompt(PromptUpdateRequest(prompt="新 Prompt"), model=None)
-
-        assert result["model"] == _ACTIVE
-        assert result["is_custom"] is True
-        assert result["prompt_version"] == _hash("新 Prompt")
-        assert f"{len('新 Prompt')} 字符" in result["message"]
-        assert _read_prompts(env) == {_ACTIVE: "新 Prompt"}
-        assert (await ai_settings.get_prompt(model=None))["prompt"] == "新 Prompt"
-
-    async def test_put_prompt_explicit_model_keeps_active_untouched(self, env):
-        await ai_settings.update_prompt(PromptUpdateRequest(prompt="其他 Prompt"), model=_OTHER)
-
-        assert _read_prompts(env) == {_OTHER: "其他 Prompt"}
-        assert (await ai_settings.get_prompt(model=None))["is_custom"] is False
-
-    @pytest.mark.parametrize("prompt", ["", "   ", "\n\t"])
-    async def test_put_prompt_rejects_empty_or_blank(self, env, prompt):
+    async def test_bind_unknown_prompt_404(self, env):
         with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.update_prompt(PromptUpdateRequest(prompt=prompt), model=None)
-
-        assert exc_info.value.status_code == 400
-        assert "Prompt 不能为空" in exc_info.value.detail
-        assert not env["paths"]["prompts"].exists()
-
-    async def test_put_prompt_missing_field_is_400(self, env):
-        """body 缺 prompt 字段（默认空串）→ 400，保持旧接口语义。"""
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.update_prompt(PromptUpdateRequest(), model=None)
-        assert exc_info.value.status_code == 400
-
-    async def test_put_prompt_unknown_model_404(self, env):
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.update_prompt(
-                PromptUpdateRequest(prompt="x"), model="ghost"
-            )
+            await ai_settings.update_prompt(PromptBindRequest(prompt_id=999), model=None)
         assert exc_info.value.status_code == 404
-        assert not env["paths"]["prompts"].exists()
+        assert _read_prompts(env) == {}
 
-    async def test_delete_prompt_restores_default_and_is_idempotent(self, env):
+    async def test_bind_unknown_model_404(self, env):
+        record = await model_prompt.create_prompt("模板", content="x")
+        with pytest.raises(HTTPException) as exc_info:
+            await ai_settings.update_prompt(PromptBindRequest(prompt_id=record["id"]), model="ghost")
+        assert exc_info.value.status_code == 404
+
+    async def test_delete_prompt_binding_restores_default_and_is_idempotent(self, env):
         _write_prompts(env, {_ACTIVE: "自定义 Prompt", _OTHER: "别的 Prompt"})
 
         result = await ai_settings.reset_prompt(model=None)
 
-        assert result == {
-            "message": f"已清除模型 '{_ACTIVE}' 的自定义 Prompt，恢复默认 Prompt",
-            "model": _ACTIVE,
-            "prompt": _DEFAULT_PROMPT,
-            "is_custom": False,
-            "prompt_version": _hash(_DEFAULT_PROMPT),
-        }
-        assert _read_prompts(env) == {_OTHER: "别的 Prompt"}
-        assert (await ai_settings.get_prompt(model=None))["is_custom"] is False
-
-        # 幂等：再删一次仍 200 且响应一致
-        again = await ai_settings.reset_prompt(model=None)
-        assert again == result
-        assert _read_prompts(env) == {_OTHER: "别的 Prompt"}
-
-    async def test_delete_prompt_no_file_is_idempotent(self, env):
-        result = await ai_settings.reset_prompt(model=None)
         assert result["is_custom"] is False
         assert result["prompt"] == _DEFAULT_PROMPT
-        assert not env["paths"]["prompts"].exists()
+        assert result["prompt_id"] is None
+        assert result["prompt_name"] == "系统默认提示词"
+        assert _read_prompts(env) == {_OTHER: "别的 Prompt"}
+
+        # 幂等：再删一次仍 200 且其它模型绑定不受影响
+        again = await ai_settings.reset_prompt(model=None)
+        assert again["is_custom"] is False
+        assert _read_prompts(env) == {_OTHER: "别的 Prompt"}
 
     async def test_delete_prompt_explicit_model(self, env):
         _write_prompts(env, {_ACTIVE: "激活 Prompt", _OTHER: "其他 Prompt"})
@@ -505,153 +450,70 @@ class TestPromptEndpoints:
 
 
 # ═══════════════════════════════════════════════════════════════
-#  Prompt 版本：GET versions / POST save-version / POST rollback
+#  命名提示词库 CRUD
 # ═══════════════════════════════════════════════════════════════
 
 
-class TestPromptVersionEndpoints:
-    async def test_prompt_versions_newest_first_and_meta(self, env):
-        _write_versions(
-            env,
-            {
-                _ACTIVE: [{"prompt": "v1"}, {"prompt": "v2"}],
-                _OTHER: [{"prompt": "o1"}],
-            },
+class TestPromptLibraryEndpoints:
+    async def test_crud_and_hidden_snapshots(self, env):
+        created = await ai_settings.create_prompt_endpoint(
+            PromptCreateRequest(name="标准分析", note="日常", content="第一版正文")
         )
+        assert created["id"] == 1
+        listed = await ai_settings.list_prompts_endpoint()
+        assert listed["total"] == 1
+        assert listed["items"][0]["used_by_models"] == []
+        detail = await ai_settings.get_prompt_endpoint(1)
+        assert detail["content"] == "第一版正文"
 
-        result = await ai_settings.prompt_versions(model=None)
-
-        assert result["versions"] == [{"prompt": "v2"}, {"prompt": "v1"}]  # 最新在前（旧语义）
-        assert result["current"] == _DEFAULT_PROMPT[:100] + "..."
-        assert result["model"] == _ACTIVE
-        assert result["current_prompt_version"] == _hash(_DEFAULT_PROMPT)
-
-        other = await ai_settings.prompt_versions(model=_OTHER)
-        assert other["versions"] == [{"prompt": "o1"}]
-        assert other["model"] == _OTHER
-
-    async def test_prompt_versions_current_uses_effective_prompt(self, env):
-        _write_prompts(env, {_ACTIVE: "x" * 150})
-        _write_versions(env, {_ACTIVE: []})
-
-        result = await ai_settings.prompt_versions(model=None)
-
-        assert result["current"] == "x" * 100 + "..."
-        assert result["current_prompt_version"] == _hash("x" * 150)
-
-    async def test_prompt_versions_unknown_model_404(self, env):
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.prompt_versions(model="ghost")
-        assert exc_info.value.status_code == 404
-
-    async def test_save_version_appends_current_effective_prompt_for_model(self, env):
-        _write_prompts(env, {_ACTIVE: "当前 Prompt", _OTHER: "别的 Prompt"})
-        _write_versions(env, {_OTHER: [{"prompt": "o1"}]})
-
-        result = await ai_settings.save_prompt_version(model=None)
-
-        saved = _read_versions(env)
-        active_versions = saved[_ACTIVE]
-        assert len(active_versions) == 1
-        assert active_versions[0]["prompt"] == "当前 Prompt"
-        assert active_versions[0]["length"] == len("当前 Prompt")
-        assert "saved_at" in active_versions[0]
-        assert active_versions[0]["saved_at"].endswith("Z")
-        assert saved[_OTHER] == [{"prompt": "o1"}]  # 其它模型版本保留
-        assert result == {
-            "message": "已保存版本 #1",
-            "total_versions": 1,
-            "model": _ACTIVE,
-        }
-
-    async def test_save_version_explicit_model(self, env):
-        _write_prompts(env, {_ACTIVE: "激活 Prompt", _OTHER: "其他 Prompt"})
-        _write_versions(env, {_OTHER: [{"prompt": "旧版本"}]})
-
-        result = await ai_settings.save_prompt_version(model=_OTHER)
-
-        assert result["model"] == _OTHER
-        assert result["total_versions"] == 2
-        saved = _read_versions(env)
-        assert saved[_OTHER][-1]["prompt"] == "其他 Prompt"
-        assert _ACTIVE not in saved
-
-    async def test_save_version_unknown_model_404(self, env):
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.save_prompt_version(model="ghost")
-        assert exc_info.value.status_code == 404
-
-    async def test_rollback_to_valid_index(self, env):
-        _write_versions(
-            env,
-            {
-                _ACTIVE: [{"prompt": "旧版"}, {"prompt": "新版"}],
-                _OTHER: [{"prompt": "别的版本"}],
-            },
+        updated = await ai_settings.update_prompt_endpoint(
+            1, PromptUpdateRequest(name="标准分析改名", note="新备注", content="第二版正文")
         )
+        assert updated["name"] == "标准分析改名"
+        assert updated["content_hash"] == _hash("第二版正文")
+        assert model_prompt.resolve_prompt_text_by_hash(_hash("第一版正文")) == "第一版正文"
 
-        result = await ai_settings.rollback_prompt(PromptRollbackRequest(index=0))
+        copied = await ai_settings.duplicate_prompt_endpoint(1, PromptDuplicateRequest())
+        assert copied["name"] == "标准分析改名 副本"
+        assert copied["content"] == "第二版正文"
 
-        assert result["message"] == "已回滚到版本 #2"
-        assert result["prompt"] == "新版"
-        assert result["model"] == _ACTIVE
-        assert result["current_prompt_version"] == _hash("新版")
-        assert _read_prompts(env) == {_ACTIVE: "新版"}
-        assert (await ai_settings.get_prompt(model=None))["prompt"] == "新版"
+        # 未被绑定：可删除；隐藏快照仍保留且 id 不复用
+        await ai_settings.delete_prompt_endpoint(copied["id"])
+        assert model_prompt.get_prompt(copied["id"]) is None
+        assert model_prompt.resolve_prompt_text_by_hash(_hash("第一版正文")) == "第一版正文"
+        later = await model_prompt.create_prompt("新模板", content="新正文")
+        assert later["id"] > copied["id"]
 
-    async def test_rollback_explicit_model(self, env):
-        _write_versions(
-            env,
-            {
-                _ACTIVE: [{"prompt": "激活版本"}],
-                _OTHER: [{"prompt": "旧版"}, {"prompt": "新版"}],
-            },
+    async def test_name_conflict_and_delete_bound_guard(self, env):
+        first = await ai_settings.create_prompt_endpoint(
+            PromptCreateRequest(name="模板 A", content="正文 A")
         )
-
-        result = await ai_settings.rollback_prompt(
-            PromptRollbackRequest(index=1, model=_OTHER)  # 1 = 旧版
-        )
-
-        assert result["message"] == "已回滚到版本 #1"
-        assert result["prompt"] == "旧版"
-        assert result["model"] == _OTHER
-        assert _read_prompts(env) == {_OTHER: "旧版"}
-        # 激活模型的自定义 Prompt 不受影响
-        assert (await ai_settings.get_prompt(model=None))["is_custom"] is False
-
-    @pytest.mark.parametrize("index", [-1, 5])
-    async def test_rollback_out_of_range_400(self, env, index):
-        _write_versions(env, {_ACTIVE: [{"prompt": "v1"}]})
-
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.rollback_prompt(PromptRollbackRequest(index=index))
-
-        assert exc_info.value.status_code == 400
-        assert "无效的版本索引" in exc_info.value.detail
-        assert _read_prompts(env) == {}
-
-    async def test_rollback_when_no_versions_returns_400(self, env):
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.rollback_prompt(PromptRollbackRequest(index=0))
-        assert exc_info.value.status_code == 400
-        assert _read_prompts(env) == {}
-
-    async def test_rollback_corrupt_version_record_returns_400(self, env):
-        _write_versions(env, {_ACTIVE: [{"no_prompt": True}]})
-
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.rollback_prompt(PromptRollbackRequest(index=0))
-
-        assert exc_info.value.status_code == 400
-        assert "损坏" in exc_info.value.detail
-        assert _read_prompts(env) == {}
-
-    async def test_rollback_unknown_model_404(self, env):
-        with pytest.raises(HTTPException) as exc_info:
-            await ai_settings.rollback_prompt(
-                PromptRollbackRequest(index=0, model="ghost")
+        with pytest.raises(HTTPException) as conflict:
+            await ai_settings.create_prompt_endpoint(
+                PromptCreateRequest(name="模板 a", content="正文 B")
             )
+        assert conflict.value.status_code == 409
+
+        await ai_settings.update_prompt(PromptBindRequest(prompt_id=first["id"]), model=None)
+        with pytest.raises(HTTPException) as in_use:
+            await ai_settings.delete_prompt_endpoint(first["id"])
+        assert in_use.value.status_code == 409
+        assert "仍被模型使用" in in_use.value.detail
+
+        await ai_settings.reset_prompt(model=None)
+        await ai_settings.delete_prompt_endpoint(first["id"])
+        assert (await ai_settings.list_prompts_endpoint())["total"] == 0
+
+    async def test_unknown_prompt_404(self, env):
+        with pytest.raises(HTTPException) as exc_info:
+            await ai_settings.get_prompt_endpoint(999)
         assert exc_info.value.status_code == 404
+        with pytest.raises(HTTPException) as exc_info2:
+            await ai_settings.update_prompt_endpoint(999, PromptUpdateRequest(name="x"))
+        assert exc_info2.value.status_code == 404
+        with pytest.raises(HTTPException) as exc_info3:
+            await ai_settings.delete_prompt_endpoint(999)
+        assert exc_info3.value.status_code == 404
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1059,70 +921,103 @@ class TestHttpContract:
         )
 
     async def test_prompt_http_flow(self, client, env):
-        # GET 默认
+        # GET 默认：模型绑定为空、使用系统默认 Prompt
         resp = client.get("/api/ai/prompt")
         assert resp.status_code == 200
         assert resp.json()["is_custom"] is False
+        assert resp.json()["prompt_id"] is None
+        assert resp.json()["prompt_name"] == "系统默认提示词"
         assert resp.json()["prompt_version"] == _hash(_DEFAULT_PROMPT)
 
-        # PUT 保存
-        resp = client.put("/api/ai/prompt", params={"model": _ACTIVE}, json={"prompt": "自定义 Prompt"})
+        # 新建提示词 → 列表 / 详情
+        resp = client.post(
+            "/api/ai/prompts",
+            json={"name": "命名模板", "note": "备注", "content": "模板正文"},
+        )
+        assert resp.status_code == 200, resp.text
+        created = resp.json()
+        prompt_id = created["id"]
+        assert created["name"] == "命名模板"
+        assert created["content_hash"] == _hash("模板正文")
+
+        resp = client.get("/api/ai/prompts")
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 1
+        assert client.get(f"/api/ai/prompts/{prompt_id}").status_code == 200
+
+        # 修改正文：旧内容仍能还原（隐藏快照）
+        resp = client.put(
+            f"/api/ai/prompts/{prompt_id}",
+            json={"name": "命名模板 2", "note": "新备注", "content": "更新后的正文"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["content"] == "更新后的正文"
+        assert model_prompt.resolve_prompt_text_by_hash(_hash("模板正文")) == "模板正文"
+
+        # 绑定模型
+        resp = client.put(
+            "/api/ai/prompt", params={"model": _ACTIVE}, json={"prompt_id": prompt_id}
+        )
         assert resp.status_code == 200, resp.text
         body = resp.json()
-        assert set(body) == {"message", "model", "is_custom", "prompt_version"}
         assert body["is_custom"] is True
-        assert body["prompt_version"] == _hash("自定义 Prompt")
+        assert body["prompt_id"] == prompt_id
+        assert body["prompt_name"] == "命名模板 2"
+        assert body["prompt"] == "更新后的正文"
+        assert body["prompt_version"] == _hash("更新后的正文")
 
-        # 空 Prompt → 400；未知字段 → 422；未知模型 → 404
-        assert client.put("/api/ai/prompt", json={"prompt": ""}).status_code == 400
-        assert client.put("/api/ai/prompt", json={"prompt": "x", "extra": 1}).status_code == 422
+        # 复制提示词
+        resp = client.post(f"/api/ai/prompts/{prompt_id}/copy", json={})
+        assert resp.status_code == 200
+        copy_id = resp.json()["id"]
+        assert resp.json()["name"] == "命名模板 2 副本"
+
+        # 被绑定的提示词不能删除 → 409；未被绑定的副本可删除
+        assert client.delete(f"/api/ai/prompts/{prompt_id}").status_code == 409
+        assert client.delete(f"/api/ai/prompts/{copy_id}").status_code == 200
+
+        # 未知字段 → 422；未知模型 / 未知提示词 → 404
         assert (
-            client.put("/api/ai/prompt", params={"model": "ghost"}, json={"prompt": "x"}).status_code
+            client.put(
+                "/api/ai/prompt", params={"model": _ACTIVE}, json={"prompt_id": prompt_id, "extra": 1}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put("/api/ai/prompt", params={"model": "ghost"}, json={"prompt_id": prompt_id}).status_code
+            == 404
+        )
+        assert (
+            client.put(
+                "/api/ai/prompt", params={"model": _ACTIVE}, json={"prompt_id": 99999}
+            ).status_code
             == 404
         )
 
-        # DELETE 回退默认 + 幂等 + 未知 404
+        # DELETE 恢复系统默认 + 幂等 + 未知模型 404
         resp = client.delete("/api/ai/prompt", params={"model": _ACTIVE})
         assert resp.status_code == 200
         body = resp.json()
-        assert set(body) == {"message", "model", "prompt", "is_custom", "prompt_version"}
+        assert set(body) == {
+            "message",
+            "model",
+            "prompt",
+            "default_prompt",
+            "is_custom",
+            "prompt_version",
+            "default_prompt_version",
+            "prompt_id",
+            "prompt_name",
+            "length",
+        }
         assert body["is_custom"] is False
         assert body["prompt"] == _DEFAULT_PROMPT
         assert body["prompt_version"] == _hash(_DEFAULT_PROMPT)
         assert client.delete("/api/ai/prompt", params={"model": _ACTIVE}).status_code == 200
         assert client.delete("/api/ai/prompt", params={"model": "ghost"}).status_code == 404
 
-    async def test_prompt_versions_http_flow(self, client, env):
-        _write_versions(env, {_ACTIVE: [{"prompt": "v1"}, {"prompt": "v2"}]})
-
-        resp = client.get("/api/ai/prompt/versions")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["versions"] == [{"prompt": "v2"}, {"prompt": "v1"}]
-        assert body["model"] == _ACTIVE
-        assert body["current_prompt_version"] == _hash(_DEFAULT_PROMPT)
-
-        resp = client.post("/api/ai/prompt/save-version", params={"model": _ACTIVE})
-        assert resp.status_code == 200
-        assert resp.json()["total_versions"] == 3
-        assert resp.json()["model"] == _ACTIVE
-
-        resp = client.post(
-            "/api/ai/prompt/rollback",
-            json={"index": 0, "model": _ACTIVE},
-        )
-        assert resp.status_code == 200
-        assert resp.json()["model"] == _ACTIVE
-        assert "prompt" in resp.json()
-
-        assert client.get("/api/ai/prompt/versions", params={"model": "ghost"}).status_code == 404
-        assert client.post("/api/ai/prompt/save-version", params={"model": "ghost"}).status_code == 404
-        assert (
-            client.post(
-                "/api/ai/prompt/rollback", json={"index": 0, "model": "ghost"}
-            ).status_code
-            == 404
-        )
+        # 绑定解除后可删除
+        assert client.delete(f"/api/ai/prompts/{prompt_id}").status_code == 200
 
 
 # ═══════════════════════════════════════════════════════════════

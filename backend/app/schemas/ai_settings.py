@@ -1,10 +1,12 @@
-"""AI 分析配置与 Prompt 调优接口的请求/响应模型（2026-12-15 参数调优重构第一批）。
+"""AI 分析配置与提示词库接口的请求/响应模型（2026-12-15 参数调优重构，2026-12-21 提示词库）。
 
-对应 ``docs/features/参数调优重构.md`` §5：
+对应 ``docs/features/参数调优重构.md`` §5 与 §11：
 - ``GET/PUT /api/ai/config``：全局默认（只读）+ 模型覆盖；
 - ``GET /api/ai/model-config/overview``、``DELETE /api/ai/model-config``、
   ``POST /api/ai/model-config/copy``：可用模型总览、清除与跨模型复制；
-- ``GET/PUT/DELETE /api/ai/prompt``、Prompt 版本接口：按模型读写的分析 Prompt。
+- ``GET/PUT/DELETE /api/ai/prompt``：模型当前 Prompt / 绑定 / 解除绑定；
+- ``GET/POST/PUT/DELETE /api/ai/prompts``、``POST /api/ai/prompts/{id}/copy``：
+  全局命名提示词库的新增、查询、编辑、复制与删除（稳定 id、隐藏内容快照）。
 
 参数覆盖只包含 7 个键：``timeout`` / ``temperature`` / ``top_p`` / ``top_k`` /
 ``num_predict`` / ``num_ctx`` / ``think``；与全局默认相等的值不会写入覆盖。
@@ -65,81 +67,82 @@ class AIConfigUpdateResponse(BaseModel):
     defaults: dict[str, Any]
 
 
-class PromptUpdateRequest(_StrictModel):
-    """``PUT /api/ai/prompt`` 请求体（空/全空白由路由层返回 400）。"""
+class PromptCreateRequest(_StrictModel):
+    """``POST /api/ai/prompts`` 请求体：新建命名提示词模板。"""
 
-    prompt: str = ""
+    name: str = Field(min_length=1, max_length=100, description="提示词名称")
+    note: str = Field(default="", max_length=500, description="备注")
+    content: str = Field(min_length=1, max_length=100000, description="提示词正文")
+
+
+class PromptUpdateRequest(_StrictModel):
+    """``PUT /api/ai/prompts/{id}`` 请求体：部分更新命名提示词。"""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    note: str | None = Field(default=None, max_length=500)
+    content: str | None = Field(default=None, min_length=1, max_length=100000)
+
+
+class PromptDuplicateRequest(_StrictModel):
+    """``POST /api/ai/prompts/{id}/copy`` 请求体：复制为新的命名提示词。"""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class PromptBindRequest(_StrictModel):
+    """``PUT /api/ai/prompt?model=`` 请求体：绑定模型当前提示词。
+
+    ``prompt_id=None`` 表示回退只读系统默认 Prompt。
+    """
+
+    prompt_id: int | None = Field(default=None, ge=1, description="提示词模板 id；null=系统默认")
+
+
+class PromptItem(BaseModel):
+    """命名提示词模板响应。"""
+
+    id: int
+    name: str
+    note: str
+    content: str
+    content_hash: str
+    created_at: str
+    updated_at: str
+    used_by_models: list[str] = []
+
+
+class PromptListResponse(BaseModel):
+    """``GET /api/ai/prompts`` 响应。"""
+
+    items: list[PromptItem]
+    total: int
+
+
+class PromptDeleteResponse(BaseModel):
+    """``DELETE /api/ai/prompts/{id}`` 响应。"""
+
+    message: str
+    prompt_id: int
 
 
 class PromptInfoResponse(BaseModel):
-    """``GET /api/ai/prompt?model=`` 响应。"""
+    """``GET /api/ai/prompt?model=`` 响应（模型当前生效提示词与绑定信息）。"""
 
     prompt: str
+    default_prompt: str
     length: int
     model: str
     is_custom: bool
     prompt_version: str
     default_prompt_version: str
+    prompt_id: int | None = None
+    prompt_name: str | None = None
 
 
-class PromptUpdateResponse(BaseModel):
-    """``PUT /api/ai/prompt?model=`` 响应。"""
-
-    message: str
-    model: str
-    is_custom: bool
-    prompt_version: str
-
-
-class PromptResetResponse(BaseModel):
-    """``DELETE /api/ai/prompt?model=`` 响应（删除覆盖，回退默认 Prompt）。"""
+class PromptBindResponse(PromptInfoResponse):
+    """``PUT/DELETE /api/ai/prompt`` 响应。"""
 
     message: str
-    model: str
-    prompt: str
-    is_custom: bool
-    prompt_version: str
-
-
-class PromptVersionsResponse(BaseModel):
-    """``GET /api/ai/prompt/versions?model=`` 响应。
-
-    保持旧字段 ``versions``（最新在前）/ ``current``（当前生效 Prompt 前 100 字 + "..."），
-    追加 ``model`` 与 ``current_prompt_version``（与日志一致的 sha256 前 8 位）。
-    """
-
-    versions: list[dict[str, Any]]
-    current: str
-    model: str
-    current_prompt_version: str
-
-
-class PromptSaveVersionResponse(BaseModel):
-    """``POST /api/ai/prompt/save-version?model=`` 响应（保持旧字段并回显模型）。"""
-
-    message: str
-    total_versions: int
-    model: str
-
-
-class PromptRollbackRequest(_StrictModel):
-    """``POST /api/ai/prompt/rollback`` 请求体。
-
-    ``index`` 为从 0 开始的新→旧序号（0 = 最新版本，保持旧语义；缺省 0）；
-    ``model`` 可选，缺省当前激活模型。
-    """
-
-    index: int = 0
-    model: str | None = None
-
-
-class PromptRollbackResponse(BaseModel):
-    """``POST /api/ai/prompt/rollback`` 响应（保持旧字段并追加模型与版本哈希）。"""
-
-    message: str
-    prompt: str
-    model: str
-    current_prompt_version: str
 
 
 class ModelConfigOverviewItem(BaseModel):

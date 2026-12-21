@@ -196,11 +196,14 @@ describe('模型配置总览 / 清除 / 复制', () => {
 describe('按模型 Prompt', () => {
   const promptData = {
     prompt: '当前模型的分析 Prompt',
+    default_prompt: '系统默认 Prompt',
     length: 11,
     model: 'qwen3-vl:8b-instruct',
     is_custom: true,
     prompt_version: 'a1b2c3d4',
     default_prompt_version: 'deadbeef',
+    prompt_id: 3,
+    prompt_name: '命名模板',
   }
 
   it('读取：GET /ai/prompt?model=；不传 model 时 query 为 undefined', async () => {
@@ -217,20 +220,26 @@ describe('按模型 Prompt', () => {
     expect(mocks.get).toHaveBeenLastCalledWith('/ai/prompt', { params: undefined })
   })
 
-  it('保存：PUT /ai/prompt?model=，body 为 prompt 原文', async () => {
+  it('绑定：PUT /ai/prompt?model=，body 为 prompt_id', async () => {
     const api = useAiSettingsApi()
     const saved = {
-      message: 'Prompt 已更新',
+      message: '已设置当前提示词',
+      prompt: '当前模型的分析 Prompt',
+      default_prompt: '系统默认 Prompt',
+      length: 11,
       model: 'qwen3-vl:8b-instruct',
       is_custom: true,
       prompt_version: 'a1b2c3d4',
+      default_prompt_version: 'deadbeef',
+      prompt_id: 3,
+      prompt_name: '命名模板',
     }
     mocks.put.mockResolvedValueOnce({ data: saved })
 
-    await expect(api.savePrompt('qwen3-vl:8b-instruct', '新的 Prompt')).resolves.toBe(saved)
+    await expect(api.bindPrompt('qwen3-vl:8b-instruct', 3)).resolves.toBe(saved)
     expect(mocks.put).toHaveBeenLastCalledWith(
       '/ai/prompt',
-      { prompt: '新的 Prompt' },
+      { prompt_id: 3 },
       { params: { model: 'qwen3-vl:8b-instruct' } },
     )
   })
@@ -241,8 +250,13 @@ describe('按模型 Prompt', () => {
       message: '已恢复默认 Prompt',
       model: 'qwen3-vl:8b-instruct',
       prompt: '默认 Prompt',
+      default_prompt: '默认 Prompt',
+      length: 6,
       is_custom: false,
       prompt_version: 'deadbeef',
+      default_prompt_version: 'deadbeef',
+      prompt_id: null,
+      prompt_name: '系统默认提示词',
     }
     mocks.delete.mockResolvedValueOnce({ data: reset })
 
@@ -253,46 +267,49 @@ describe('按模型 Prompt', () => {
   })
 })
 
-describe('Prompt 版本历史（按模型）', () => {
-  const versionsData = {
-    versions: [{ prompt: '旧 Prompt', saved_at: '2026-12-15T10:00:00', length: 8 }],
-    current: '当前...',
-    model: 'qwen3-vl:8b-instruct',
-    current_prompt_version: 'a1b2c3d4',
+describe('提示词库 CRUD', () => {
+  const item = {
+    id: 3,
+    name: '命名模板',
+    note: '备注',
+    content: '正文',
+    content_hash: 'a1b2c3d4',
+    created_at: '2026-12-21T00:00:00Z',
+    updated_at: '2026-12-21T00:00:00Z',
+    used_by_models: [],
   }
 
-  it('版本列表 / 保存版本 / 回滚均带所选模型', async () => {
+  it('列表 / 新建 / 更新 / 复制 / 删除路径与请求体', async () => {
     const api = useAiSettingsApi()
 
-    mocks.get.mockResolvedValueOnce({ data: versionsData })
-    await expect(api.fetchPromptVersions('qwen3-vl:8b-instruct')).resolves.toBe(versionsData)
-    expect(mocks.get).toHaveBeenLastCalledWith('/ai/prompt/versions', {
-      params: { model: 'qwen3-vl:8b-instruct' },
+    mocks.get.mockResolvedValueOnce({ data: { items: [item], total: 1 } })
+    await expect(api.fetchPrompts()).resolves.toEqual({ items: [item], total: 1 })
+    expect(mocks.get).toHaveBeenLastCalledWith('/ai/prompts')
+
+    mocks.post.mockResolvedValueOnce({ data: item })
+    await api.createPrompt({ name: '命名模板', note: '备注', content: '正文' })
+    expect(mocks.post).toHaveBeenLastCalledWith('/ai/prompts', {
+      name: '命名模板',
+      note: '备注',
+      content: '正文',
     })
 
-    mocks.post.mockResolvedValueOnce({
-      data: { message: '已保存版本 #1', total_versions: 1, model: 'qwen3-vl:8b-instruct' },
+    mocks.put.mockResolvedValueOnce({ data: { ...item, name: '新名称' } })
+    await api.updatePrompt(3, { name: '新名称', content: '新正文' })
+    expect(mocks.put).toHaveBeenLastCalledWith('/ai/prompts/3', {
+      name: '新名称',
+      content: '新正文',
     })
-    await api.savePromptVersion('qwen3-vl:8b-instruct')
-    expect(lastArgs(mocks.post)).toEqual([
-      '/ai/prompt/save-version',
-      null,
-      { params: { model: 'qwen3-vl:8b-instruct' } },
-    ])
 
-    mocks.post.mockResolvedValueOnce({
-      data: {
-        message: '已回滚到版本 #1',
-        prompt: '旧 Prompt',
-        model: 'qwen3-vl:8b-instruct',
-        current_prompt_version: 'deadbeef',
-      },
+    mocks.post.mockResolvedValueOnce({ data: { ...item, id: 4, name: '命名模板 副本' } })
+    await api.copyPrompt(3)
+    expect(mocks.post).toHaveBeenLastCalledWith('/ai/prompts/3/copy', { name: null })
+
+    mocks.delete.mockResolvedValueOnce({
+      data: { message: '已删除', prompt_id: 3 },
     })
-    await api.rollbackPrompt(2, 'qwen3-vl:8b-instruct')
-    expect(mocks.post).toHaveBeenLastCalledWith('/ai/prompt/rollback', {
-      index: 2,
-      model: 'qwen3-vl:8b-instruct',
-    })
+    await expect(api.deletePrompt(3)).resolves.toEqual({ message: '已删除', prompt_id: 3 })
+    expect(mocks.delete).toHaveBeenLastCalledWith('/ai/prompts/3')
   })
 })
 
@@ -309,7 +326,10 @@ describe('迁出与移除的旧接口', () => {
       'updateBioPrompt',
       'resetBioPrompt',
       'fetchConfigOverview',
-      'updatePrompt',
+      'savePrompt',
+      'fetchPromptVersions',
+      'savePromptVersion',
+      'rollbackPrompt',
     ]) {
       expect(removed in api, `不应再暴露 ${removed}`).toBe(false)
     }

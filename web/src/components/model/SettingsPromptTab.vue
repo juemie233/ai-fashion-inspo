@@ -1,228 +1,316 @@
 <script setup lang="ts">
-/** 参数调优 → 「分析 Prompt」子页：按所选模型编辑 Prompt、恢复默认与版本历史。
+/** 参数调优 → 「分析 Prompt」子页：全局提示词库 CRUD + 当前模型提示词绑定。
  *
- * 第一批保持现有版本历史能力（保存版本 / 列表 / 回滚确认），按所选模型调用；
- * hash 版本升级、备注、diff 与恢复确认在第二批。保存/恢复/回滚成功后 emit('saved')
- * 由父容器刷新 prompt/overview。
+ * 全局词库：新建 / 编辑 / 复制 / 删除命名提示词；正文每次变化由后端自动保留
+ * 隐藏内容快照，供旧分析日志还原当时提示词。模型只绑定其中一条或继承只读系统
+ * 默认 Prompt。删除仍被模型绑定的提示词会被后端拒绝（前端同步禁用并提示）。
  */
 
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import {
   useAiSettingsApi,
   type PromptData,
-  type PromptVersion,
+  type PromptLibraryItem,
 } from '@/composables/useAiSettingsApi'
 
 const props = withDefaults(
   defineProps<{
-    /** 当前编辑模型名（用于 query/body 指定模型） */
+    /** 当前编辑模型名 */
     model: string
-    /** 当前模型 Prompt 数据（含 is_custom / prompt_version / default_prompt_version）；null 显示空态 */
+    /** 当前模型提示词数据（含绑定信息）；null 显示空态 */
     prompt: PromptData | null
-    /** 父级刷新中（与内部保存状态取或，用于禁用重复提交） */
+    /** 父级刷新中 */
     saving?: boolean
   }>(),
   { saving: false },
 )
 
 const emit = defineEmits<{
-  /** 未保存修改项数变化（Prompt 有差异时为 1，否则 0） */
+  /** 未保存修改项数变化（提示词编辑器有差异时为 1，否则 0） */
   (e: 'dirty-change', count: number): void
-  /** 保存 Prompt / 恢复默认 / 回滚 / 保存版本成功，父级应刷新 prompt/overview */
+  /** 提示词库或模型绑定发生变化，父级应刷新 prompt/overview */
   (e: 'saved'): void
 }>()
 
 const api = useAiSettingsApi()
 
-const editedPrompt = ref('')
-const baseline = ref('')
+const prompts = ref<PromptLibraryItem[]>([])
+const libraryLoading = ref(false)
+const libraryError = ref('')
+const keyword = ref('')
+const selectedId = ref<number | null>(null)
+const isNew = ref(false)
+const editing = ref(false)
 const savingLocal = ref(false)
-const restoring = ref(false)
-const versionSaving = ref(false)
-const rollingBack = ref(false)
+const bindingId = ref<number | null>(null)
+const resetting = ref(false)
 
-const versionsVisible = ref(false)
-const versionsLoading = ref(false)
-const versionsError = ref('')
-const versions = ref<PromptVersion[]>([])
+const form = reactive({ name: '', note: '', content: '' })
+const baseline = reactive({ name: '', note: '', content: '' })
 
-const busy = computed(() => savingLocal.value || props.saving)
-const dirtyCount = computed(() => (editedPrompt.value !== baseline.value ? 1 : 0))
+const filteredPrompts = computed(() => {
+  const text = keyword.value.trim().toLowerCase()
+  if (!text) return prompts.value
+  return prompts.value.filter(
+    (item) =>
+      item.name.toLowerCase().includes(text) ||
+      item.note.toLowerCase().includes(text) ||
+      item.content.toLowerCase().includes(text),
+  )
+})
+
 const isCustom = computed(() => props.prompt?.is_custom ?? false)
-const charCount = computed(() => editedPrompt.value.length)
+const busy = computed(() => savingLocal.value || props.saving)
+const formDirty = computed(() => {
+  if (!editing.value) return false
+  if (isNew.value) {
+    return form.name.trim() !== '' || form.note.trim() !== '' || form.content.trim() !== ''
+  }
+  return (
+    form.name !== baseline.name || form.note !== baseline.note || form.content !== baseline.content
+  )
+})
 const canSave = computed(
   () =>
-    !!props.prompt && editedPrompt.value.trim().length > 0 && dirtyCount.value > 0 && !busy.value,
+    !busy.value && form.name.trim().length > 0 && form.content.trim().length > 0 && formDirty.value,
 )
-const canRestore = computed(() => isCustom.value && !busy.value && !restoring.value)
-
-/** 用最新 prompt 数据重置编辑内容与基线（模型切换 / 父级刷新后调用） */
-watch(
-  () => props.prompt,
-  (p) => {
-    editedPrompt.value = p?.prompt ?? ''
-    baseline.value = p?.prompt ?? ''
-  },
-  { immediate: true },
+const editingTitle = computed(() =>
+  isNew.value ? '新建提示词' : `编辑提示词：${baseline.name || `#${selectedId.value ?? ''}`}`,
 )
 
-watch(dirtyCount, (count) => emit('dirty-change', count))
+watch(formDirty, (dirty) => emit('dirty-change', dirty ? 1 : 0), { immediate: true })
 
-/** 版本时间解析后端带时区的 UTC 字符串并转本地展示；旧数据无时区也按浏览器本地解析。 */
-function formatVersionTime(savedAt: string): string {
-  if (!savedAt) return '时间未知'
-  const formatted = formatDateTime(savedAt)
-  return formatted && formatted !== '-' ? formatted : '时间未知'
+/** 用词库记录填充编辑器 */
+function fillForm(item: PromptLibraryItem): void {
+  baseline.name = item.name
+  baseline.note = item.note
+  baseline.content = item.content
+  form.name = item.name
+  form.note = item.note
+  form.content = item.content
 }
 
-/** 保存 Prompt：PUT /ai/prompt?model=，body 为 Prompt 原文 */
-async function handleSave(): Promise<boolean> {
-  if (!props.prompt || busy.value) return false
-  if (!editedPrompt.value.trim()) {
-    Message.warning('Prompt 不能为空')
-    return false
+function clearForm(): void {
+  baseline.name = ''
+  baseline.note = ''
+  baseline.content = ''
+  form.name = ''
+  form.note = ''
+  form.content = ''
+}
+
+async function loadLibrary() {
+  libraryLoading.value = true
+  libraryError.value = ''
+  try {
+    const data = await api.fetchPrompts()
+    prompts.value = data.items ?? []
+    // 首次加载：默认打开当前模型绑定的提示词，便于直接编辑
+    if (!editing.value && !isNew.value && props.prompt?.prompt_id != null) {
+      const bound = prompts.value.find((item) => item.id === props.prompt?.prompt_id)
+      if (bound) openPrompt(bound)
+    }
+  } catch (e) {
+    libraryError.value = getApiErrorMessage(e, '加载提示词库失败')
+    Message.error(libraryError.value)
+  } finally {
+    libraryLoading.value = false
   }
-  if (dirtyCount.value === 0) {
+}
+
+function openPrompt(item: PromptLibraryItem): void {
+  selectedId.value = item.id
+  isNew.value = false
+  editing.value = true
+  fillForm(item)
+}
+
+function discardAndRun(run: () => void): void {
+  if (!formDirty.value) {
+    run()
+    return
+  }
+  Modal.confirm({
+    title: '放弃未保存修改',
+    content: '当前提示词编辑内容尚未保存，继续后这些修改会丢失。确定继续吗？',
+    okText: '放弃并继续',
+    cancelText: '取消',
+    onOk: run,
+  })
+}
+
+function selectPrompt(item: PromptLibraryItem): void {
+  if (selectedId.value === item.id && !isNew.value) return
+  discardAndRun(() => openPrompt(item))
+}
+
+function startCreate(): void {
+  discardAndRun(() => {
+    selectedId.value = null
+    isNew.value = true
+    editing.value = true
+    clearForm()
+  })
+}
+
+function cancelEdit(): void {
+  discardAndRun(() => {
+    editing.value = false
+    isNew.value = false
+    selectedId.value = null
+    clearForm()
+  })
+}
+
+function resetEditor(): void {
+  if (!formDirty.value || busy.value) return
+  let item: PromptLibraryItem | undefined
+  if (!isNew.value && selectedId.value != null) {
+    item = prompts.value.find((record) => record.id === selectedId.value)
+  }
+  if (item) fillForm(item)
+  else clearForm()
+  Message.info('已撤销未保存的修改')
+}
+
+function fillFromDefault(): void {
+  if (!props.prompt?.default_prompt) return
+  form.content = props.prompt.default_prompt
+}
+
+/** 新建/保存提示词（正文变化时后端自动追加隐藏快照） */
+async function handleSave(): Promise<void> {
+  if (busy.value) return
+  if (!form.name.trim()) {
+    Message.warning('提示词名称不能为空')
+    return
+  }
+  if (!form.content.trim()) {
+    Message.warning('提示词正文不能为空')
+    return
+  }
+  if (!formDirty.value) {
     Message.info('没有需要保存的修改')
-    return false
+    return
   }
   savingLocal.value = true
   try {
-    const data = await api.savePrompt(props.model, editedPrompt.value)
-    baseline.value = editedPrompt.value
-    Message.success(
-      `Prompt 已保存（模型 ${data.model || props.model}，${editedPrompt.value.length} 字符），将在下一次 AI 分析时生效`,
-    )
+    if (isNew.value) {
+      const created = await api.createPrompt({
+        name: form.name.trim(),
+        note: form.note.trim(),
+        content: form.content,
+      })
+      prompts.value = [...prompts.value, created]
+      selectedId.value = created.id
+      isNew.value = false
+      fillForm(created)
+      Message.success(`提示词「${created.name}」已创建`)
+    } else if (selectedId.value != null) {
+      const updated = await api.updatePrompt(selectedId.value, {
+        name: form.name.trim(),
+        note: form.note.trim(),
+        content: form.content,
+      })
+      prompts.value = prompts.value.map((item) => (item.id === updated.id ? updated : item))
+      fillForm(updated)
+      Message.success(`提示词「${updated.name}」已保存，旧内容已保留为隐藏快照`)
+    }
     emit('saved')
-    return true
   } catch (e) {
-    Message.error(getApiErrorMessage(e, '保存 Prompt 失败'))
-    return false
+    Message.error(getApiErrorMessage(e, isNew.value ? '新建提示词失败' : '保存提示词失败'))
   } finally {
     savingLocal.value = false
   }
 }
 
-/** 撤销未保存修改：回到上次保存（或刚加载）的 Prompt */
-function handleResetChanges() {
-  if (dirtyCount.value === 0 || busy.value) return
-  editedPrompt.value = baseline.value
-  Message.info('已撤销未保存的修改')
+async function duplicatePrompt(item: PromptLibraryItem): Promise<void> {
+  if (busy.value) return
+  try {
+    const created = await api.copyPrompt(item.id)
+    prompts.value = [...prompts.value, created]
+    Message.success(`已复制为「${created.name}」`)
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '复制提示词失败'))
+  }
 }
 
-/** 恢复默认 Prompt：仅自定义时可用；确认后 DELETE /ai/prompt?model=（幂等） */
-function handleRestoreDefault() {
-  if (!props.prompt || !isCustom.value || busy.value || restoring.value) return
-  const model = props.model
+function confirmDelete(item: PromptLibraryItem): void {
+  if (item.used_by_models.length > 0 || busy.value) return
   Modal.confirm({
-    title: '恢复默认 Prompt',
-    content: `将删除模型「${model}」的自定义 Prompt，回退到全局默认 Prompt；当前编辑内容与未保存修改都会丢失。确定继续？`,
+    title: '删除提示词',
+    content: `确定删除提示词「${item.name}」吗？删除后旧分析记录仍保留隐藏内容快照，但该提示词不能再被选用。`,
+    okText: '确认删除',
+    cancelText: '取消',
+    onOk: () => doDelete(item),
+  })
+}
+
+async function doDelete(item: PromptLibraryItem): Promise<void> {
+  try {
+    await api.deletePrompt(item.id)
+    prompts.value = prompts.value.filter((record) => record.id !== item.id)
+    if (selectedId.value === item.id) {
+      editing.value = false
+      selectedId.value = null
+      clearForm()
+    }
+    Message.success(`提示词「${item.name}」已删除`)
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '删除提示词失败'))
+  }
+}
+
+/** 把提示词设为当前模型绑定 */
+async function bindToModel(item: PromptLibraryItem): Promise<void> {
+  if (busy.value || item.id === props.prompt?.prompt_id) return
+  bindingId.value = item.id
+  try {
+    const data = await api.bindPrompt(props.model, item.id)
+    Message.success(data.message || `已设置模型「${props.model}」当前提示词为「${item.name}」`)
+    emit('saved')
+  } catch (e) {
+    Message.error(getApiErrorMessage(e, '设置当前提示词失败'))
+  } finally {
+    bindingId.value = null
+  }
+}
+
+function confirmResetDefault(): void {
+  if (!props.prompt || !isCustom.value || busy.value || resetting.value) return
+  Modal.confirm({
+    title: '恢复系统默认提示词',
+    content: `将解除模型「${props.model}」当前的命名提示词绑定，回退到只读系统默认 Prompt；提示词库记录不会被删除。确定继续？`,
     okText: '确认恢复默认',
     cancelText: '取消',
-    onOk: () => doRestoreDefault(model),
+    onOk: doResetDefault,
   })
 }
 
-async function doRestoreDefault(model: string) {
-  restoring.value = true
+async function doResetDefault(): Promise<void> {
+  resetting.value = true
   try {
-    const data = await api.resetPrompt(model)
-    const nextPrompt = data.prompt ?? ''
-    editedPrompt.value = nextPrompt
-    baseline.value = nextPrompt
-    const baseMessage = data.message || '已恢复默认 Prompt'
-    Message.success(`${baseMessage}；当前继承全局默认 Prompt`)
+    const data = await api.resetPrompt(props.model)
+    Message.success(data.message || '已恢复系统默认提示词')
     emit('saved')
   } catch (e) {
-    Message.error(getApiErrorMessage(e, '恢复默认 Prompt 失败'))
+    Message.error(getApiErrorMessage(e, '恢复系统默认提示词失败'))
   } finally {
-    restoring.value = false
+    resetting.value = false
   }
 }
 
-/** 读取当前模型的版本历史（最新在前；index 0 = 最新版本，保持后端旧语义） */
-async function loadVersions() {
-  if (!props.model) {
-    versions.value = []
-    return
-  }
-  versionsLoading.value = true
-  versionsError.value = ''
-  try {
-    const data = await api.fetchPromptVersions(props.model)
-    versions.value = data.versions ?? []
-  } catch (e) {
-    versionsError.value = getApiErrorMessage(e, '加载版本历史失败')
-    Message.error(versionsError.value)
-  } finally {
-    versionsLoading.value = false
-  }
+function formatTime(value: string): string {
+  const formatted = formatDateTime(value)
+  return formatted && formatted !== '-' ? formatted : '时间未知'
 }
 
-async function toggleVersions() {
-  versionsVisible.value = !versionsVisible.value
-  if (versionsVisible.value) await loadVersions()
-}
-
-/**
- * 保存版本：版本记录应反映当前 Prompt；有未保存修改时先保存 Prompt 再 save-version，
- * 随后展开并刷新版本历史（与旧逻辑一致）。
- */
-async function handleSaveVersion() {
-  if (!props.prompt || busy.value || versionSaving.value) return
-  if (!editedPrompt.value.trim()) {
-    Message.warning('Prompt 不能为空')
-    return
-  }
-  versionSaving.value = true
-  try {
-    if (dirtyCount.value > 0) {
-      const saved = await handleSave()
-      if (!saved) return
-    }
-    await api.savePromptVersion(props.model)
-    versionsVisible.value = true
-    Message.success('当前 Prompt 已保存为版本')
-    await loadVersions()
-  } catch (e) {
-    Message.error(getApiErrorMessage(e, '保存版本失败'))
-  } finally {
-    versionSaving.value = false
-  }
-}
-
-/** 回滚版本：先确认；取消不调用后端 */
-function handleRollback(index: number) {
-  if (busy.value || rollingBack.value) return
-  const versionNo = versions.value.length - index
-  Modal.confirm({
-    title: '回滚 Prompt 版本',
-    content: `确定回滚到版本 #${versionNo} 吗？该模型的当前 Prompt 与未保存的修改都会被覆盖。`,
-    okText: '确认回滚',
-    cancelText: '取消',
-    onOk: () => doRollback(index),
-  })
-}
-
-async function doRollback(index: number) {
-  rollingBack.value = true
-  try {
-    const data = await api.rollbackPrompt(index, props.model)
-    const nextPrompt = data.prompt ?? ''
-    editedPrompt.value = nextPrompt
-    baseline.value = nextPrompt
-    Message.success(data.message || '已回滚 Prompt')
-    emit('saved')
-    await loadVersions()
-  } catch (e) {
-    Message.error(getApiErrorMessage(e, '回滚 Prompt 失败'))
-  } finally {
-    rollingBack.value = false
-  }
-}
+onMounted(() => {
+  void loadLibrary()
+})
 </script>
 
 <template>
@@ -235,7 +323,9 @@ async function doRollback(index: number) {
     <template v-else>
       <div class="prompt-meta">
         <a-tag :color="isCustom ? 'arcoblue' : 'green'" size="small">
-          {{ isCustom ? '自定义 Prompt' : '继承全局默认 Prompt' }}
+          {{
+            isCustom ? `当前绑定：${prompt.prompt_name || '未命名提示词'}` : '继承系统默认 Prompt'
+          }}
         </a-tag>
         <span class="meta-item">
           当前版本：<code data-hash="current">{{ prompt.prompt_version }}</code>
@@ -243,88 +333,162 @@ async function doRollback(index: number) {
         <span class="meta-item">
           默认版本：<code data-hash="default">{{ prompt.default_prompt_version }}</code>
         </span>
-        <span class="meta-item">字符数：{{ charCount }}</span>
-        <span v-if="dirtyCount > 0" class="meta-item dirty">未保存 {{ dirtyCount }} 项</span>
+        <span class="meta-item">字符数：{{ prompt.prompt.length }}</span>
+        <span v-if="formDirty" class="meta-item dirty">未保存 1 项</span>
       </div>
 
       <p class="hint-text">
-        Prompt 按模型独立保存（prompt_configs.json）；修改仅影响模型「{{ model }}」后续的 AI
-        分析结果，不会切换当前生效模型。改动后建议先到「试跑」子页验证效果。
+        提示词库全局共享；模型只绑定其中一条或使用只读系统默认 Prompt。修改提示词正文只会影响后续 AI
+        分析，旧分析记录通过隐藏内容快照保留当时原文。删除仍被模型绑定的提示词前需先切换绑定。
       </p>
 
-      <a-textarea
-        v-model="editedPrompt"
-        :auto-size="{ minRows: 10, maxRows: 24 }"
-        placeholder="输入 AI 分析 Prompt..."
-        style="font-family: monospace; font-size: 13px"
-      />
+      <a-space wrap style="margin-bottom: 10px">
+        <a-button :loading="resetting" :disabled="!isCustom || busy" @click="confirmResetDefault">
+          恢复系统默认提示词
+        </a-button>
+        <a-button type="primary" :disabled="busy" @click="startCreate">新建提示词</a-button>
+      </a-space>
 
-      <div class="action-bar">
-        <a-space wrap>
-          <a-button type="primary" :loading="busy" :disabled="!canSave" @click="handleSave"
-            >保存 Prompt</a-button
-          >
-          <a-button :disabled="dirtyCount === 0 || busy" @click="handleResetChanges"
-            >撤销修改</a-button
-          >
-          <a-button :loading="restoring" :disabled="!canRestore" @click="handleRestoreDefault"
-            >恢复默认 Prompt</a-button
-          >
-        </a-space>
-        <span class="dirty-hint">
-          {{ dirtyCount > 0 ? `未保存 ${dirtyCount} 项修改` : '当前无未保存修改' }}
-        </span>
-      </div>
-
-      <p class="hint-text note">
-        「恢复默认 Prompt」仅在当前为自定义 Prompt 时可用：删除该模型的自定义 Prompt，回退到全局默认
-        Prompt（只读）。
-      </p>
-
-      <a-divider style="margin: 12px 0" />
-
-      <div class="version-toolbar">
-        <a-space wrap>
-          <a-button
-            size="small"
-            :loading="versionSaving"
-            :disabled="busy || versionSaving || !editedPrompt.trim()"
-            @click="handleSaveVersion"
-            >保存版本</a-button
-          >
-          <a-button size="small" @click="toggleVersions">
-            {{ versionsVisible ? '隐藏历史' : '版本历史' }}
-            {{ versions.length > 0 ? `（${versions.length}）` : '' }}
-          </a-button>
-        </a-space>
+      <div class="library-toolbar">
+        <a-input
+          v-model="keyword"
+          size="small"
+          placeholder="搜索名称 / 备注 / 正文..."
+          allow-clear
+          style="max-width: 280px"
+        />
         <span class="hint-text" style="margin: 0">
-          版本历史按模型独立读写；存在未保存修改时会先保存 Prompt 再记录版本。
+          共 {{ prompts.length }} 条提示词{{
+            keyword.trim() ? `，匹配 ${filteredPrompts.length} 条` : ''
+          }}
         </span>
+        <a-button size="small" :loading="libraryLoading" @click="loadLibrary">刷新</a-button>
       </div>
 
-      <div v-if="versionsVisible" class="prompt-versions">
-        <div v-if="versionsLoading" class="version-hint">正在加载版本历史...</div>
-        <div v-else-if="versionsError" class="version-hint error">
-          {{ versionsError }}
-          <a-button size="mini" style="margin-left: 8px" @click="loadVersions">重试</a-button>
+      <a-alert v-if="libraryError" type="error" style="margin-bottom: 8px">
+        {{ libraryError }}
+        <a-button size="mini" style="margin-left: 8px" @click="loadLibrary">重试</a-button>
+      </a-alert>
+
+      <div class="prompt-list">
+        <div v-if="libraryLoading && prompts.length === 0" class="library-hint">
+          正在加载提示词库...
         </div>
-        <template v-else-if="versions.length">
-          <div v-for="(v, i) in versions" :key="i" class="version-row">
-            <span class="version-text">
-              版本 #{{ versions.length - i }} — {{ formatVersionTime(v.saved_at) }}（{{ v.length }}
-              字符）
-            </span>
-            <a-button
-              size="mini"
-              :loading="rollingBack"
-              :disabled="busy || rollingBack"
-              @click="handleRollback(i)"
-              >回滚</a-button
-            >
+        <template v-else-if="filteredPrompts.length">
+          <div
+            v-for="item in filteredPrompts"
+            :key="item.id"
+            class="prompt-item"
+            :class="{ active: !isNew && selectedId === item.id }"
+          >
+            <div class="prompt-main" @click="selectPrompt(item)">
+              <div class="prompt-name">
+                {{ item.name }}
+                <a-tag v-if="item.id === prompt.prompt_id" color="green" size="small"
+                  >当前模型绑定</a-tag
+                >
+              </div>
+              <div class="prompt-sub">
+                {{ item.note || '无备注' }} · {{ item.content.length }} 字符 · Prompt
+                {{ item.content_hash }} · 更新于 {{ formatTime(item.updated_at) }}
+              </div>
+              <div v-if="item.used_by_models.length" class="prompt-sub">
+                使用模型：{{ item.used_by_models.join('、') }}
+              </div>
+            </div>
+            <a-space class="prompt-actions" :size="4" wrap>
+              <a-button size="small" @click="selectPrompt(item)">编辑</a-button>
+              <a-button
+                size="small"
+                :disabled="item.id === prompt.prompt_id || busy"
+                :loading="bindingId === item.id"
+                @click="bindToModel(item)"
+              >
+                设为当前
+              </a-button>
+              <a-button size="small" :disabled="busy" @click="duplicatePrompt(item)">复制</a-button>
+              <a-tooltip
+                :content="
+                  item.used_by_models.length
+                    ? `仍被模型使用，需先切换绑定：${item.used_by_models.join('、')}`
+                    : ''
+                "
+              >
+                <a-button
+                  size="small"
+                  status="danger"
+                  :disabled="item.used_by_models.length > 0 || busy"
+                  @click="confirmDelete(item)"
+                >
+                  删除
+                </a-button>
+              </a-tooltip>
+            </a-space>
           </div>
         </template>
-        <div v-else class="version-hint">暂无版本历史，修改 Prompt 后点击「保存版本」创建</div>
+        <div v-else-if="!libraryLoading" class="library-hint">
+          {{ keyword.trim() ? '没有匹配的提示词' : '提示词库为空，可点击「新建提示词」创建' }}
+        </div>
       </div>
+
+      <a-card
+        v-if="editing"
+        :title="editingTitle"
+        size="small"
+        style="margin-top: 12px"
+        class="prompt-editor"
+      >
+        <div class="form-row">
+          <span class="form-label">名称</span>
+          <a-input
+            v-model="form.name"
+            :max-length="100"
+            show-word-limit
+            placeholder="例如：标准穿搭标签分析"
+          />
+        </div>
+        <div class="form-row">
+          <span class="form-label">备注</span>
+          <a-input
+            v-model="form.note"
+            :max-length="500"
+            show-word-limit
+            placeholder="可选：用途、适用模型或特点"
+          />
+        </div>
+        <div class="editor-head">
+          <span class="form-label">正文</span>
+          <span class="char-count">{{ form.content.length }} 字符</span>
+          <a-button size="mini" :disabled="!prompt.default_prompt" @click="fillFromDefault">
+            填入系统默认正文
+          </a-button>
+        </div>
+        <a-textarea
+          v-model="form.content"
+          :auto-size="{ minRows: 10, maxRows: 24 }"
+          placeholder="输入 AI 分析 Prompt..."
+          style="font-family: monospace; font-size: 13px"
+        />
+        <div class="action-bar">
+          <a-space wrap>
+            <a-button
+              type="primary"
+              :loading="savingLocal || saving"
+              :disabled="!canSave"
+              @click="handleSave"
+            >
+              保存
+            </a-button>
+            <a-button v-if="!isNew" :disabled="!formDirty || busy" @click="resetEditor">
+              撤销修改
+            </a-button>
+            <a-button :disabled="busy" @click="cancelEdit">关闭编辑</a-button>
+          </a-space>
+          <span class="dirty-hint">
+            {{ formDirty ? '有未保存的修改' : '当前无未保存修改' }}
+          </span>
+        </div>
+      </a-card>
     </template>
   </a-card>
 </template>
@@ -362,8 +526,86 @@ async function doRollback(index: number) {
   line-height: 1.7;
   margin: 0 0 10px;
 }
-.hint-text.note {
-  margin-top: 8px;
+.library-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.library-hint {
+  font-size: 12px;
+  color: var(--ink-3);
+  padding: 8px 0;
+}
+.prompt-list {
+  max-height: 300px;
+  overflow-y: auto;
+}
+.prompt-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--sheet-2);
+}
+.prompt-item.active {
+  border-color: rgb(var(--primary-6));
+  background: var(--sheet);
+}
+.prompt-main {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.prompt-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.prompt-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.prompt-actions {
+  flex: 0 0 auto;
+}
+.prompt-editor :deep(.arco-card-body) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.form-label {
+  flex: 0 0 auto;
+  width: 40px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.editor-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.char-count {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--ink-3);
 }
 .action-bar {
   display: flex;
@@ -371,44 +613,10 @@ async function doRollback(index: number) {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-  margin-top: 12px;
+  margin-top: 4px;
 }
 .dirty-hint {
   font-size: 12px;
   color: var(--ink-3);
-}
-.version-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-.prompt-versions {
-  margin-top: 8px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-.version-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 8px;
-  background: var(--sheet-2);
-  border-radius: var(--radius-sm);
-  margin-bottom: 4px;
-  font-size: 12px;
-}
-.version-text {
-  white-space: nowrap;
-  color: var(--ink-2);
-}
-.version-hint {
-  font-size: 12px;
-  color: var(--ink-3);
-  margin-top: 4px;
-}
-.version-hint.error {
-  color: var(--seal);
 }
 </style>

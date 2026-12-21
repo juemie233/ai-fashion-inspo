@@ -19,7 +19,9 @@ from app.services.ai_service import analyze_image, analyze_video
 from app.services.ai_service.analyze import (
     analyze_image_detail,
     analyze_video_detail,
+    reset_analysis_prompt_metadata,
     reset_analysis_task_id,
+    set_analysis_prompt_metadata,
     set_analysis_task_id,
     write_unavailable_log,
 )
@@ -43,7 +45,7 @@ from app.services.task_runners.batch_analyze_helpers import (
     _raise_if_all_failed,
     _resolve_analysis_frames,
 )
-from app.services.model_prompt import get_model_prompt
+from app.services.model_prompt import get_model_prompt, resolve_prompt_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -517,6 +519,8 @@ async def _analyze_one_multi(
     model_name: str,
     prompt: str | None,
     apply_tags: bool,
+    prompt_id: int | None = None,
+    prompt_name: str | None = None,
 ) -> tuple[str, str, bool, str | None]:
     """按组合分析单个素材（独立数据库会话），返回 (素材 ID, 模型名, 是否成功, 失败原因)。
 
@@ -537,6 +541,8 @@ async def _analyze_one_multi(
                     model_name=model_name,
                     prompt=prompt,
                     apply_tags=apply_tags,
+                    prompt_id=prompt_id,
+                    prompt_name=prompt_name,
                 )
             else:
                 success = await analyze_image(
@@ -546,6 +552,8 @@ async def _analyze_one_multi(
                     model_name=model_name,
                     prompt=prompt,
                     apply_tags=apply_tags,
+                    prompt_id=prompt_id,
+                    prompt_name=prompt_name,
                 )
             if success:
                 return inspiration_id, model_name, True, None
@@ -637,6 +645,16 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
         prompt = combo.get("prompt")  # None = 执行时按模型解析当前 Prompt
         effective_prompt = prompt or get_model_prompt(model_name)
         prompt_label = combo.get("prompt_label") or "当前默认提示词"
+        combo_prompt_id = combo.get("prompt_id")
+        if isinstance(combo_prompt_id, int) and not isinstance(combo_prompt_id, bool) and combo_prompt_id > 0:
+            prompt_meta = {
+                "prompt_id": combo_prompt_id,
+                "prompt_name": combo.get("prompt_name") or prompt_label,
+            }
+        else:
+            prompt_meta = resolve_prompt_metadata(model_name, effective_prompt)
+            if combo.get("prompt_name"):
+                prompt_meta["prompt_name"] = combo["prompt_name"]
         # Prompt 版本哈希：用于重试幂等判定（与日志 prompt_version 口径一致）
         prompt_version = _prompt_version(effective_prompt)
         done_ids: set[str] = set()
@@ -656,6 +674,8 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
                 "effective_prompt": effective_prompt,
                 "prompt_label": prompt_label,
                 "prompt_version": prompt_version,
+                "prompt_id": prompt_meta.get("prompt_id"),
+                "prompt_name": prompt_meta.get("prompt_name"),
                 "done_ids": done_ids,
             }
         )
@@ -671,6 +691,8 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
         model_name = resolved["model_name"]
         effective_prompt = resolved["effective_prompt"]
         prompt_label = resolved["prompt_label"]
+        prompt_id = resolved["prompt_id"]
+        prompt_name = resolved["prompt_name"]
         done_ids = resolved["done_ids"]
 
         todo = [(iid, fp) for iid, fp in items if iid not in done_ids]
@@ -685,6 +707,7 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
             # 任务 id 上下文：本批次所有日志（含懒抽帧失败日志）带上当前任务 id；
             # gather 前 set、finally reset，子协程创建时继承。
             task_id_token = set_analysis_task_id(task.id)
+            prompt_meta_token = set_analysis_prompt_metadata(prompt_id, prompt_name)
             try:
                 # 懒抽帧：视频素材在本批次才抽关键帧（加载阶段不抽）；抽帧失败的
                 # 素材写失败日志（保留模型/Prompt/apply_tags 上下文）并计入
@@ -703,6 +726,8 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
                                 model_name=model_name,
                                 prompt=effective_prompt,
                                 apply_tags=apply_tags,
+                                prompt_id=prompt_id,
+                                prompt_name=prompt_name,
                             )
                             failed_items.append((iid, model_name, reason))
                             continue
@@ -722,6 +747,7 @@ async def execute_multi_analyze(db: AsyncSession, task: TaskQueue) -> None:
                     return_exceptions=True,
                 )
             finally:
+                reset_analysis_prompt_metadata(prompt_meta_token)
                 reset_analysis_task_id(task_id_token)
             for (iid, _frames), item_result in zip(resolvable, results, strict=True):
                 if isinstance(item_result, asyncio.CancelledError):

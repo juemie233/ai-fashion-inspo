@@ -26,11 +26,13 @@ const mocks = vi.hoisted(() => ({
     clearModelConfig: vi.fn(),
     copyModelConfig: vi.fn(),
     fetchPrompt: vi.fn(),
-    savePrompt: vi.fn(),
+    fetchPrompts: vi.fn(),
+    createPrompt: vi.fn(),
+    updatePrompt: vi.fn(),
+    copyPrompt: vi.fn(),
+    deletePrompt: vi.fn(),
+    bindPrompt: vi.fn(),
     resetPrompt: vi.fn(),
-    fetchPromptVersions: vi.fn(),
-    savePromptVersion: vi.fn(),
-    rollbackPrompt: vi.fn(),
   },
   routeQuery: {} as Record<string, string>,
   leaveGuard: null as
@@ -146,20 +148,26 @@ function promptFor(model: string): PromptData {
   if (model === MODEL_A) {
     return {
       prompt: '自定义分析 Prompt',
+      default_prompt: '默认分析 Prompt',
       length: 8,
       model,
       is_custom: true,
       prompt_version: 'a1b2c3d4',
       default_prompt_version: 'deadbeef',
+      prompt_id: 1,
+      prompt_name: '模型 A 模板',
     }
   }
   return {
     prompt: '默认分析 Prompt',
+    default_prompt: '默认分析 Prompt',
     length: 7,
     model,
     is_custom: false,
     prompt_version: 'deadbeef',
     default_prompt_version: 'deadbeef',
+    prompt_id: null,
+    prompt_name: '系统默认提示词',
   }
 }
 
@@ -262,35 +270,40 @@ beforeEach(() => {
     copied_config: true,
     copied_prompt: true,
   })
-  mocks.api.savePrompt.mockResolvedValue({
-    message: 'Prompt 已更新',
-    model: MODEL_A,
-    is_custom: true,
-    prompt_version: 'newhash1',
+  mocks.api.fetchPrompts.mockResolvedValue({
+    items: [
+      {
+        id: 1,
+        name: '模型 A 模板',
+        note: '',
+        content: '自定义分析 Prompt',
+        content_hash: 'a1b2c3d4',
+        created_at: '2026-12-21T00:00:00Z',
+        updated_at: '2026-12-21T00:00:00Z',
+        used_by_models: [MODEL_A],
+      },
+    ],
+    total: 1,
+  })
+  mocks.api.updatePrompt.mockResolvedValue({
+    id: 1,
+    name: '模型 A 模板',
+    note: '',
+    content: '新的分析 Prompt',
+    content_hash: 'newhash1',
+    created_at: '2026-12-21T00:00:00Z',
+    updated_at: '2026-12-21T00:00:00Z',
+    used_by_models: [MODEL_A],
+  })
+  mocks.api.bindPrompt.mockResolvedValue({
+    ...promptFor(MODEL_A),
+    message: '已设置当前提示词',
   })
   mocks.api.resetPrompt.mockResolvedValue({
-    message: '已恢复默认 Prompt',
+    ...promptFor(MODEL_B),
+    message: '已恢复系统默认提示词',
     model: MODEL_A,
     prompt: '默认分析 Prompt',
-    is_custom: false,
-    prompt_version: 'deadbeef',
-  })
-  mocks.api.fetchPromptVersions.mockResolvedValue({
-    versions: [],
-    current: '',
-    model: MODEL_A,
-    current_prompt_version: 'a1b2c3d4',
-  })
-  mocks.api.savePromptVersion.mockResolvedValue({
-    message: '已保存版本 #1',
-    total_versions: 1,
-    model: MODEL_A,
-  })
-  mocks.api.rollbackPrompt.mockResolvedValue({
-    message: '已回滚到版本 #1',
-    prompt: '回滚后的 Prompt',
-    model: MODEL_A,
-    current_prompt_version: 'rolled01',
   })
 })
 
@@ -522,7 +535,7 @@ describe('SettingsPanel · 保存后刷新', () => {
     expect(paramsForm(wrapper).timeout).toBe(200)
   })
 
-  it('Prompt 保存成功：刷新 overview + prompt（不刷新参数），dirty 清零', async () => {
+  it('Prompt 提示词保存成功：刷新 overview + prompt（不刷新参数），dirty 清零', async () => {
     const wrapper = await mountPanel()
     const promptTab = promptTabOf(wrapper)
     await promptTab.find('textarea').setValue('新的分析 Prompt')
@@ -532,23 +545,30 @@ describe('SettingsPanel · 保存后刷新', () => {
 
     const updatedPrompt: PromptData = {
       prompt: '新的分析 Prompt',
+      default_prompt: '默认分析 Prompt',
       length: 7,
       model: MODEL_A,
       is_custom: true,
       prompt_version: 'newhash1',
       default_prompt_version: 'deadbeef',
+      prompt_id: 1,
+      prompt_name: '模型 A 模板',
     }
     mocks.api.fetchPrompt.mockClear()
     mocks.api.fetchModelConfigOverview.mockClear()
     mocks.api.fetchConfig.mockClear()
     mocks.api.fetchPrompt.mockResolvedValueOnce(updatedPrompt)
 
-    await buttonIn(wrapper, '保存 Prompt').trigger('click')
+    await buttonIn(wrapper, '保存').trigger('click')
     await flushPromises()
     await wrapper.vm.$nextTick()
 
-    expect(mocks.api.savePrompt).toHaveBeenCalledTimes(1)
-    expect(mocks.api.savePrompt).toHaveBeenCalledWith(MODEL_A, '新的分析 Prompt')
+    expect(mocks.api.updatePrompt).toHaveBeenCalledTimes(1)
+    expect(mocks.api.updatePrompt).toHaveBeenCalledWith(1, {
+      name: '模型 A 模板',
+      note: '',
+      content: '新的分析 Prompt',
+    })
     expect(mocks.api.fetchModelConfigOverview).toHaveBeenCalledTimes(1)
     expect(mocks.api.fetchPrompt).toHaveBeenCalledTimes(1)
     expect(mocks.api.fetchPrompt).toHaveBeenCalledWith(MODEL_A)

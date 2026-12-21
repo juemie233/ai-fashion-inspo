@@ -1,24 +1,24 @@
-"""AI 子路由：分析配置、按模型 Prompt 与版本、模型配置总览、人物简介 Prompt。
+"""AI 子路由：分析配置、提示词库与模型绑定、模型配置总览、人物简介 Prompt。
 
 2026-12-15「参数调优重构」第一批（``docs/features/参数调优重构.md`` §5）：
 - 删除旧 ``GET/PUT /api/ai/settings``、``GET/PUT /api/ai/sampling-params`` 与
   置信度阈值（``AI_LOW_CONFIDENCE_THRESHOLD`` 全仓无消费者，已移除）；
 - 新增 ``GET/PUT /api/ai/config``：全局默认（只读）+ 模型覆盖，单请求原子保存；
 - 模型配置接口支持任意可用模型（缺省当前激活模型），新增按模型清除；
-- Prompt 接口全部按模型读写，新增 ``DELETE /api/ai/prompt`` 回退默认 Prompt；
 - 人物简介 Prompt 接口保持不变（前端迁移到人物管理页仅改调用位置）。
+
+2026-12-21 提示词库（``docs/features/参数调优重构.md`` §11）：
+- 新增全局命名提示词 CRUD 与复制：``/api/ai/prompts``、``/api/ai/prompts/{id}``；
+- 模型当前 Prompt 改为绑定模板：``GET/PUT/DELETE /api/ai/prompt``，移除旧版本历史/
+  保存版本/回滚接口；提示词库文件 ``prompt_library.json`` 保留隐藏内容快照供旧日志还原。
 """
 
-import asyncio
-import json
 import logging
-from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
 
 from app.config import settings
-from app.services.model_prompt import atomic_write_json
 from app.routers.ai_shared import (
     collect_available_models,
     normalize_model_name,
@@ -32,16 +32,16 @@ from app.schemas.ai_settings import (
     ModelConfigCopyResponse,
     ModelConfigDeleteResponse,
     ModelConfigOverviewResponse,
+    PromptBindRequest,
+    PromptBindResponse,
+    PromptCreateRequest,
+    PromptDeleteResponse,
+    PromptDuplicateRequest,
     PromptInfoResponse,
-    PromptResetResponse,
-    PromptRollbackRequest,
-    PromptRollbackResponse,
-    PromptSaveVersionResponse,
+    PromptItem,
+    PromptListResponse,
     PromptUpdateRequest,
-    PromptUpdateResponse,
-    PromptVersionsResponse,
 )
-from app.services.model_prompt import prompt_version as _prompt_version
 from app.services.model_config import (
     CONFIG_FIELDS,
     copy_model_config,
@@ -51,13 +51,14 @@ from app.services.model_config import (
     reset_model_config,
     update_model_config,
 )
+from app.services import model_prompt as prompt_lib
 from app.services.model_prompt import (
     copy_model_prompt,
     get_all_model_prompts,
-    get_model_prompt,
-    is_model_prompt_custom,
-    reset_model_prompt,
-    set_model_prompt,
+    PromptLibraryError,
+    PromptNameConflictError,
+    PromptNotFoundError,
+    PromptInUseError,
 )
 from app.services.person_bio_prompt import (
     DEFAULT_PERSON_BIO_PROMPT,
@@ -65,56 +66,12 @@ from app.services.person_bio_prompt import (
     reset_person_bio_prompt,
     set_person_bio_prompt,
 )
-from app.utils.time import format_utc, utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # 可选 query 参数 model：缺省取当前激活模型（Annotated 写法让直接调用 handler 时也能省参）
 ModelQuery = Annotated[str | None, Query(description="目标模型；缺省为当前激活模型")]
-
-
-# ============ Prompt 版本管理 ============
-
-# prompt 版本历史文件路径
-_prompt_versions_file = Path(__file__).parent.parent.parent / "prompt_versions.json"
-# 版本历史的读-改-写串行锁（与分析侧共享同一文件；写盘本身走原子替换）
-_prompt_versions_lock = asyncio.Lock()
-
-
-def _load_prompt_versions(model_name: str) -> list[dict]:
-    """加载指定模型的 prompt 版本历史。
-
-    兼容旧版顶层直接是列表的平铺格式（老用户的历史不能凭空消失）；服务层
-    ``model_prompt.get_prompt_versions`` 出于「不跨模型套用版本」的严格口径
-    忽略平铺格式，AI 设置页这里保留兼容读取，两者分工不同。
-    """
-    if not _prompt_versions_file.exists():
-        return []
-    try:
-        data = json.loads(_prompt_versions_file.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            versions = data.get(model_name, [])
-            return versions if isinstance(versions, list) else []
-        return data if isinstance(data, list) else []  # 兼容旧的平铺格式
-    except Exception as exc:
-        logger.debug("_load_prompt_versions: 忽略异常（预期降级）：%s", exc)
-        return []
-
-
-def _save_prompt_versions(model_name: str, versions: list[dict]) -> None:
-    """保存指定模型的 prompt 版本历史（保留最近 50 条）。"""
-    data = {}
-    if _prompt_versions_file.exists():
-        try:
-            data = json.loads(_prompt_versions_file.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                data = {}
-        except Exception as exc:
-            logger.debug("_save_prompt_versions: 忽略异常（预期降级）：%s", exc)
-            data = {}
-    data[model_name] = versions[-50:]
-    atomic_write_json(_prompt_versions_file, data)
 
 
 # ============ 配置读取辅助 ============
@@ -186,119 +143,139 @@ async def update_ai_config(payload: AIConfigUpdate) -> dict[str, Any]:
 # ============ 按模型 Prompt ============
 
 
+def _prompt_http_error(exc: PromptLibraryError) -> HTTPException:
+    """把提示词库异常映射为中文 HTTP 错误。"""
+    if isinstance(exc, PromptNotFoundError):
+        status_code = 404
+    elif isinstance(exc, (PromptInUseError, PromptNameConflictError)):
+        status_code = 409
+    else:
+        status_code = 400
+    return HTTPException(status_code=status_code, detail=str(exc))
+
+
+def _prompt_info(model: str) -> dict[str, Any]:
+    """组装模型当前生效提示词 + 绑定信息（GET / PUT / DELETE /prompt 共用）。"""
+    binding = prompt_lib.get_model_prompt_binding(model)
+    prompt = binding["content"] if binding else settings.ai_analysis_prompt
+    return {
+        "prompt": prompt,
+        "default_prompt": settings.ai_analysis_prompt,
+        "length": len(prompt),
+        "model": model,
+        "is_custom": binding is not None,
+        "prompt_version": prompt_lib.prompt_version(prompt),
+        "default_prompt_version": prompt_lib.prompt_version(settings.ai_analysis_prompt),
+        "prompt_id": binding["id"] if binding else None,
+        "prompt_name": binding["name"] if binding else "系统默认提示词",
+    }
+
+
+# ---------- 提示词库 CRUD ----------
+
+
+@router.get("/prompts", response_model=PromptListResponse)
+async def list_prompts_endpoint() -> dict[str, Any]:
+    """列出全部命名提示词模板（按 id 升序）及当前被哪些模型使用。"""
+    items = prompt_lib.list_prompts()
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/prompts", response_model=PromptItem)
+async def create_prompt_endpoint(payload: PromptCreateRequest) -> dict[str, Any]:
+    """新建命名提示词模板（自动记录首份隐藏内容快照）。"""
+    try:
+        return await prompt_lib.create_prompt(payload.name, payload.note, payload.content)
+    except PromptLibraryError as exc:
+        raise _prompt_http_error(exc) from None
+
+
+@router.get("/prompts/{prompt_id}", response_model=PromptItem)
+async def get_prompt_endpoint(prompt_id: int) -> dict[str, Any]:
+    """读取指定命名提示词模板详情。"""
+    record = prompt_lib.get_prompt(prompt_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"提示词 #{prompt_id} 不存在")
+    return record
+
+
+@router.put("/prompts/{prompt_id}", response_model=PromptItem)
+async def update_prompt_endpoint(
+    prompt_id: int,
+    payload: PromptUpdateRequest,
+) -> dict[str, Any]:
+    """修改命名提示词的名称/备注/正文；正文变化自动追加隐藏内容快照。"""
+    try:
+        return await prompt_lib.update_prompt(
+            prompt_id,
+            name=payload.name,
+            note=payload.note,
+            content=payload.content,
+        )
+    except PromptLibraryError as exc:
+        raise _prompt_http_error(exc) from None
+
+
+@router.delete("/prompts/{prompt_id}", response_model=PromptDeleteResponse)
+async def delete_prompt_endpoint(prompt_id: int) -> dict[str, Any]:
+    """删除未被任何模型绑定的提示词模板；历史快照保留。"""
+    try:
+        await prompt_lib.delete_prompt(prompt_id)
+    except PromptLibraryError as exc:
+        raise _prompt_http_error(exc) from None
+    return {"message": f"提示词 #{prompt_id} 已删除", "prompt_id": prompt_id}
+
+
+@router.post("/prompts/{prompt_id}/copy", response_model=PromptItem)
+async def duplicate_prompt_endpoint(
+    prompt_id: int,
+    payload: PromptDuplicateRequest,
+) -> dict[str, Any]:
+    """复制指定命名提示词为新模板。"""
+    try:
+        return await prompt_lib.duplicate_prompt(prompt_id, payload.name)
+    except PromptLibraryError as exc:
+        raise _prompt_http_error(exc) from None
+
+
+# ---------- 模型当前提示词绑定 ----------
+
+
 @router.get("/prompt", response_model=PromptInfoResponse)
 async def get_prompt(model: ModelQuery = None) -> dict[str, Any]:
-    """获取指定模型生效的分析 Prompt、是否自定义与内容版本哈希。"""
+    """获取指定模型当前生效提示词（绑定模板或系统默认）与绑定信息。"""
     target = await _resolve_model(model)
-    prompt = get_model_prompt(target)
-    default_prompt = settings.ai_analysis_prompt
-    return {
-        "prompt": prompt,
-        "length": len(prompt),
-        "model": target,
-        "is_custom": is_model_prompt_custom(target),
-        "prompt_version": _prompt_version(prompt),
-        "default_prompt_version": _prompt_version(default_prompt),
-    }
+    return _prompt_info(target)
 
 
-@router.put("/prompt", response_model=PromptUpdateResponse)
+@router.put("/prompt", response_model=PromptBindResponse)
 async def update_prompt(
-    payload: PromptUpdateRequest,
+    payload: PromptBindRequest,
     model: ModelQuery = None,
 ) -> dict[str, Any]:
-    """更新指定模型的 AI 分析 Prompt（按模型持久化到 prompt_configs.json）。"""
+    """设置指定模型的当前提示词模板；prompt_id=null 回退系统默认。"""
     target = await _resolve_model(model)
-    prompt = payload.prompt
-    if not prompt or not prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt 不能为空")
-    await set_model_prompt(target, prompt)
-    return {
-        "message": f"Prompt 已更新（模型 {target}，{len(prompt)} 字符）",
-        "model": target,
-        "is_custom": is_model_prompt_custom(target),
-        "prompt_version": _prompt_version(prompt),
-    }
+    try:
+        await prompt_lib.bind_model_prompt(target, payload.prompt_id)
+    except PromptLibraryError as exc:
+        raise _prompt_http_error(exc) from None
+    info = _prompt_info(target)
+    if payload.prompt_id is None:
+        message = f"已恢复模型 '{target}' 使用系统默认提示词"
+    else:
+        message = f"已设置模型 '{target}' 当前提示词为「{info['prompt_name']}」"
+    return {**info, "message": message}
 
 
-@router.delete("/prompt", response_model=PromptResetResponse)
+@router.delete("/prompt", response_model=PromptBindResponse)
 async def reset_prompt(model: ModelQuery = None) -> dict[str, Any]:
-    """删除指定模型的自定义 Prompt，回退全局默认 Prompt（幂等）。"""
+    """解除模型当前提示词绑定，回退只读系统默认 Prompt（幂等）。"""
     target = await _resolve_model(model)
-    await reset_model_prompt(target)
-    prompt = get_model_prompt(target)
+    await prompt_lib.bind_model_prompt(target, None)
+    info = _prompt_info(target)
     return {
-        "message": f"已清除模型 '{target}' 的自定义 Prompt，恢复默认 Prompt",
-        "model": target,
-        "prompt": prompt,
-        "is_custom": False,
-        "prompt_version": _prompt_version(prompt),
-    }
-
-
-# ============ Prompt 版本历史 ============
-
-
-@router.get("/prompt/versions", response_model=PromptVersionsResponse)
-async def prompt_versions(model: ModelQuery = None) -> dict[str, Any]:
-    """获取指定模型的 prompt 版本历史列表（最新在前）。"""
-    target = await _resolve_model(model)
-    versions = _load_prompt_versions(target)
-    current = get_model_prompt(target)
-    return {
-        "versions": versions[::-1],  # 最新的在前
-        "current": current[:100] + "...",
-        "model": target,
-        "current_prompt_version": _prompt_version(current),
-    }
-
-
-@router.post("/prompt/rollback", response_model=PromptRollbackResponse)
-async def rollback_prompt(payload: PromptRollbackRequest) -> dict[str, Any]:
-    """回滚指定模型的 prompt 到指定版本。
-
-    请求体 ``{"index": 0, "model": "..."}``：``index`` 0 = 最新版本（从 0 开始
-    的新→旧序号）；``model`` 缺省为当前激活模型。
-    """
-    target = await _resolve_model(payload.model)
-    versions = _load_prompt_versions(target)
-    idx = payload.index
-    real_idx = len(versions) - 1 - idx
-    if real_idx < 0 or real_idx >= len(versions):
-        raise HTTPException(status_code=400, detail="无效的版本索引")
-    version = versions[real_idx]
-    if not isinstance(version, dict) or not isinstance(version.get("prompt"), str):
-        raise HTTPException(status_code=400, detail="版本记录损坏，无法回滚")
-    prompt_text = version["prompt"]
-    await set_model_prompt(target, prompt_text)
-    return {
-        # versions 是旧→新存储，index 是新→旧序号；UI 展示的版本号也是旧→新编号
-        "message": f"已回滚到版本 #{len(versions) - idx}",
-        "prompt": prompt_text,
-        "model": target,
-        "current_prompt_version": _prompt_version(get_model_prompt(target)),
-    }
-
-
-@router.post("/prompt/save-version", response_model=PromptSaveVersionResponse)
-async def save_prompt_version(model: ModelQuery = None) -> dict[str, Any]:
-    """将指定模型当前生效的 prompt 保存为一个版本（用于回滚和对比）。"""
-    target = await _resolve_model(model)
-    async with _prompt_versions_lock:
-        versions = _load_prompt_versions(target)
-        prompt_text = get_model_prompt(target)
-        versions.append(
-            {
-                "prompt": prompt_text,
-                "saved_at": format_utc(utcnow()),
-                "length": len(prompt_text),
-            }
-        )
-        _save_prompt_versions(target, versions)
-    return {
-        "message": f"已保存版本 #{len(versions)}",
-        "total_versions": len(versions),
-        "model": target,
+        **info,
+        "message": f"已恢复模型 '{target}' 使用系统默认提示词",
     }
 
 

@@ -1,6 +1,6 @@
 # API 参考（路由清单）
 
-> **状态**：自动生成（2026-12-20，共 29 个模块 / 405 个端点）。
+> **状态**：自动生成（2026-12-21，共 29 个模块 / 409 个端点）。
 > 由 `scripts/data/gen_docs_from_code.py` 从 `backend/app/routers/*.py` 抽取，**不要手改**——
 > 改了 router 就重跑脚本（`--check` 可校验是否过期）。
 > 参数与响应结构以代码和 `/docs`（FastAPI 自动 OpenAPI，后端在跑时 `http://127.0.0.1:18888/docs`）为准。
@@ -10,13 +10,13 @@
 | 模块 | 前缀 | 端点数 |
 | --- | --- | ---: |
 | [admin](#admin) | `/api/admin` | 20 |
-| [ai_analysis](#ai_analysis) | `/api/ai` | 24 |
+| [ai_analysis](#ai_analysis) | `/api/ai` | 25 |
 | [ai_dashboard](#ai_dashboard) | `/api/ai` | 5 |
 | [ai_models](#ai_models) | `/api/ai` | 12 |
 | [ai_outfit](#ai_outfit) | `/api/ai` | 1 |
 | [ai_quality](#ai_quality) | `/api/ai` | 12 |
 | [ai_reset](#ai_reset) | `/api/ai` | 1 |
-| [ai_settings](#ai_settings) | `/api/ai` | 14 |
+| [ai_settings](#ai_settings) | `/api/ai` | 17 |
 | [app_release](#app_release) | `/api/app` | 2 |
 | [bloggers](#bloggers) | `/api/bloggers` | 44 |
 | [collections](#collections) | `/api/collections` | 18 |
@@ -85,7 +85,8 @@
 | `POST` | `/api/ai/retag/{tag_id}` | `retag_analysis_by_tag` | 按标签重新 AI 分析：对该标签下「由 AI 打标」的全部素材按当前提示词强制重跑。 |
 | `GET` | `/api/ai/history/model-names` | `get_history_model_names` | 获取分析历史中出现过的所有模型名称，供前端筛选（排除质量审核日志）。 |
 | `GET` | `/api/ai/history/prompt-versions` | `get_history_prompt_versions` | 获取分析历史中出现过的所有提示词版本（内容哈希）及记录数，供前端筛选。 |
-| `GET` | `/api/ai/prompt-options` | `get_prompt_options` | 获取组合分析可选的提示词列表（当前默认 + 历史保存版本）。 |
+| `GET` | `/api/ai/history/prompt-names` | `get_history_prompt_names` | 获取分析历史中出现过的提示词名称及记录数，供前端按名称筛选。 |
+| `GET` | `/api/ai/prompt-options` | `get_prompt_options` | 获取组合分析可选的提示词列表（当前模型提示词 + 全局命名提示词库）。 |
 | `DELETE` | `/api/ai/history/failed/all` | `delete_all_failed_logs` | 批量删除所有失败的分析日志。 |
 | `GET` | `/api/ai/history/{log_id}` | `get_analysis_detail` | 获取单条分析日志的详细信息，包含原始 AI 响应和关联标签。 |
 | `DELETE` | `/api/ai/history/{log_id}` | `delete_analysis_log` | 删除指定分析日志。 |
@@ -171,12 +172,15 @@
 | --- | --- | --- | --- |
 | `GET` | `/api/ai/config` | `get_ai_config` | 获取指定模型的生效参数、全局默认值与模型覆盖项。 |
 | `PUT` | `/api/ai/config` | `update_ai_config` | 保存指定模型的参数（一次写入 ``model_configs.json``，写锁串行化）。 |
-| `GET` | `/api/ai/prompt` | `get_prompt` | 获取指定模型生效的分析 Prompt、是否自定义与内容版本哈希。 |
-| `PUT` | `/api/ai/prompt` | `update_prompt` | 更新指定模型的 AI 分析 Prompt（按模型持久化到 prompt_configs.json）。 |
-| `DELETE` | `/api/ai/prompt` | `reset_prompt` | 删除指定模型的自定义 Prompt，回退全局默认 Prompt（幂等）。 |
-| `GET` | `/api/ai/prompt/versions` | `prompt_versions` | 获取指定模型的 prompt 版本历史列表（最新在前）。 |
-| `POST` | `/api/ai/prompt/rollback` | `rollback_prompt` | 回滚指定模型的 prompt 到指定版本。 |
-| `POST` | `/api/ai/prompt/save-version` | `save_prompt_version` | 将指定模型当前生效的 prompt 保存为一个版本（用于回滚和对比）。 |
+| `GET` | `/api/ai/prompts` | `list_prompts_endpoint` | 列出全部命名提示词模板（按 id 升序）及当前被哪些模型使用。 |
+| `POST` | `/api/ai/prompts` | `create_prompt_endpoint` | 新建命名提示词模板（自动记录首份隐藏内容快照）。 |
+| `GET` | `/api/ai/prompts/{prompt_id}` | `get_prompt_endpoint` | 读取指定命名提示词模板详情。 |
+| `PUT` | `/api/ai/prompts/{prompt_id}` | `update_prompt_endpoint` | 修改命名提示词的名称/备注/正文；正文变化自动追加隐藏内容快照。 |
+| `DELETE` | `/api/ai/prompts/{prompt_id}` | `delete_prompt_endpoint` | 删除未被任何模型绑定的提示词模板；历史快照保留。 |
+| `POST` | `/api/ai/prompts/{prompt_id}/copy` | `duplicate_prompt_endpoint` | 复制指定命名提示词为新模板。 |
+| `GET` | `/api/ai/prompt` | `get_prompt` | 获取指定模型当前生效提示词（绑定模板或系统默认）与绑定信息。 |
+| `PUT` | `/api/ai/prompt` | `update_prompt` | 设置指定模型的当前提示词模板；prompt_id=null 回退系统默认。 |
+| `DELETE` | `/api/ai/prompt` | `reset_prompt` | 解除模型当前提示词绑定，回退只读系统默认 Prompt（幂等）。 |
 | `DELETE` | `/api/ai/model-config` | `reset_model_config_endpoint` | 清除指定模型的参数覆盖（不影响 Prompt），回退全局默认值；无覆盖时幂等。 |
 | `GET` | `/api/ai/model-config/overview` | `model_config_overview` | 返回全部可用模型的参数/Prompt 定制总览（激活优先 + 名称排序）。 |
 | `POST` | `/api/ai/model-config/copy` | `copy_model_config_endpoint` | 把某模型的参数覆盖与 Prompt 复制到另一模型。 |

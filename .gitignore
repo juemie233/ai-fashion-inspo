@@ -113,6 +113,10 @@ web/playwright-report/
 prompt_configs.json
 backend/prompt_configs.json
 
+# 全局提示词库（命名模板 + 隐藏内容快照 + 模型绑定，运行时数据）
+prompt_library.json
+backend/prompt_library.json
+
 # 实验图一律不入库：对比图/截图放 STORAGE_ROOT/poc/（见 docs/ops/运行产物与实验数据管理.md §8.2）
 # 早期只挡了 docs 根目录（docs/*.jpg），docs/pose/*.jpg 这类子目录的图会被误提交；
 # gitignore 不支持 {a,b} 花括号展开，只能逐条列扩展名。

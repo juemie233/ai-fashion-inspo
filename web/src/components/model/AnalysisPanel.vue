@@ -74,6 +74,7 @@ const {
   historyFilter,
   historyModelFilter,
   historyPromptFilter,
+  historyPromptNameFilter,
   historySearchId,
   historyStartDate,
   historyEndDate,
@@ -82,11 +83,13 @@ const {
   selectedHistoryIds,
   historyModelNames,
   historyPromptVersions,
+  historyPromptNames,
   clearingFailed,
   retryingAll,
   filterHistory,
   filterByModel,
   filterByPrompt,
+  filterByPromptName,
   searchById,
   filterByDate,
   sortByTime,
@@ -162,6 +165,7 @@ onMounted(() => {
   historyApi.loadHistory()
   historyApi.loadModelNames()
   historyApi.loadPromptVersions()
+  historyApi.loadPromptNames()
   queueApi.startPolling()
   queueApi.resumeBatchAnalyzeTask()
 })
@@ -210,6 +214,7 @@ onUnmounted(() => {
       v-model:history-filter="historyFilter"
       v-model:history-model-filter="historyModelFilter"
       v-model:history-prompt-filter="historyPromptFilter"
+      v-model:history-prompt-name-filter="historyPromptNameFilter"
       v-model:history-search-id="historySearchId"
       :history="history"
       :history-total="historyTotal"
@@ -222,12 +227,14 @@ onUnmounted(() => {
       :selected-history-ids="selectedHistoryIds"
       :history-model-names="historyModelNames"
       :history-prompt-versions="historyPromptVersions"
+      :history-prompt-names="historyPromptNames"
       :clearing-failed="clearingFailed"
       :retrying-all="retryingAll"
       :queue-failed-count="queueStats.failed"
       @filter-history="filterHistory"
       @filter-by-model="filterByModel"
       @filter-by-prompt="filterByPrompt"
+      @filter-by-prompt-name="filterByPromptName"
       @search-by-id="searchById"
       @filter-by-date="filterByDate"
       @sort-by-time="sortByTime"

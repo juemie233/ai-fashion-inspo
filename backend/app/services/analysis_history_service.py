@@ -10,7 +10,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, delete, func, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -81,6 +81,17 @@ def _log_status(error: str | None) -> str:
     return log_status(error)
 
 
+def _resolve_prompt_name(prompt_name: str | None, prompt_version_value: str | None) -> str | None:
+    """日志提示词名称快照优先；旧日志按内容 hash 从提示词库/隐藏快照反查。"""
+    if prompt_name:
+        return prompt_name
+    if not prompt_version_value:
+        return None
+    from app.services.model_prompt import prompt_label_map
+
+    return prompt_label_map().get(prompt_version_value)
+
+
 def _chunk_ids(ids: list[int], size: int = 500) -> list[list[int]]:
     from app.services.analysis_common import chunk_ids
 
@@ -121,6 +132,7 @@ async def get_analysis_history(
     end_date: str | None = None,
     sort_by: str | None = None,
     prompt_version: str | None = None,
+    prompt_name: str | None = None,
 ) -> dict:
     """分页查询分析历史记录（仅标签分析，排除质量审核日志），返回 items + total。
 
@@ -140,6 +152,20 @@ async def get_analysis_history(
         query = query.where(AIAnalysisLog.model_name == model_name)
     if prompt_version:
         query = query.where(AIAnalysisLog.prompt_version == prompt_version)
+    if prompt_name:
+        # 新日志直接匹配 prompt_name 快照；旧日志没有该列值时按提示词库/快照的
+        # hash → 名称映射反查 prompt_version，保证迁移前记录也能按名称筛选。
+        from app.services.model_prompt import prompt_label_map
+
+        hashes = [
+            content_hash
+            for content_hash, label in prompt_label_map().items()
+            if label == prompt_name
+        ]
+        condition = AIAnalysisLog.prompt_name == prompt_name
+        if hashes:
+            condition = or_(condition, AIAnalysisLog.prompt_version.in_(hashes))
+        query = query.where(condition)
     if inspiration_id:
         query = query.where(AIAnalysisLog.inspiration_id.contains(inspiration_id))
     if start_date:
@@ -221,6 +247,8 @@ async def get_analysis_history(
                 "inspiration_id": log.inspiration_id,
                 "model_name": log.model_name,
                 "prompt_version": log.prompt_version,
+                "prompt_id": log.prompt_id,
+                "prompt_name": _resolve_prompt_name(log.prompt_name, log.prompt_version),
                 "apply_tags": _normalize_apply_tags(log.apply_tags),
                 "log_type": log.log_type or "analysis",
                 "thumbnail_path": insp.thumbnail_path if insp else None,
@@ -245,6 +273,7 @@ async def export_analysis_history(
     end_date: str | None,
     sort_by: str | None,
     prompt_version: str | None = None,
+    prompt_name: str | None = None,
 ) -> list[dict]:
     """导出分析历史（不分页，上限 10000 条），复用列表过滤与排序逻辑。"""
     result = await get_analysis_history(
@@ -258,6 +287,7 @@ async def export_analysis_history(
         end_date,
         sort_by,
         prompt_version,
+        prompt_name,
     )
     return result["items"]
 
@@ -621,6 +651,8 @@ async def get_analysis_detail(db: AsyncSession, log_id: int) -> dict | None:
         "inspiration_id": log.inspiration_id,
         "model_name": log.model_name,
         "prompt_version": log.prompt_version,
+        "prompt_id": log.prompt_id,
+        "prompt_name": _resolve_prompt_name(log.prompt_name, log.prompt_version),
         "apply_tags": _normalize_apply_tags(log.apply_tags),
         "model_version": log.model_version,
         "log_type": log.log_type or "analysis",
@@ -706,7 +738,9 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
         "id": log.id,
         "model_name": log.model_name,
         "prompt_version": log.prompt_version,
-        "prompt_text": _resolve_prompt_text(log.model_name, log.prompt_version),
+        "prompt_id": log.prompt_id,
+        "prompt_name": _resolve_prompt_name(log.prompt_name, log.prompt_version),
+        "prompt_text": _resolve_prompt_text(log.prompt_version),
         "apply_tags": _normalize_apply_tags(log.apply_tags),
         "model_version": log.model_version,
         "processing_time_ms": log.processing_time_ms,
@@ -731,32 +765,17 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
     }
 
 
-def _resolve_prompt_text(model_name: str, prompt_version_value: str | None) -> str | None:
-    """按模型与日志中的提示词版本还原当时提示词原文。
+def _resolve_prompt_text(prompt_version_value: str | None) -> str | None:
+    """按日志中的提示词内容哈希还原当时提示词原文。
 
     分析日志只存内容哈希（prompt_version）。对比界面需要展示当时实际使用的
-    提示词时，先比对模型当前 Prompt；未命中再查该模型的版本历史。旧日志或
-    版本历史已被清理时返回 None，由前端提示「原文未找到」，不能把当前
-    Prompt 冒充历史 Prompt。
+    提示词时，从全局提示词库及其隐藏内容快照中按 hash 还原；旧日志或快照
+    已被清理时返回 None，由前端提示「原文未找到」，不能把当前 Prompt
+    冒充历史 Prompt。
     """
-    if not prompt_version_value:
-        return None
-    from app.services.model_prompt import (
-        get_model_prompt,
-        get_prompt_versions,
-        prompt_version as compute_prompt_version,
-    )
+    from app.services.model_prompt import resolve_prompt_text_by_hash
 
-    current = get_model_prompt(model_name)
-    if compute_prompt_version(current) == prompt_version_value:
-        return current
-    for version in get_prompt_versions(model_name):
-        if not isinstance(version, dict):
-            continue
-        text = version.get("prompt")
-        if isinstance(text, str) and compute_prompt_version(text) == prompt_version_value:
-            return text
-    return None
+    return resolve_prompt_text_by_hash(prompt_version_value)
 
 
 async def get_analysis_comparison(db: AsyncSession, inspiration_id: str) -> dict:
@@ -856,6 +875,24 @@ async def get_history_prompt_versions(db: AsyncSession) -> list[dict]:
     return [{"prompt_version": row.prompt_version, "count": row.count} for row in result.all()]
 
 
+async def get_history_prompt_names(db: AsyncSession) -> list[dict]:
+    """获取分析历史中出现过的提示词名称及记录数，供前端按名称筛选。"""
+    result = await db.execute(
+        select(
+            AIAnalysisLog.prompt_name,
+            func.count().label("count"),
+        )
+        .where(
+            _analysis_log_filter(),
+            AIAnalysisLog.prompt_name.isnot(None),
+            AIAnalysisLog.prompt_name != "",
+        )
+        .group_by(AIAnalysisLog.prompt_name)
+        .order_by(func.max(AIAnalysisLog.id).desc())
+    )
+    return [{"prompt_name": row.prompt_name, "count": row.count} for row in result.all()]
+
+
 async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
     """按日志 ID 批量对比多条分析记录（多模型 × 多提示词组合分析结果对比）。
 
@@ -936,7 +973,9 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
                 "inspiration_id": log.inspiration_id,
                 "model_name": log.model_name,
                 "prompt_version": log.prompt_version,
-                "prompt_text": _resolve_prompt_text(log.model_name, log.prompt_version),
+                "prompt_id": log.prompt_id,
+                "prompt_name": _resolve_prompt_name(log.prompt_name, log.prompt_version),
+                "prompt_text": _resolve_prompt_text(log.prompt_version),
                 "apply_tags": _normalize_apply_tags(log.apply_tags),
                 "processing_time_ms": log.processing_time_ms,
                 "error": log.error,

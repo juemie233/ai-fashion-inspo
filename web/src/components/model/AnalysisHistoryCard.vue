@@ -36,6 +36,7 @@ const props = defineProps<{
   historyFilter: string | null
   historyModelFilter: string | null
   historyPromptFilter: string | null
+  historyPromptNameFilter: string | null
   historySearchId: string
   historyStartDate: number | null
   historyEndDate: number | null
@@ -44,6 +45,7 @@ const props = defineProps<{
   selectedHistoryIds: Set<number>
   historyModelNames: string[]
   historyPromptVersions: Array<{ prompt_version: string; count: number }>
+  historyPromptNames: Array<{ prompt_name: string; count: number }>
   clearingFailed: boolean
   retryingAll: boolean
   queueFailedCount: number
@@ -56,6 +58,8 @@ const emit = defineEmits<{
   (e: 'filterByModel', value: string | null): void
   (e: 'update:historyPromptFilter', value: string | null): void
   (e: 'filterByPrompt', value: string | null): void
+  (e: 'update:historyPromptNameFilter', value: string | null): void
+  (e: 'filterByPromptName', value: string | null): void
   (e: 'update:historySearchId', value: string): void
   (e: 'searchById'): void
   (e: 'filterByDate', start: number | null, end: number | null): void
@@ -109,6 +113,13 @@ function onPromptFilterUpdate(v: unknown) {
   const value = (v as string) || null
   emit('update:historyPromptFilter', value)
   emit('filterByPrompt', value)
+}
+
+/** 提示词名称筛选变化：同步 v-model 并触发加载 */
+function onPromptNameFilterUpdate(v: unknown) {
+  const value = (v as string) || null
+  emit('update:historyPromptNameFilter', value)
+  emit('filterByPromptName', value)
 }
 
 // ===== 批量对比（勾选同一素材的多条记录） =====
@@ -364,6 +375,33 @@ const columns = computed<TableColumnData[]>(() => [
     },
   },
   {
+    title: '提示词',
+    dataIndex: 'prompt_name',
+    width: 120,
+    render: ({ record }) => {
+      const row = record as HistoryItem
+      const label = row.prompt_name || (row.prompt_version ? `Prompt ${row.prompt_version}` : '-')
+      const full = [row.prompt_name, row.prompt_version ? `Prompt ${row.prompt_version}` : '']
+        .filter(Boolean)
+        .join(' · ')
+      return h(
+        Tooltip,
+        { position: 'tl', content: full || '未记录提示词' },
+        {
+          default: () =>
+            h(
+              'span',
+              {
+                style:
+                  'display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:help',
+              },
+              label,
+            ),
+        },
+      )
+    },
+  },
+  {
     title: '状态',
     dataIndex: 'status',
     width: 70,
@@ -590,6 +628,21 @@ const columns = computed<TableColumnData[]>(() => [
         style="width: 160px"
         @change="onModelFilterUpdate"
         placeholder="按模型筛选"
+        allow-clear
+      />
+      <a-select
+        v-if="historyPromptNames.length"
+        :model-value="historyPromptNameFilter ?? undefined"
+        :options="
+          historyPromptNames.map((item) => ({
+            label: `${item.prompt_name} (${item.count})`,
+            value: item.prompt_name,
+          }))
+        "
+        size="small"
+        style="width: 190px"
+        @change="onPromptNameFilterUpdate"
+        placeholder="按提示词名称筛选"
         allow-clear
       />
       <a-select

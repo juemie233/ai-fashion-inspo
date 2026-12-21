@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   refreshFilterOptions: vi.fn(),
   loadModelNames: vi.fn(),
   loadPromptVersions: vi.fn(),
+  loadPromptNames: vi.fn(),
   abortHistoryRequest: vi.fn(),
 }))
 
@@ -75,6 +76,7 @@ vi.mock('@/composables/useAnalysisHistory', async () => {
         historyFilter: ref(null),
         historyModelFilter: ref(null),
         historyPromptFilter: ref(null),
+        historyPromptNameFilter: ref(null),
         historySearchId: ref(''),
         historyStartDate: ref(null),
         historyEndDate: ref(null),
@@ -83,11 +85,13 @@ vi.mock('@/composables/useAnalysisHistory', async () => {
         selectedHistoryIds: ref(new Set<number>()),
         historyModelNames: ref([]),
         historyPromptVersions: ref([]),
+        historyPromptNames: ref([]),
         clearingFailed: ref(false),
         retryingAll: ref(false),
         filterHistory: noop,
         filterByModel: noop,
         filterByPrompt: noop,
+        filterByPromptName: noop,
         searchById: noop,
         filterByDate: noop,
         sortByTime: noop,
@@ -105,6 +109,7 @@ vi.mock('@/composables/useAnalysisHistory', async () => {
         loadHistory: mocks.loadHistory,
         loadModelNames: mocks.loadModelNames,
         loadPromptVersions: mocks.loadPromptVersions,
+        loadPromptNames: mocks.loadPromptNames,
         refreshFilterOptions: mocks.refreshFilterOptions,
         abortHistoryRequest: mocks.abortHistoryRequest,
       }
@@ -217,6 +222,7 @@ describe('AnalysisPanel · 组合分析结果卡片接线', () => {
     expect(mocks.loadHistory).toHaveBeenCalled()
     expect(mocks.loadModelNames).toHaveBeenCalled()
     expect(mocks.loadPromptVersions).toHaveBeenCalled()
+    expect(mocks.loadPromptNames).toHaveBeenCalled()
     expect(mocks.startPolling).toHaveBeenCalled()
     expect(mocks.resumeBatchAnalyzeTask).toHaveBeenCalled()
 

@@ -103,6 +103,7 @@ function analysis(id: number, over: Partial<CompareData['analyses'][number]> = {
     id,
     model_name: `model-${id}`,
     prompt_version: `v${id}`,
+    prompt_name: `模板${id}`,
     prompt_text: `提示词 ${id}`,
     processing_time_ms: 1000 * id,
     error: null,
@@ -168,6 +169,8 @@ describe('AnalysisCompareModal · 选择两条结果并对比', () => {
       '提示词 3',
     ])
     expect(wrapper.text()).toContain('共同 1')
+    expect(wrapper.text()).toContain('模板1')
+    expect(wrapper.text()).toContain('模板3')
     expect(wrapper.text()).toContain('仅左侧 1')
     expect(wrapper.text()).toContain('仅右侧 1')
     // 共同标签与两侧独有标签按图例着色

@@ -20,10 +20,10 @@ export interface PersonFrequencyItem {
   count: number
 }
 
-/** 提示词版本质量指标（按「提示词版本 × 模型」聚合） */
+/** 提示词质量指标（按「提示词内容版本 × 模型」聚合） */
 export interface PromptQualityItem {
   prompt_version: string | null
-  /** 可读版本名（当前提示词 / 版本 #N / 未登记版本） */
+  /** 可读名称（提示词名称 / 系统默认提示词 / 未登记版本） */
   version_label: string
   model_name: string | null
   analyses: number

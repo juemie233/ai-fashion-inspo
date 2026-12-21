@@ -209,6 +209,6 @@ describe('AnalysisCompareBatchModal · 提示词展示', () => {
     )
 
     expect(wrapper.find('.prompt-text').text()).toBe('请分析这张穿搭图并只输出 JSON')
-    expect(wrapper.text()).toContain('未找到 Prompt v2 的原文')
+    expect(wrapper.text()).toContain('未找到提示词（Prompt v2）的原文')
   })
 })

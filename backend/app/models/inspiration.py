@@ -261,6 +261,11 @@ class AIAnalysisLog(Base):
     prompt_version: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
     )  # 分析所用 Prompt 的内容哈希（前 8 位），用于版本追溯
+    # 分析所用提示词模板的稳定 id 与当时名称快照（提示词库为运行时 JSON，不建外键）。
+    # 旧日志与直接传入临时 Prompt 的调用可能为 NULL；prompt_name 在模板改名/删除后
+    # 仍保留当时的展示名称。
+    prompt_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    prompt_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     model_version: Mapped[str | None] = mapped_column(
         String(64), nullable=True, index=True
     )  # 模型版本标识（当前为模型名，如 qwen3-vl:8b-instruct）

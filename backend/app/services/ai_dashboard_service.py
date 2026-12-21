@@ -232,44 +232,15 @@ async def collect_quality_dashboard(db: AsyncSession) -> dict:
 # ============ 提示词版本质量对比（AI 打标质量闭环 P2） ============
 
 
-def _prompt_hash(prompt: str) -> str:
-    """Prompt 内容哈希前 8 位（与 ai_analysis_log.prompt_version 写入口径一致）。"""
-    import hashlib
-
-    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:8]
-
-
 def _version_labels() -> dict[str, str]:
     """构建 prompt_version 哈希 → 可读标签的映射。
 
-    来源：prompt_configs.json 的当前提示词（标记「当前」）与
-    prompt_versions.json 的历史版本（按模型内序号标记），让看板不必显示裸哈希。
+    来源：全局提示词库的命名模板与隐藏内容快照（含旧版迁移数据），
+    让看板按提示词名称而不是裸 hash 展示。
     """
-    import json
-    from pathlib import Path
+    from app.services.model_prompt import prompt_label_map
 
-    from app.services.model_prompt import get_all_model_prompts
-
-    labels: dict[str, str] = {}
-    for model, prompt in get_all_model_prompts().items():
-        if prompt:
-            labels.setdefault(_prompt_hash(prompt), f"当前提示词（{model}）")
-
-    versions_file = Path(__file__).resolve().parent.parent.parent / "prompt_versions.json"
-    if versions_file.exists():
-        try:
-            data = json.loads(versions_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        if isinstance(data, dict):
-            for model, versions in data.items():
-                if not isinstance(versions, list):
-                    continue
-                for idx, item in enumerate(versions, 1):
-                    prompt = item.get("prompt") if isinstance(item, dict) else None
-                    if prompt:
-                        labels.setdefault(_prompt_hash(prompt), f"版本 #{idx}（{model}）")
-    return labels
+    return prompt_label_map()
 
 
 def _collect_raw_names(tags_data: dict) -> list[str]:

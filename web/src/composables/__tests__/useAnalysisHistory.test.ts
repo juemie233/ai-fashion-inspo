@@ -103,6 +103,7 @@ describe('useAnalysisHistory', () => {
       h.historyFilter.value = 'failed'
       h.historyModelFilter.value = 'qwen3-vl:8b-instruct'
       h.historyPromptFilter.value = 'abc123'
+      h.historyPromptNameFilter.value = '模板 A'
       h.historySearchId.value = '  insp-42  '
       h.historyStartDate.value = new Date(2026, 0, 5).getTime()
       h.historyEndDate.value = new Date(2026, 0, 31).getTime()
@@ -119,6 +120,7 @@ describe('useAnalysisHistory', () => {
             status: 'failed',
             model_name: 'qwen3-vl:8b-instruct',
             prompt_version: 'abc123',
+            prompt_name: '模板 A',
             inspiration_id: 'insp-42', // 去首尾空白
             // 本地起始日 00:00:00 与结束日次日 00:00:00 前 1ms 的 UTC ISO
             start_date: new Date(2026, 0, 5, 0, 0, 0, 0).toISOString(),
@@ -137,6 +139,7 @@ describe('useAnalysisHistory', () => {
       ['filterHistory', 'historyFilter', 'failed'],
       ['filterByModel', 'historyModelFilter', 'm1'],
       ['filterByPrompt', 'historyPromptFilter', 'p1'],
+      ['filterByPromptName', 'historyPromptNameFilter', '模板 A'],
     ] as const)('%s 会把页码重置为 1 并清空选中', async (method, field, value) => {
       const h = setup()
       h.historyPage.value = 3
@@ -263,12 +266,15 @@ describe('useAnalysisHistory', () => {
       mocks.get
         .mockResolvedValueOnce({ data: { models: ['m1', 'm2'] } })
         .mockResolvedValueOnce({ data: { versions: [{ prompt_version: 'p1', count: 3 }] } })
+        .mockResolvedValueOnce({ data: { names: [{ prompt_name: '模板 A', count: 2 }] } })
 
       await h.loadModelNames()
       await h.loadPromptVersions()
+      await h.loadPromptNames()
 
       expect(h.historyModelNames.value).toEqual(['m1', 'm2'])
       expect(h.historyPromptVersions.value).toEqual([{ prompt_version: 'p1', count: 3 }])
+      expect(h.historyPromptNames.value).toEqual([{ prompt_name: '模板 A', count: 2 }])
     })
 
     it('refreshFilterOptions 同时刷新模型与提示词版本（任务完成/历史刷新时用）', async () => {
@@ -276,13 +282,16 @@ describe('useAnalysisHistory', () => {
       mocks.get
         .mockResolvedValueOnce({ data: { models: ['m-new'] } })
         .mockResolvedValueOnce({ data: { versions: [{ prompt_version: 'p-new', count: 1 }] } })
+        .mockResolvedValueOnce({ data: { names: [{ prompt_name: '模板 B', count: 1 }] } })
 
       await h.refreshFilterOptions()
 
       expect(mocks.get).toHaveBeenCalledWith('/ai/history/model-names')
       expect(mocks.get).toHaveBeenCalledWith('/ai/history/prompt-versions')
+      expect(mocks.get).toHaveBeenCalledWith('/ai/history/prompt-names')
       expect(h.historyModelNames.value).toEqual(['m-new'])
       expect(h.historyPromptVersions.value).toEqual([{ prompt_version: 'p-new', count: 1 }])
+      expect(h.historyPromptNames.value).toEqual([{ prompt_name: '模板 B', count: 1 }])
     })
 
     it('refreshFilterOptions 默认节流 5s（轮询期间不重复打下拉接口），force=true 强制刷新', async () => {
@@ -295,7 +304,7 @@ describe('useAnalysisHistory', () => {
       expect(mocks.get.mock.calls.length).toBe(callsAfterFirst)
 
       await h.refreshFilterOptions(true) // 任务完成/手动刷新：强制
-      expect(mocks.get.mock.calls.length).toBe(callsAfterFirst + 2)
+      expect(mocks.get.mock.calls.length).toBe(callsAfterFirst + 3)
     })
 
     it('下拉加载失败静默（不影响主列表）', async () => {

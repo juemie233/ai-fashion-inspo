@@ -51,11 +51,11 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 | --- | --- | --- |
 | 默认视觉模型 | `.env` 的 `OLLAMA_VISION_MODEL` | 默认 `qwen3-vl:8b-instruct` |
 | 模型级采样参数 / 超时 | `backend/model_configs.json` | 按模型名隔离（thinking 模型需要更大超时与 `num_predict`），未配置回退全局 |
-| 模型级 Prompt | `backend/prompt_configs.json` | 按模型名隔离，未配置回退 `settings.ai_analysis_prompt` |
+| 提示词库 | `backend/prompt_library.json` | 全局命名提示词模板（稳定 id / 名称 / 备注 / 正文 / 隐藏内容快照）+ 模型当前绑定；未绑定模型回退 `settings.ai_analysis_prompt`（只读系统默认）。旧版 `prompt_configs.json` / `prompt_versions.json` 首次读取自动迁移，旧文件保留 |
 | 视频专用 Prompt 后缀 | `.env` 的 `VIDEO_ANALYSIS_PROMPT_SUFFIX` | 视频逐帧分析时追加在基础 Prompt 末尾；置空关闭；版本哈希写入融合摘要 |
 | 标签名长度上限 | `TAG_NAME_MAX_LENGTH` | 默认 12，超长截断/过滤 |
 
-> 两个 JSON 都是**运行时数据**（本地维护），不入库；分析日志记录 `prompt_version`（提示词内容哈希前 8 位）与 `model_version`，便于按版本对比。
+> 这些 JSON 都是**运行时数据**（本地维护），不入库；分析日志记录 `prompt_version`（提示词内容哈希前 8 位）、`prompt_id` / `prompt_name`（实际使用的模板快照）与 `model_version`，便于按版本追溯。
 
 ### 2.3 解析与落库
 
@@ -68,7 +68,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
   - **视频多帧**：袜类与腿部姿态均按风险签名分组（不同预测姿态分开），每组选代表帧验证一次、组内共享结论。
 - **关联去重**：同一素材同一标签只保留一条，竞态用 SQLite `INSERT ... ON CONFLICT` 处理；
 - **主色**：模型返回的 `dominant_colors` 清洗后写回 `inspirations.dominant_colors`（JSON 数组字符串）；
-- **日志**：每次分析写 `ai_analysis_log`（`log_type=analysis`），含 `raw_response`、`prompt_version`、`model_version`、`processing_time_ms`、`error`；关联 `ai_extracted_tags` 快照（历史代码/文档中的 `ai_analysis_tag` 为旧称，表名以 ORM `AIAnalysisTag.__tablename__` 为准）。
+- **日志**：每次分析写 `ai_analysis_log`（`log_type=analysis`），含 `raw_response`、`prompt_version`、`prompt_id`、`prompt_name`、`model_version`、`processing_time_ms`、`error`；关联 `ai_extracted_tags` 快照（历史代码/文档中的 `ai_analysis_tag` 为旧称，表名以 ORM `AIAnalysisTag.__tablename__` 为准）。
 
 ### 2.4 分析队列与历史
 
@@ -80,7 +80,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - `GET /api/ai/history`、`/history/{id}`、`/history/export`：历史与导出；
 - `GET /api/ai/compare/{id}`、`POST /compare-batch`：多模型 / 多提示词结果对比；
 - `POST /api/ai/history/{log_id}/apply`：把某次历史结果应用到素材；
-- `GET /prompt-options`、`/history/model-names`、`/history/prompt-versions`：A/B 选项。
+- `GET /prompt-options`（当前模型提示词 + 全局提示词库命名模板）、`/history/model-names`、`/history/prompt-versions`、`/history/prompt-names`：A/B 与历史筛选选项。
 
 ---
 
@@ -253,7 +253,7 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **对比与边界**：单素材对比的 `tag_diff` 仅用成功日志且至少 2 条；历史/对比排序用 `(created_at, id)`；删除日志/重试只处理标签分析日志；批量/重试请求限长（去重后 30000）、输入分片、总分析数上限 100000；`compare-batch` 拒绝重复 ID/布尔值；`/retry/{id}` 过滤垃圾桶。
 - **组合/视频不可用可观测**：任务 result 增加 `success_count/failed_count/already_analyzed/unavailable/skipped_by_inflight/total_requested/prompt_fallbacks/auto_delete_no_content` 等字段；`auto_deleted/unavailable` 会在完成提示与任务中心摘要中展示。
 - **提交入口串行化**：API 单进程内 `/ai/analyze`、`/ai/batch-analyze`、`/ai/retry*`、`/ai/history/batch-retry`、`/ai/retag` 的「查 inflight → 建任务」经进程内 `asyncio.Lock` 串行，避免并发提交同时通过检查；跨进程/多实例部署仍需后续用素材级领取表或唯一约束兜底。
-- **解析与配置/恢复口径补充**：解析器保留 Prompt/校验白名单认可的纯英文时尚词（`Lolita`/`CleanFit`/`Oversized` 等）；图片模型判定「无穿搭内容」的合法全空 payload 会清掉旧 AI 标签（解析失败/全被合规规则过滤仍保留旧标签）；组合分析的已完成项按 `AIAnalysisLog.task_id` 隔离（旧 NULL 日志才回退时间窗口），并发任务只有分析上下文重叠时才互相让位；零标签成功组合不参与推荐；Prompt/版本历史 JSON 使用原子替换写入并串行版本追加。
+- **解析与配置/恢复口径补充**：解析器保留 Prompt/校验白名单认可的纯英文时尚词（`Lolita`/`CleanFit`/`Oversized` 等）；图片模型判定「无穿搭内容」的合法全空 payload 会清掉旧 AI 标签（解析失败/全被合规规则过滤仍保留旧标签）；组合分析的已完成项按 `AIAnalysisLog.task_id` 隔离（旧 NULL 日志才回退时间窗口），并发任务只有分析上下文重叠时才互相让位；零标签成功组合不参与推荐；提示词库使用原子替换写入并保留隐藏内容快照（旧 `prompt_configs.json` / `prompt_versions.json` 兼容迁移）。
 
 ---
 

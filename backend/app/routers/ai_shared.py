@@ -8,7 +8,7 @@
 
 2026-12-15「参数调优重构」起新增「可用模型」口径（见 ``docs/features/参数调优重构.md``）：
 已安装 Ollama 模型（排除文本嵌入模型）∪ ``model_configs.json`` 键 ∪
-``prompt_configs.json`` 键 ∪ 当前激活模型；配置/Prompt 接口与单图试跑都只能操作
+提示词库已绑定提示词的模型 ∪ 当前激活模型；配置/Prompt 接口与单图试跑都只能操作
 该集合内的模型，未知模型统一 404 中文提示。
 """
 
@@ -108,7 +108,7 @@ async def collect_available_models() -> AvailableModels:
     """收集当前可用模型集合。
 
     可用模型 = 已安装 Ollama 模型（排除 ``settings.ollama_embedding_model``）
-    ∪ ``model_configs.json`` 键 ∪ ``prompt_configs.json`` 键 ∪ 当前激活模型。
+    ∪ ``model_configs.json`` 键 ∪ 提示词库已绑定提示词的模型 ∪ 当前激活模型。
     Ollama 不可用时 ``ollama_connected=False``、``installed=[]``，但已有配置、
     已保存 Prompt 与激活模型仍保留在列表中（仍可编辑）。
     """

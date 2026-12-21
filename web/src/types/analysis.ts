@@ -54,6 +54,8 @@ export interface HistoryItem {
   inspiration_id: string
   model_name: string
   prompt_version?: string | null
+  prompt_id?: number | null
+  prompt_name?: string | null
   log_type?: string
   thumbnail_path: string | null
   file_path: string | null
@@ -64,20 +66,24 @@ export interface HistoryItem {
   tags: Array<{ name: string; category: string }>
 }
 
-/** 组合分析可选提示词项（id=0 表示当前默认提示词，>=1 为历史保存版本） */
+/** 组合分析可选提示词项（id=0 表示当前模型提示词，>0 为全局提示词库稳定模板 id） */
 export interface PromptOption {
   id: number
   label: string
-  source: 'current' | 'version'
+  source: 'current' | 'template'
+  name?: string
+  note?: string
+  content_hash?: string
   saved_at?: string | null
   length?: number | null
+  updated_at?: string | null
 }
 
 /** 多模型 × 多提示词组合分析的提交参数 */
 export interface MultiAnalyzeParams {
   /** 视觉模型名列表（多选） */
   models: string[]
-  /** 提示词版本 ID 列表（0 = 当前默认提示词） */
+  /** 提示词模板 ID 列表（0 = 当前模型提示词，>0 = 全局提示词库模板 ID） */
   promptIds: number[]
   /** 是否把标签合并到素材；组合分析始终为 false（后端拒绝 apply_tags=true） */
   applyTags: boolean
@@ -123,6 +129,8 @@ export interface CompareData {
     id: number
     model_name: string
     prompt_version?: string | null
+    prompt_id?: number | null
+    prompt_name?: string | null
     /** 该次分析实际使用的提示词原文；旧日志/版本已清理时为 null */
     prompt_text?: string | null
     apply_tags?: boolean
@@ -152,6 +160,8 @@ export interface CompareBatchRecord {
   inspiration_id: string
   model_name: string
   prompt_version: string | null
+  prompt_id?: number | null
+  prompt_name?: string | null
   /** 该次分析实际使用的提示词原文；旧日志/版本已清理时为 null */
   prompt_text?: string | null
   processing_time_ms: number | null

@@ -280,41 +280,51 @@ async def test_ai_config_put_route_passes_single_update(client, monkeypatch):
 
 
 async def test_ai_prompt_put_and_delete_routes_call_services(client, monkeypatch):
-    """PUT/DELETE /api/ai/prompt：按目标模型调用 set_model_prompt / reset_model_prompt。"""
+    """PUT/DELETE /api/ai/prompt：按目标模型调用提示词库绑定 / 解绑服务。"""
     from app.routers import ai_settings
 
     calls: list[tuple] = []
-    state = {"custom": False}
+    state = {"bound": False}
 
-    async def fake_set(model, prompt):
-        state["custom"] = True
-        calls.append(("set", model, prompt))
+    async def fake_bind(model, prompt_id):
+        state["bound"] = prompt_id is not None
+        calls.append(("bind", model, prompt_id))
 
-    async def fake_reset(model):
-        state["custom"] = False
-        calls.append(("reset", model))
+    async def fake_resolve(model):
+        return model or "active-model"
 
-    monkeypatch.setattr(ai_settings, "set_model_prompt", fake_set)
-    monkeypatch.setattr(ai_settings, "reset_model_prompt", fake_reset)
-    monkeypatch.setattr(ai_settings, "get_model_prompt", lambda _m: "当前生效 Prompt")
-    monkeypatch.setattr(ai_settings, "is_model_prompt_custom", lambda _m: state["custom"])
+    monkeypatch.setattr(ai_settings.prompt_lib, "bind_model_prompt", fake_bind)
+    monkeypatch.setattr(ai_settings, "_resolve_model", fake_resolve)
+    monkeypatch.setattr(
+        ai_settings.prompt_lib,
+        "get_model_prompt_binding",
+        lambda _m: {"id": 5, "name": "命名提示词", "content": "当前生效 Prompt"}
+        if state["bound"]
+        else None,
+    )
+    monkeypatch.setattr(ai_settings.settings, "ai_analysis_prompt", "系统默认 Prompt")
 
-    active = ai_settings.settings.ollama_vision_model
+    active = "active-model"
 
-    resp = client.put("/api/ai/prompt", json={"prompt": "新 Prompt"})
+    resp = client.put("/api/ai/prompt", params={"model": active}, json={"prompt_id": 5})
     assert resp.status_code == 200, resp.text
-    assert calls[-1] == ("set", active, "新 Prompt")
+    assert calls[-1] == ("bind", active, 5)
     assert resp.json()["model"] == active
     assert resp.json()["is_custom"] is True
+    assert resp.json()["prompt_id"] == 5
+    assert resp.json()["prompt_name"] == "命名提示词"
+    assert resp.json()["prompt"] == "当前生效 Prompt"
     assert resp.json()["prompt_version"]
 
-    resp = client.delete("/api/ai/prompt")
+    resp = client.delete("/api/ai/prompt", params={"model": active})
     assert resp.status_code == 200, resp.text
-    assert calls[-1] == ("reset", active)
+    assert calls[-1] == ("bind", active, None)
     body = resp.json()
     assert body["model"] == active
-    assert body["prompt"] == "当前生效 Prompt"
+    assert body["prompt"] == "系统默认 Prompt"
     assert body["is_custom"] is False
+    assert body["prompt_id"] is None
+    assert body["prompt_name"] == "系统默认提示词"
     assert body["prompt_version"]
 
 

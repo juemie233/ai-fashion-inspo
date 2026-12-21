@@ -3,7 +3,7 @@
  *
  * 只负责请求与响应类型收口，组件负责表单状态与中文提示：
  * - 分析配置：全局默认（只读）+ 模型覆盖（单请求原子保存）；
- * - 按模型读取/保存/恢复默认 Prompt 与 Prompt 版本历史；
+ * - 全局提示词库 CRUD、模型当前提示词绑定/恢复系统默认；
  * - 模型配置总览、清除参数/Prompt 覆盖、跨模型复制。
  *
  * 人物简介 Prompt 与「重置所有数据」已迁出到各自域的 API 模块，本文件不再提供。
@@ -61,18 +61,46 @@ export interface ModelConfigOverview {
 /** GET /api/ai/prompt?model=：Prompt 正文、是否自定义与内容版本 hash */
 export interface PromptData {
   prompt: string
+  /** 只读系统默认 Prompt 正文（用于提示词库新建时的参考/复制） */
+  default_prompt: string
   length: number
   model: string
   is_custom: boolean
   prompt_version: string
   default_prompt_version: string
+  prompt_id: number | null
+  prompt_name: string | null
 }
 
-/** Prompt 版本记录（第一批保持旧结构：正文 / 保存时间 / 字符数） */
-export interface PromptVersion {
-  prompt: string
-  saved_at: string
-  length: number
+/** 全局命名提示词模板 */
+export interface PromptLibraryItem {
+  id: number
+  name: string
+  note: string
+  content: string
+  content_hash: string
+  created_at: string
+  updated_at: string
+  used_by_models: string[]
+}
+
+/** GET /api/ai/prompts 响应 */
+interface PromptListResult {
+  items: PromptLibraryItem[]
+  total: number
+}
+
+/** 新建/更新提示词请求体 */
+interface PromptCreateInput {
+  name: string
+  note?: string
+  content: string
+}
+
+interface PromptUpdateInput {
+  name?: string
+  note?: string
+  content?: string
 }
 
 /** PUT /api/ai/config 请求体：model 明确目标模型，其余字段提交当前表单值 */
@@ -113,39 +141,13 @@ interface ModelConfigClearResult {
   overrides: AiConfigOverrides
 }
 
-interface PromptSaveResult {
+interface PromptBindResult extends PromptData {
   message: string
-  model: string
-  is_custom: boolean
-  prompt_version: string
 }
 
-interface PromptResetResult {
+interface PromptDeleteResult {
   message: string
-  model: string
-  prompt: string
-  is_custom: boolean
-  prompt_version: string
-}
-
-interface PromptVersionsResult {
-  versions: PromptVersion[]
-  current: string
-  model: string
-  current_prompt_version: string
-}
-
-interface PromptVersionSaveResult {
-  message: string
-  total_versions: number
-  model: string
-}
-
-interface PromptRollbackResult {
-  message: string
-  prompt: string
-  model: string
-  current_prompt_version: string
+  prompt_id: number
 }
 
 export function useAiSettingsApi() {
@@ -201,47 +203,52 @@ export function useAiSettingsApi() {
       return data
     },
 
-    /** 保存指定模型的自定义 Prompt（query 带 model，body 为 prompt 原文） */
-    savePrompt: async (model: string, prompt: string) => {
-      const { data } = await apiClient.put<PromptSaveResult>(
+    /** 全局提示词库列表（含正文与当前绑定模型） */
+    fetchPrompts: async () => {
+      const { data } = await apiClient.get<PromptListResult>('/ai/prompts')
+      return data
+    },
+
+    /** 新建命名提示词 */
+    createPrompt: async (payload: PromptCreateInput) => {
+      const { data } = await apiClient.post<PromptLibraryItem>('/ai/prompts', payload)
+      return data
+    },
+
+    /** 更新命名提示词的名称/备注/正文 */
+    updatePrompt: async (promptId: number, payload: PromptUpdateInput) => {
+      const { data } = await apiClient.put<PromptLibraryItem>(`/ai/prompts/${promptId}`, payload)
+      return data
+    },
+
+    /** 复制提示词为新模板 */
+    copyPrompt: async (promptId: number, name?: string) => {
+      const { data } = await apiClient.post<PromptLibraryItem>(`/ai/prompts/${promptId}/copy`, {
+        name: name ?? null,
+      })
+      return data
+    },
+
+    /** 删除未被模型绑定的提示词（隐藏历史快照保留） */
+    deletePrompt: async (promptId: number) => {
+      const { data } = await apiClient.delete<PromptDeleteResult>(`/ai/prompts/${promptId}`)
+      return data
+    },
+
+    /** 绑定模型当前提示词；promptId=null 表示回退系统默认 */
+    bindPrompt: async (model: string, promptId: number | null) => {
+      const { data } = await apiClient.put<PromptBindResult>(
         '/ai/prompt',
-        { prompt },
+        { prompt_id: promptId },
         { params: { model } },
       )
       return data
     },
 
-    /** 删除指定模型的自定义 Prompt，回退默认 Prompt（幂等） */
+    /** 解除模型当前提示词绑定，回退系统默认（幂等） */
     resetPrompt: async (model: string) => {
-      const { data } = await apiClient.delete<PromptResetResult>('/ai/prompt', {
+      const { data } = await apiClient.delete<PromptBindResult>('/ai/prompt', {
         params: { model },
-      })
-      return data
-    },
-
-    /** 指定模型的 Prompt 版本历史（最新在前） */
-    fetchPromptVersions: async (model: string) => {
-      const { data } = await apiClient.get<PromptVersionsResult>('/ai/prompt/versions', {
-        params: { model },
-      })
-      return data
-    },
-
-    /** 把指定模型当前生效的 Prompt 保存为一个版本 */
-    savePromptVersion: async (model: string) => {
-      const { data } = await apiClient.post<PromptVersionSaveResult>(
-        '/ai/prompt/save-version',
-        null,
-        { params: { model } },
-      )
-      return data
-    },
-
-    /** 回滚指定模型 Prompt 到版本（index 0 = 最新版本，保持旧语义） */
-    rollbackPrompt: async (index: number, model: string) => {
-      const { data } = await apiClient.post<PromptRollbackResult>('/ai/prompt/rollback', {
-        index,
-        model,
       })
       return data
     },

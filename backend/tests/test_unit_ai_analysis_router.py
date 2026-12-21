@@ -325,7 +325,7 @@ async def test_batch_analyze_rejects_invalid_prompt_version(client):
             await router.batch_analyze(payload, db=db)
 
     assert exc.value.status_code == 400
-    assert "无效的提示词版本" in str(exc.value.detail)
+    assert "无效的提示词 ID" in str(exc.value.detail)
 
 
 def test_resolve_prompt_combinations_defaults():
@@ -685,11 +685,16 @@ async def test_retry_single_preserves_combination_context(client, monkeypatch):
     """组合失败记录重试：保留原模型/Prompt/apply_tags，走 multi 而不是默认 batch。"""
     await _insp("rc1")
     saved_prompt = "组合分析专用提示词"
-    versions = [{"saved_at": "2026-01-02T03:04:05", "prompt": saved_prompt}]
+    saved_hash = router._prompt_version(saved_prompt)
     monkeypatch.setattr(
-        router,
-        "get_prompt_versions",
-        lambda model: list(versions) if model == "custom-vision" else [],
+        router.prompt_lib,
+        "resolve_prompt_text_by_hash",
+        lambda version: saved_prompt if version == saved_hash else None,
+    )
+    monkeypatch.setattr(
+        router.prompt_lib,
+        "resolve_prompt_metadata",
+        lambda model, prompt: {"prompt_id": 7, "prompt_name": "组合分析专用提示词"},
     )
     monkeypatch.setattr(router, "get_model_prompt", lambda model: "当前模型提示词")
     async with async_session() as db:
@@ -728,7 +733,12 @@ async def test_retry_single_combo_missing_prompt_falls_back_explicitly(
 ):
     """原 Prompt 版本恢复不了：明确回退当前提示词并在响应/任务里注明，不静默改口径。"""
     await _insp("rc2")
-    monkeypatch.setattr(router, "get_prompt_versions", lambda model: [])
+    monkeypatch.setattr(router.prompt_lib, "resolve_prompt_text_by_hash", lambda version: None)
+    monkeypatch.setattr(
+        router.prompt_lib,
+        "resolve_prompt_metadata",
+        lambda model, prompt: {"prompt_id": None, "prompt_name": "当前提示词"},
+    )
     monkeypatch.setattr(
         router, "get_model_prompt", lambda model: f"{model} 当前提示词"
     )
@@ -765,11 +775,16 @@ async def test_retry_all_failed_groups_combination_and_default(client, monkeypat
     await _insp("rg2")
     await _insp("rg3")
     saved_prompt = "组合提示词"
-    versions = [{"saved_at": "", "prompt": saved_prompt}]
+    saved_hash = router._prompt_version(saved_prompt)
     monkeypatch.setattr(
-        router,
-        "get_prompt_versions",
-        lambda model: list(versions) if model == "combo-model" else [],
+        router.prompt_lib,
+        "resolve_prompt_text_by_hash",
+        lambda version: saved_prompt if version == saved_hash else None,
+    )
+    monkeypatch.setattr(
+        router.prompt_lib,
+        "resolve_prompt_metadata",
+        lambda model, prompt: {"prompt_id": None, "prompt_name": "组合提示词"},
     )
     monkeypatch.setattr(router, "get_model_prompt", lambda model: "当前提示词")
     async with async_session() as db:
@@ -820,11 +835,16 @@ async def test_batch_retry_preserves_context_and_filters_inflight(client, monkey
     """历史批量重试：先做 inflight 过滤；组合日志保留上下文，不被默认参数重跑。"""
     await _insp("bc1")
     saved_prompt = "历史组合提示词"
-    versions = [{"saved_at": "", "prompt": saved_prompt}]
+    saved_hash = router._prompt_version(saved_prompt)
     monkeypatch.setattr(
-        router,
-        "get_prompt_versions",
-        lambda model: list(versions) if model == "combo-model" else [],
+        router.prompt_lib,
+        "resolve_prompt_text_by_hash",
+        lambda version: saved_prompt if version == saved_hash else None,
+    )
+    monkeypatch.setattr(
+        router.prompt_lib,
+        "resolve_prompt_metadata",
+        lambda model, prompt: {"prompt_id": None, "prompt_name": "历史组合提示词"},
     )
     monkeypatch.setattr(router, "get_model_prompt", lambda model: "当前提示词")
     async with async_session() as db:
@@ -962,9 +982,15 @@ async def test_retag_when_all_inflight(client, monkeypatch):
 
 
 async def test_prompt_options_shape(client):
+    created = await router.prompt_lib.create_prompt("命名模板", note="备注", content="正文")
     data = await router.get_prompt_options()
     assert "options" in data
-    assert data["options"][0]["id"] == 0  # 0 = 当前默认提示词
+    assert data["options"][0]["id"] == 0
+    assert data["options"][0]["label"] == "当前模型提示词"
+    template = next(item for item in data["options"] if item["id"] == created["id"])
+    assert template["label"] == "命名模板"
+    assert template["name"] == "命名模板"
+    assert template["source"] == "template"
 
 
 # ── 任务级对比 / 预览 / 应用 / 回滚路由（组合分析结果推荐与批量应用） ──

@@ -56,6 +56,7 @@ function baseProps(over: Record<string, unknown> = {}) {
     historyFilter: null,
     historyModelFilter: null,
     historyPromptFilter: null,
+    historyPromptNameFilter: null,
     historySearchId: '',
     historyStartDate: null,
     historyEndDate: null,
@@ -64,6 +65,7 @@ function baseProps(over: Record<string, unknown> = {}) {
     selectedHistoryIds: new Set<number>(),
     historyModelNames: [],
     historyPromptVersions: [],
+    historyPromptNames: [],
     clearingFailed: false,
     retryingAll: false,
     queueFailedCount: 0,
@@ -176,5 +178,21 @@ describe('AnalysisHistoryCard 可访问性与全选口径', () => {
     for (const button of buttons) {
       expect(button.classes()).toContain('arco-btn-size-medium')
     }
+  })
+
+  it('展示提示词名称列并提供按名称筛选', async () => {
+    const wrapper = mountCard({
+      history: [
+        historyItem(1, { prompt_name: '通勤模板', prompt_version: 'abcd1234' }),
+        historyItem(2, { prompt_name: null, prompt_version: null }),
+      ],
+      historyPromptNames: [{ prompt_name: '通勤模板', count: 1 }],
+    })
+    await flushPromises()
+
+    const region = wrapper.find('[role="region"][aria-label="分析历史列表"]')
+    expect(region.text()).toContain('提示词')
+    expect(region.text()).toContain('通勤模板')
+    expect(wrapper.html()).toContain('按提示词名称筛选')
   })
 })

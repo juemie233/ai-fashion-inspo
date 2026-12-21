@@ -334,10 +334,10 @@ describe('SettingsModelsTab · 行内编辑与清除覆盖', () => {
     expect(wrapper.emitted('changed')).toBeUndefined()
   })
 
-  it('清除 Prompt 覆盖：先确认，成功后提示并 emit changed(kind=prompt)', async () => {
+  it('解除提示词绑定：先确认，成功后提示并 emit changed(kind=prompt)', async () => {
     const getConfirm = captureConfirm()
     mocks.api.resetPrompt.mockResolvedValue({
-      message: "已清除模型 'qwen3-vl:8b' 的自定义 Prompt，恢复默认 Prompt",
+      message: "已恢复模型 'qwen3-vl:8b' 使用系统默认提示词",
       model: 'qwen3-vl:8b',
       prompt: '默认 Prompt',
       is_custom: false,
@@ -347,21 +347,21 @@ describe('SettingsModelsTab · 行内编辑与清除覆盖', () => {
 
     // 无自定义 Prompt 的模型按钮禁用
     expect(
-      rowButton(rowByModel(wrapper, 'qwen3-vl:8b-thinking'), '清除 Prompt 覆盖').attributes(
+      rowButton(rowByModel(wrapper, 'qwen3-vl:8b-thinking'), '解除提示词绑定').attributes(
         'disabled',
       ),
     ).toBeDefined()
     expect(
-      rowButton(rowByModel(wrapper, 'offline:latest'), '清除 Prompt 覆盖').attributes('disabled'),
+      rowButton(rowByModel(wrapper, 'offline:latest'), '解除提示词绑定').attributes('disabled'),
     ).toBeDefined()
 
-    await rowButton(rowByModel(wrapper, 'qwen3-vl:8b'), '清除 Prompt 覆盖').trigger('click')
-    expect(getConfirm()?.title).toBe('清除 Prompt 覆盖')
-    expect(getConfirm()?.content).toContain('自定义 Prompt')
-    expect(getConfirm()?.content).toContain('回退到全局默认 Prompt')
+    await rowButton(rowByModel(wrapper, 'qwen3-vl:8b'), '解除提示词绑定').trigger('click')
+    expect(getConfirm()?.title).toBe('解除提示词绑定')
+    expect(getConfirm()?.content).toContain('命名提示词')
+    expect(getConfirm()?.content).toContain('系统默认 Prompt')
     expect(mocks.api.resetPrompt).not.toHaveBeenCalled()
 
-    await rowButton(rowByModel(wrapper, 'qwen3-vl:8b'), '清除 Prompt 覆盖').trigger('click')
+    await rowButton(rowByModel(wrapper, 'qwen3-vl:8b'), '解除提示词绑定').trigger('click')
     await getConfirm()?.onOk?.()
     await flushPromises()
 
@@ -369,7 +369,7 @@ describe('SettingsModelsTab · 行内编辑与清除覆盖', () => {
     expect(mocks.api.resetPrompt).toHaveBeenCalledWith('qwen3-vl:8b')
     expect(mocks.api.clearModelConfig).not.toHaveBeenCalled()
     expect(mocks.message.success).toHaveBeenCalledWith(
-      expect.stringContaining('已回退到全局默认 Prompt'),
+      expect.stringContaining("已恢复模型 'qwen3-vl:8b' 使用系统默认提示词"),
     )
     expect(wrapper.emitted('changed')?.[0]).toEqual([{ model: 'qwen3-vl:8b', kind: 'prompt' }])
   })

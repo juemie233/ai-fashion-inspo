@@ -42,6 +42,7 @@ from app.services.analysis_history_service import (
     get_batch_retry_targets as get_batch_retry_targets,
     get_failed_analysis_targets as get_failed_analysis_targets,
     get_history_model_names as get_history_model_names,
+    get_history_prompt_names as get_history_prompt_names,
     get_history_prompt_versions as get_history_prompt_versions,
     get_inspiration_preview_map as get_inspiration_preview_map,
     get_latest_analysis_retry_target as get_latest_analysis_retry_target,

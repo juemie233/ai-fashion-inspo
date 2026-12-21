@@ -6,14 +6,12 @@
 
 覆盖：_daily_trends / _overview / _problem_items / _model_comparison /
 _classify_error / _error_distribution / _failed_items / collect_quality_dashboard /
-_prompt_hash / _version_labels（当前提示词 + 历史版本文件 + 坏数据）/
+_version_labels（提示词库模板/快照映射 + 坏数据）/
 _collect_raw_names / _bare_word_rate / collect_prompt_quality（全字段与裸词率）。
 """
 
-import hashlib
 import uuid
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -326,72 +324,32 @@ async def test_collect_quality_dashboard_shape(client):
 # ═══════════════════════════════════════════════════════════════
 
 
-def test_prompt_hash_is_sha256_prefix():
-    assert svc._prompt_hash("abc") == hashlib.sha256(b"abc").hexdigest()[:8]
-
-
-def _patch_versions_file(monkeypatch, *, exists: bool, content: str = "{}") -> None:
-    """选择性打桩 prompt_versions.json：只影响该文件名，其它文件读真实磁盘。"""
-    real_exists = Path.exists
-    real_read_text = Path.read_text
-
-    def _fake_exists(self):
-        if self.name == "prompt_versions.json":
-            return exists
-        return real_exists(self)
-
-    def _fake_read_text(self, encoding=None, errors=None):
-        if self.name == "prompt_versions.json":
-            return content
-        return real_read_text(self, encoding=encoding, errors=errors)
-
-    monkeypatch.setattr(Path, "exists", _fake_exists)
-    monkeypatch.setattr(Path, "read_text", _fake_read_text)
-
-
-def test_version_labels_current_prompts(monkeypatch):
-    """当前提示词按内容哈希标成「当前提示词（模型）」；空 prompt 跳过。"""
+def test_version_labels_from_prompt_library(monkeypatch):
+    """看板提示词标签直接取全局提示词库的模板名/隐藏快照名映射。"""
     from app.services import model_prompt
 
-    _patch_versions_file(monkeypatch, exists=False)
     monkeypatch.setattr(
         model_prompt,
-        "get_all_model_prompts",
-        lambda: {"m1": "prompt-A", "m2": "", "m3": "prompt-B"},
+        "prompt_label_map",
+        lambda: {"hash-current": "当前模板", "hash-history": "历史快照"},
     )
-
-    labels = svc._version_labels()
-
-    assert labels == {
-        svc._prompt_hash("prompt-A"): "当前提示词（m1）",
-        svc._prompt_hash("prompt-B"): "当前提示词（m3）",
+    assert svc._version_labels() == {
+        "hash-current": "当前模板",
+        "hash-history": "历史快照",
     }
 
 
-def test_version_labels_history_file_labels(monkeypatch):
-    """历史版本按模型内序号标「版本 #N」；坏条目/空 prompt/非列表跳过。"""
+def test_version_labels_broken_library_tolerated():
+    """提示词库不是合法 JSON：返回系统默认标签，不让看板 500。"""
     from app.services import model_prompt
 
-    _patch_versions_file(
-        monkeypatch,
-        exists=True,
-        content='{"m1": [{"prompt": "hist-a"}, "junk", {"prompt": ""}], "m2": "not-list"}',
-    )
-    monkeypatch.setattr(model_prompt, "get_all_model_prompts", lambda: {})
-
+    model_prompt._LIBRARY_FILE.write_text("not-json", encoding="utf-8")
+    model_prompt._invalidate_cache()
     labels = svc._version_labels()
-
-    assert labels == {svc._prompt_hash("hist-a"): "版本 #1（m1）"}
-
-
-def test_version_labels_broken_json_tolerated(monkeypatch):
-    """版本文件不是合法 JSON：降级为空映射，不让看板 500。"""
-    from app.services import model_prompt
-
-    _patch_versions_file(monkeypatch, exists=True, content="not-json")
-    monkeypatch.setattr(model_prompt, "get_all_model_prompts", lambda: {})
-
-    assert svc._version_labels() == {}
+    assert isinstance(labels, dict)
+    default_hash = model_prompt.prompt_version(model_prompt.settings.ai_analysis_prompt)
+    if default_hash:
+        assert labels.get(default_hash) == "系统默认提示词"
 
 
 # ═══════════════════════════════════════════════════════════════

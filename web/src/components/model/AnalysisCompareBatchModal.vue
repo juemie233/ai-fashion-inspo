@@ -93,13 +93,14 @@ function recordSubtitle(record: CompareBatchRecord): string {
               </div>
               <div v-if="a.prompt_text" class="prompt-block">
                 <div class="prompt-title">
-                  提示词
+                  {{ a.prompt_name || '提示词' }}
                   <span v-if="a.prompt_version">Prompt {{ a.prompt_version }}</span>
                 </div>
                 <pre class="prompt-text">{{ a.prompt_text }}</pre>
               </div>
               <div v-else-if="a.prompt_version" class="prompt-missing">
-                未找到 Prompt {{ a.prompt_version }} 的原文（可能未保存为历史版本或已被清理）
+                未找到{{ a.prompt_name ? `提示词「${a.prompt_name}」` : '提示词' }}（Prompt
+                {{ a.prompt_version }}）的原文（可能未保存为历史版本或已被清理）
               </div>
             </div>
           </div>

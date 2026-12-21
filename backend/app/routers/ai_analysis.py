@@ -17,8 +17,9 @@ from app.models.inspiration import Inspiration
 from app.models.tag import InspirationTag, Tag
 from app.services import ai_analysis_service as ai_svc
 from app.services import ai_analysis_review as review_svc
+from app.services import model_prompt as prompt_lib
 from app.services.model_prompt import prompt_version as _prompt_version
-from app.services.model_prompt import get_model_prompt, get_prompt_versions
+from app.services.model_prompt import get_model_prompt
 from app.services.ollama_utils import is_ollama_running, start_ollama
 from app.services.spider_xhs.identity import (
     SPIDER_XHS_QUALITY_GATE_DETAIL,
@@ -185,20 +186,18 @@ async def analyze_inspiration(
 
 
 def _resolve_prompt_combinations(models: list[str] | None, prompt_ids: list[int] | None) -> list[dict]:
-    """解析「模型 × 提示词」组合列表（创建任务时把 Prompt 文本固化到载荷）。
+    """解析「模型 × 提示词」组合列表（创建任务时把提示词文本与名称快照固化到载荷）。
 
     参数:
         models: 模型名列表；空/None 回退到全局默认视觉模型
-        prompt_ids: 提示词版本 ID 列表；0 = 当前默认提示词（执行时按模型解析
-            各模型自己的当前 Prompt），>=1 = 历史保存版本（文本立即固化）。
-            空/None 视为仅「当前默认提示词」。
+        prompt_ids: 提示词模板 id 列表；0 = 当前模型提示词（执行时按模型当前
+            绑定解析），>0 = 全局提示词库的稳定模板 id（文本与名称立即固化）。
+            空/None 视为仅「当前模型提示词」。
 
     返回:
-        组合列表，每项 {"model", "prompt", "prompt_label", "prompt_id"}
+        组合列表，每项 {"model", "prompt", "prompt_label", "prompt_id", "prompt_name"}
 
-    提示词版本按**每个模型各自的历史**解析（get_prompt_versions(model)）：
-    不同模型的版本列表彼此独立，选中的版本 ID 在某个模型上不存在时明确 400，
-    不能静默套用默认模型的版本（那会把另一个模型的 Prompt 文本写进日志）。
+    提示词模板为全局共享：同一个模板 id 可被多个模型选用；模板不存在时明确 400。
     """
     # 模型去重（保持选择顺序）
     combo_models: list[str] = []
@@ -209,7 +208,7 @@ def _resolve_prompt_combinations(models: list[str] | None, prompt_ids: list[int]
     if not combo_models:
         combo_models = [settings.ollama_vision_model]
 
-    # 解析请求的提示词选择（去重保序）；空/None 视为仅「当前默认提示词」
+    # 解析请求的提示词选择（去重保序）；空/None 视为仅「当前模型提示词」
     requested_pids: list[int] = []
     for pid in prompt_ids or [0]:
         if pid not in requested_pids:
@@ -217,36 +216,32 @@ def _resolve_prompt_combinations(models: list[str] | None, prompt_ids: list[int]
 
     combinations: list[dict] = []
     for model in combo_models:
-        # 每个模型读各自的版本历史，不能跨模型套用
-        versions = get_prompt_versions(model)
         for pid in requested_pids:
             if pid == 0:
-                # prompt 存 None：执行时按模型解析该模型自己的当前 Prompt
+                # prompt 存 None：执行时按模型当前绑定解析
                 combinations.append(
                     {
                         "model": model,
                         "prompt": None,
-                        "prompt_label": "当前默认提示词",
+                        "prompt_label": "当前模型提示词",
                         "prompt_id": 0,
+                        "prompt_name": None,
                     }
                 )
                 continue
-            if not 1 <= pid <= len(versions):
+            record = prompt_lib.get_prompt(pid)
+            if record is None:
                 raise HTTPException(
                     status_code=400,
-                    detail=(f"无效的提示词版本 ID: {pid}（模型 {model} 当前可选 0~{len(versions)}）"),
+                    detail=f"无效的提示词 ID: {pid}（提示词模板不存在或已删除）",
                 )
-            version = versions[pid - 1]
-            label = f"版本 #{pid}"
-            saved_at = version.get("saved_at") or ""
-            if saved_at:
-                label += f"（{saved_at[:19].replace('T', ' ')}）"
             combinations.append(
                 {
                     "model": model,
-                    "prompt": version.get("prompt", ""),
-                    "prompt_label": label,
+                    "prompt": record["content"],
+                    "prompt_label": record["name"],
                     "prompt_id": pid,
+                    "prompt_name": record["name"],
                 }
             )
     return combinations
@@ -264,27 +259,27 @@ def _is_combination_target(target: ai_svc.AnalysisRetryTarget) -> bool:
 
 
 def _restore_prompt_for_target(model_name: str, prompt_version: str | None) -> tuple[str, str, str | None]:
-    """按原日志的模型 + Prompt 版本哈希恢复 Prompt 文本。
+    """按原日志的 Prompt 版本哈希从提示词库/隐藏快照恢复提示词文本。
 
     返回 ``(Prompt 文本, 展示标签, 回退说明)``；回退说明为 None 表示完整恢复。
-    找不到对应版本时**明确回退**到该模型当前 Prompt（并通过回退说明在响应/任务
-    里注明），绝不静默改口径或套用其他模型的版本。
+    找不到对应快照时**明确回退**到该模型当前 Prompt（并通过回退说明在响应/任务
+    里注明），绝不静默改口径或套用其它模型的提示词。
     """
     model = model_name or settings.ollama_vision_model
-    versions = get_prompt_versions(model)
     if prompt_version:
-        for idx, version in enumerate(versions):
-            text = version.get("prompt") or ""
-            if _prompt_version(text) == prompt_version:
-                saved_at = str(version.get("saved_at") or "")[:19].replace("T", " ")
-                label = f"版本 #{idx + 1}" + (f"（{saved_at}）" if saved_at else "")
-                return text, label, None
+        text = prompt_lib.resolve_prompt_text_by_hash(prompt_version)
+        if text is not None:
+            meta = prompt_lib.resolve_prompt_metadata(model, text)
+            label = meta.get("prompt_name") or f"历史提示词 {prompt_version}"
+            return text, label, None
     current = get_model_prompt(model)
     if prompt_version:
         note = f"模型 {model} 未找到提示词版本 {prompt_version}，已回退该模型当前提示词"
     else:
         note = f"原失败记录未记录提示词版本，模型 {model} 已回退当前提示词"
-    return current, "当前默认提示词（回退）", note
+    meta = prompt_lib.resolve_prompt_metadata(model, current)
+    label = (meta.get("prompt_name") or "当前提示词") + "（回退）"
+    return current, label, note
 
 
 async def _create_retry_tasks(db: AsyncSession, targets: list[ai_svc.AnalysisRetryTarget]) -> dict:
@@ -361,11 +356,13 @@ async def _create_retry_tasks(db: AsyncSession, targets: list[ai_svc.AnalysisRet
         )
 
     for group in combo_groups.values():
+        prompt_meta = prompt_lib.resolve_prompt_metadata(group["model"], group["prompt"])
         combo: dict = {
             "model": group["model"],
             "prompt": group["prompt"],
             "prompt_label": group["prompt_label"],
-            "prompt_id": None,
+            "prompt_id": prompt_meta.get("prompt_id"),
+            "prompt_name": prompt_meta.get("prompt_name"),
             "prompt_restored": not group["fallbacks"],
         }
         if group["requested_versions"]:
@@ -621,6 +618,7 @@ async def analysis_history(
     start_date: str | None = None,  # 起始时间（ISO，含）
     end_date: str | None = None,  # 结束时间（ISO，含）
     sort_by: str | None = None,  # time_asc | time_desc（默认按时间倒序）
+    prompt_name: str | None = None,  # 按提示词名称（当时名称快照）筛选
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """获取分析历史记录列表（仅标签分析，排除质量审核日志）。"""
@@ -636,6 +634,7 @@ async def analysis_history(
             end_date,
             sort_by,
             prompt_version,
+            prompt_name,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"时间参数格式错误: {e}") from None
@@ -650,6 +649,7 @@ async def export_analysis_history_csv(
     start_date: str | None = None,
     end_date: str | None = None,
     sort_by: str | None = None,
+    prompt_name: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     """导出分析历史为 CSV（当前筛选条件，上限 10000 条）。"""
@@ -663,18 +663,22 @@ async def export_analysis_history_csv(
             end_date,
             sort_by,
             prompt_version,
+            prompt_name,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"时间参数格式错误: {e}") from None
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["ID", "素材ID", "模型", "提示词版本", "状态", "耗时(ms)", "失败原因", "时间", "标签"])
+    writer.writerow(
+        ["ID", "素材ID", "模型", "提示词名称", "提示词版本", "状态", "耗时(ms)", "失败原因", "时间", "标签"]
+    )
     for it in items:
         row = [
             it["id"],
             it["inspiration_id"],
             it["model_name"],
+            it.get("prompt_name") or "",
             it.get("prompt_version") or "",
             it["status"],
             it["processing_time_ms"] if it["processing_time_ms"] is not None else "",
@@ -1054,28 +1058,31 @@ async def get_history_prompt_versions(db: AsyncSession = Depends(get_db)) -> dic
     return {"versions": versions}
 
 
+@router.get("/history/prompt-names")
+async def get_history_prompt_names(db: AsyncSession = Depends(get_db)) -> dict:
+    """获取分析历史中出现过的提示词名称及记录数，供前端按名称筛选。"""
+    names = await ai_svc.get_history_prompt_names(db)
+    return {"names": names}
+
+
 @router.get("/prompt-options")
 async def get_prompt_options() -> dict:
-    """获取组合分析可选的提示词列表（当前默认 + 历史保存版本）。
+    """获取组合分析可选的提示词列表（当前模型提示词 + 全局命名提示词库）。
 
     返回的 ``id`` 供 POST /ai/batch-analyze 的 ``prompt_ids`` 使用：
-    0 = 当前默认提示词（执行时按各模型自己的当前 Prompt），
-    >=1 = 历史保存版本（对应 AI 设置页「保存版本」的版本号）。
+    0 = 当前模型提示词（执行时按各模型自己的当前绑定解析），
+    >0 = 全局提示词库的稳定模板 id；名称/备注/内容 hash 一并返回供前端展示。
     """
     model = settings.ollama_vision_model
-    versions = get_prompt_versions(model)
-    options = [{"id": 0, "label": "当前默认提示词", "source": "current"}]
-    for idx, v in enumerate(versions):
-        saved_at = str(v.get("saved_at") or "")[:19].replace("T", " ")
-        options.append(
-            {
-                "id": idx + 1,
-                "label": f"版本 #{idx + 1}" + (f"（{saved_at}）" if saved_at else ""),
-                "source": "version",
-                "saved_at": v.get("saved_at"),
-                "length": v.get("length"),
-            }
-        )
+    options = [
+        {
+            "id": 0,
+            "label": "当前模型提示词",
+            "name": "当前模型提示词",
+            "source": "current",
+        }
+    ]
+    options.extend(prompt_lib.list_prompt_options())
     return {"model": model, "options": options}
 
 

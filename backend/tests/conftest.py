@@ -145,6 +145,17 @@ def client():
         yield c
 
 
+@pytest.fixture(autouse=True)
+def _isolate_prompt_library(tmp_path, monkeypatch):
+    """每个用例隔离提示词库/旧版 Prompt 文件，避免读写本机真实运行时数据。"""
+    from app.services import model_prompt as mp
+
+    monkeypatch.setattr(mp, "_LIBRARY_FILE", tmp_path / "prompt_library.json")
+    monkeypatch.setattr(mp, "_PROMPT_FILE", tmp_path / "prompt_configs.json")
+    monkeypatch.setattr(mp, "_VERSIONS_FILE", tmp_path / "prompt_versions.json")
+    monkeypatch.setattr(mp, "_cache", {"mtime": None, "data": None})
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _mock_clip_image_encoding():
     """全局 mock CLIP 图像向量编码，避免测试真实加载 600MB 模型（约 8s/会话）。

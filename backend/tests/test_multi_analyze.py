@@ -20,11 +20,23 @@ def _fake_analyze_image_factory():
     """生成 analyze_image 桩函数：按真实链路写日志 + 标签快照（标签名含模型名便于区分组合）。"""
 
     async def fake_analyze_image(
-        db, inspiration_id, file_path, model_name=None, prompt=None, apply_tags=True
+        db,
+        inspiration_id,
+        file_path,
+        model_name=None,
+        prompt=None,
+        apply_tags=True,
+        prompt_id=None,
+        prompt_name=None,
     ):
+        from app.services.ai_service import analyze as az
         from app.services.ai_service.analyze import _parse_and_save_tags, _write_analysis_log
 
         used_model = model_name or "default-model"
+        if prompt_id is None and prompt_name is None:
+            context_meta = az.get_analysis_prompt_metadata()
+            if context_meta is not None:
+                prompt_id, prompt_name = context_meta
         tags_data = {"style": [f"{used_model}风格"]}
         raw = json.dumps(tags_data, ensure_ascii=False)
         extracted = list(iter_extracted_tags(tags_data))
@@ -43,6 +55,8 @@ def _fake_analyze_image_factory():
             extracted,
             model_name=used_model,
             apply_tags=apply_tags,
+            prompt_id=prompt_id,
+            prompt_name=prompt_name,
         )
         return True
 
@@ -107,7 +121,13 @@ async def test_execute_multi_analyze_writes_log_per_combination(client, upload, 
     from app.services.task_runners.batch_analyze import create_multi_analyze_task
 
     combinations = [
-        {"model": "model-a", "prompt": "prompt-a", "prompt_label": "版本 #1"},
+        {
+            "model": "model-a",
+            "prompt": "prompt-a",
+            "prompt_label": "模板A",
+            "prompt_id": 11,
+            "prompt_name": "模板A",
+        },
         {"model": "model-b", "prompt": None, "prompt_label": "当前默认提示词"},
     ]
     async with async_session() as db:
@@ -137,6 +157,9 @@ async def test_execute_multi_analyze_writes_log_per_combination(client, upload, 
         ).scalars().all()
         assert {log.model_name for log in logs} == {"model-a", "model-b"}
         assert all(log.error is None for log in logs)
+        log_a = next(log for log in logs if log.model_name == "model-a")
+        assert log_a.prompt_id == 11
+        assert log_a.prompt_name == "模板A"
         # 组合日志记录 apply_tags=False，不能算作素材「已分析」
         assert all(log.apply_tags is False for log in logs)
         # 日志带任务 id（contextvar 链路）：对比/推荐/批量应用按任务聚合依赖该列
@@ -263,14 +286,16 @@ async def test_retry_all_failed_combo_keeps_context(client, upload, monkeypatch)
 
     insp_id = upload().json()["id"]
     saved_prompt = "组合专用提示词"
+    saved_hash = router_mod._prompt_version(saved_prompt)
     monkeypatch.setattr(
-        router_mod,
-        "get_prompt_versions",
-        lambda model: (
-            [{"saved_at": "", "prompt": saved_prompt}]
-            if model == "combo-x"
-            else []
-        ),
+        router_mod.prompt_lib,
+        "resolve_prompt_text_by_hash",
+        lambda version: saved_prompt if version == saved_hash else None,
+    )
+    monkeypatch.setattr(
+        router_mod.prompt_lib,
+        "resolve_prompt_metadata",
+        lambda model, prompt: {"prompt_id": None, "prompt_name": "组合专用提示词"},
     )
 
     async def _ollama_ok():
@@ -315,7 +340,12 @@ async def test_retry_all_failed_combo_missing_prompt_noted_in_task(
     from app.routers import ai_analysis as router_mod
 
     insp_id = upload().json()["id"]
-    monkeypatch.setattr(router_mod, "get_prompt_versions", lambda model: [])
+    monkeypatch.setattr(router_mod.prompt_lib, "resolve_prompt_text_by_hash", lambda version: None)
+    monkeypatch.setattr(
+        router_mod.prompt_lib,
+        "resolve_prompt_metadata",
+        lambda model, prompt: {"prompt_id": None, "prompt_name": "当前提示词"},
+    )
     monkeypatch.setattr(
         router_mod, "get_model_prompt", lambda model: "该模型当前提示词"
     )

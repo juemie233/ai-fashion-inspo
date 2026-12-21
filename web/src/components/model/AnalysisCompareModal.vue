@@ -285,7 +285,12 @@ function prettyJson(value: unknown): string {
                 </div>
                 <div class="meta-line">耗时：{{ formatMs(selectedLeft.processing_time_ms) }}</div>
                 <div class="meta-line">标签数量：{{ tagCount(selectedLeft) }}</div>
-                <div class="meta-line">Prompt：{{ selectedLeft.prompt_version || '未记录' }}</div>
+                <div class="meta-line">
+                  提示词：{{ selectedLeft.prompt_name || '未记录' }}
+                  <span v-if="selectedLeft.prompt_version" class="prompt-version"
+                    >（Prompt {{ selectedLeft.prompt_version }}）</span
+                  >
+                </div>
               </div>
               <div class="compare-pane">
                 <div class="pane-title">右侧结果</div>
@@ -301,7 +306,12 @@ function prettyJson(value: unknown): string {
                 </div>
                 <div class="meta-line">耗时：{{ formatMs(selectedRight.processing_time_ms) }}</div>
                 <div class="meta-line">标签数量：{{ tagCount(selectedRight) }}</div>
-                <div class="meta-line">Prompt：{{ selectedRight.prompt_version || '未记录' }}</div>
+                <div class="meta-line">
+                  提示词：{{ selectedRight.prompt_name || '未记录' }}
+                  <span v-if="selectedRight.prompt_version" class="prompt-version"
+                    >（Prompt {{ selectedRight.prompt_version }}）</span
+                  >
+                </div>
               </div>
             </div>
             <div class="summary-chips">
@@ -321,7 +331,10 @@ function prettyJson(value: unknown): string {
             <div class="compare-grid">
               <div class="compare-pane">
                 <div class="pane-title">
-                  左侧 · Prompt {{ selectedLeft.prompt_version || '未记录' }}
+                  左侧 · {{ selectedLeft.prompt_name || '未记录提示词' }}
+                  <span v-if="selectedLeft.prompt_version" class="prompt-version"
+                    >（Prompt {{ selectedLeft.prompt_version }}）</span
+                  >
                 </div>
                 <pre v-if="selectedLeft.prompt_text" class="prompt-code">{{
                   selectedLeft.prompt_text
@@ -336,7 +349,10 @@ function prettyJson(value: unknown): string {
               </div>
               <div class="compare-pane">
                 <div class="pane-title">
-                  右侧 · Prompt {{ selectedRight.prompt_version || '未记录' }}
+                  右侧 · {{ selectedRight.prompt_name || '未记录提示词' }}
+                  <span v-if="selectedRight.prompt_version" class="prompt-version"
+                    >（Prompt {{ selectedRight.prompt_version }}）</span
+                  >
                 </div>
                 <pre v-if="selectedRight.prompt_text" class="prompt-code">{{
                   selectedRight.prompt_text
@@ -547,6 +563,11 @@ function prettyJson(value: unknown): string {
 
 .nowrap {
   white-space: nowrap;
+}
+
+.prompt-version {
+  font-weight: 400;
+  color: var(--ink-3);
 }
 
 .summary-chips,

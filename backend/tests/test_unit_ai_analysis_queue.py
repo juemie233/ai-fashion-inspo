@@ -20,16 +20,16 @@ from app.services import ai_analysis_service as ai_svc
 
 
 class TestPromptCombinations:
-    VERSIONS = [
-        {"saved_at": "2026-01-02T03:04:05", "prompt": "v2 文本"},
-        {"saved_at": "", "prompt": "v1 文本"},
-    ]
+    RECORDS = {
+        1: {"id": 1, "name": "模板一", "content": "最新版 Prompt 文本"},
+        2: {"id": 2, "name": "模板二", "content": "旧版 Prompt 文本"},
+    }
 
-    def _patch_versions(self, monkeypatch):
-        monkeypatch.setattr(aa, "get_prompt_versions", lambda _model: list(self.VERSIONS))
+    def _patch_prompts(self, monkeypatch):
+        monkeypatch.setattr(aa.prompt_lib, "get_prompt", lambda pid: self.RECORDS.get(pid))
 
     def test_defaults_when_no_models_or_prompt_ids(self, monkeypatch):
-        self._patch_versions(monkeypatch)
+        self._patch_prompts(monkeypatch)
 
         combos = aa._resolve_prompt_combinations(None, None)
 
@@ -37,67 +37,50 @@ class TestPromptCombinations:
             {
                 "model": aa.settings.ollama_vision_model,
                 "prompt": None,
-                "prompt_label": "当前默认提示词",
+                "prompt_label": "当前模型提示词",
                 "prompt_id": 0,
+                "prompt_name": None,
             }
         ]
 
     def test_models_deduped_and_trimmed(self, monkeypatch):
-        self._patch_versions(monkeypatch)
+        self._patch_prompts(monkeypatch)
 
         combos = aa._resolve_prompt_combinations(["  m1 ", "m1", "", "m2"], None)
 
         assert [c["model"] for c in combos] == ["m1", "m2"]
 
-    def test_prompt_ids_dedupe_and_labels(self, monkeypatch):
-        self._patch_versions(monkeypatch)
+    def test_prompt_ids_dedupe_and_shared_templates(self, monkeypatch):
+        self._patch_prompts(monkeypatch)
 
         combos = aa._resolve_prompt_combinations(["m"], [0, 0, 1, 2])
 
         assert [(c["prompt_id"], c["prompt"]) for c in combos] == [
             (0, None),
-            (1, "v2 文本"),
-            (2, "v1 文本"),
+            (1, "最新版 Prompt 文本"),
+            (2, "旧版 Prompt 文本"),
         ]
-        # 保存时间非空时带进标签；空 saved_at 只留「版本 #N」
-        assert combos[1]["prompt_label"] == "版本 #1（2026-01-02 03:04:05）"
-        assert combos[2]["prompt_label"] == "版本 #2"
+        assert combos[1]["prompt_label"] == "模板一"
+        assert combos[1]["prompt_name"] == "模板一"
+        assert combos[2]["prompt_label"] == "模板二"
 
     def test_invalid_prompt_id_400(self, monkeypatch):
-        self._patch_versions(monkeypatch)
+        self._patch_prompts(monkeypatch)
 
         with pytest.raises(HTTPException) as exc_info:
             aa._resolve_prompt_combinations(None, [99])
 
         assert exc_info.value.status_code == 400
-        assert "0~2" in exc_info.value.detail
+        assert "无效的提示词 ID: 99" in exc_info.value.detail
 
-    def test_prompt_versions_resolved_per_model(self, monkeypatch):
-        """不同模型的提示词版本彼此独立：按各自版本解析，不能套默认模型版本。"""
-
-        def _versions(model):
-            if model == "m1":
-                return [{"saved_at": "", "prompt": "m1-v1"}]
-            if model == "m2":
-                return [
-                    {"saved_at": "", "prompt": "m2-v1"},
-                    {"saved_at": "", "prompt": "m2-v2"},
-                ]
-            return []
-
-        monkeypatch.setattr(aa, "get_prompt_versions", _versions)
+    def test_global_prompt_shared_across_models(self, monkeypatch):
+        """全局提示词库：同一模板 id 可同时被多个模型选用，不再按模型解析版本下标。"""
+        self._patch_prompts(monkeypatch)
         combos = aa._resolve_prompt_combinations(["m1", "m2"], [1])
-        assert [(c["model"], c["prompt"]) for c in combos] == [
-            ("m1", "m1-v1"),
-            ("m2", "m2-v1"),
+        assert [(c["model"], c["prompt_id"], c["prompt"]) for c in combos] == [
+            ("m1", 1, "最新版 Prompt 文本"),
+            ("m2", 1, "最新版 Prompt 文本"),
         ]
-
-        # m1 没有版本 #2 → 明确 400（不能静默套用 m2 的版本）
-        with pytest.raises(HTTPException) as exc_info:
-            aa._resolve_prompt_combinations(["m1", "m2"], [2])
-        assert exc_info.value.status_code == 400
-        assert "m1" in exc_info.value.detail
-        assert "0~1" in exc_info.value.detail
 
 
 class TestHistoryEndpoints:
