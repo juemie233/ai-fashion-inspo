@@ -66,6 +66,16 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-21｜本地门禁：提示词库跨进程文件锁实现新增静默 except（并发提交 ea0c8f4）
+
+- **运行**：本地 `bash scripts/ci/test.sh`（标签中文化批次；无远端 run 链接；失败代码来自并发会话已提交 `ea0c8f4`）。
+- **失败 job/step**：第 1 项后端 pytest；`tests/test_logging_conventions.py::test_静默except必须分类记录`。
+- **报错原文**：`以下 except 处理器静默吞掉异常（加 logger.debug 分类或 logger.exception）： - app/services/model_prompt.py:422 - app/services/model_prompt.py:437 - app/services/model_prompt.py:442`。
+- **根因**：`ea0c8f4` 新增跨进程文件锁 `_try_acquire_file_lock` / `_release_file_lock` 时，三处 `except OSError` 只返回 `False`、`pass` 或静默关闭句柄，没有按日志规范记录；该提交未跑全量日志规范测试。
+- **修复**：三处补 `logger.debug` 分类日志并传入异常对象（获取锁失败、释放锁失败、关闭句柄失败）；与标签中文化批次分开提交。
+- **验证**：`pytest tests/test_logging_conventions.py -q` 通过；修复后最终 `bash scripts/ci/test.sh` 16/16 通过（后端 6002 passed，前端 309 文件/3033 条，移动端 863 条）。
+- **防复发**：涉及锁、文件句柄、解析降级的新增 `except` 一律带 `logger.debug` 分类说明；提交前跑 `tests/test_logging_conventions.py`。并发会话的已提交代码也可能让本批门禁变红，失败日志先看失败文件是否属于本批改动。
+
 ### 2026-12-21｜本地门禁：袜类验证置信度解析新增静默 except（并发提交 8efce2a）
 
 - **运行**：本地 `bash scripts/ci/test.sh --no-cache`（提示词库批次；无远端 run 链接；失败代码来自并发会话已推送提交 `8efce2a`）。
@@ -75,6 +85,7 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 - **修复**：`except ValueError as exc:` 补 `logger.debug("袜类验证置信度无法解析，按缺失处理: %s", exc)`；与提示词库批次分开提交。
 - **验证**：`pytest tests/test_logging_conventions.py tests/test_unit_sock_verify.py -q` 通过；修复后最终 `bash scripts/ci/test.sh` 16/16 通过（后端 5990 passed，前端 309 文件/3026 条，移动端 863 条）。
 - **防复发**：新增「预期降级」的静默 `except` 必须带 `logger.debug` 分类日志并传异常对象；提交前跑 `tests/test_logging_conventions.py`；并发会话的已推送提交也可能是红灯来源，门禁失败先看失败文件是否属于本批改动。
+- **复发记录**：2026-12-21「提示词库跨进程文件锁实现」再次触发同一日志规范用例（`model_prompt.py:422/437/442`，并发提交 `ea0c8f4`），见 §5 顶部条目；同一类问题反复出现，提交前应直接执行 `tests/test_logging_conventions.py`。
 
 ### 2026-12-21｜本地门禁：提示词库 API 仅内部使用的 3 个类型被 export 触发死代码基线
 

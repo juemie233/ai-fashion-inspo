@@ -419,7 +419,8 @@ def _try_acquire_file_lock(handle: Any) -> bool:
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         return True
-    except OSError:
+    except OSError as exc:
+        logger.debug("提示词库文件锁获取失败（预期降级）：%s", exc)
         return False
 
 
@@ -434,13 +435,13 @@ def _release_file_lock(handle: Any) -> None:
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("提示词库文件锁释放失败（预期降级）：%s", exc)
     finally:
         try:
             handle.close()
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug("提示词库文件锁句柄关闭失败（预期降级）：%s", exc)
 
 
 def _open_and_lock_file() -> Any:
