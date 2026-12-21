@@ -253,7 +253,8 @@ ai_analysis_log：模型、prompt 版本、耗时、原始输出
 - **对比与边界**：单素材对比的 `tag_diff` 仅用成功日志且至少 2 条；历史/对比排序用 `(created_at, id)`；删除日志/重试只处理标签分析日志；批量/重试请求限长（去重后 30000）、输入分片、总分析数上限 100000；`compare-batch` 拒绝重复 ID/布尔值；`/retry/{id}` 过滤垃圾桶。
 - **组合/视频不可用可观测**：任务 result 增加 `success_count/failed_count/already_analyzed/unavailable/skipped_by_inflight/total_requested/prompt_fallbacks/auto_delete_no_content` 等字段；`auto_deleted/unavailable` 会在完成提示与任务中心摘要中展示。
 - **提交入口串行化**：API 单进程内 `/ai/analyze`、`/ai/batch-analyze`、`/ai/retry*`、`/ai/history/batch-retry`、`/ai/retag` 的「查 inflight → 建任务」经进程内 `asyncio.Lock` 串行，避免并发提交同时通过检查；跨进程/多实例部署仍需后续用素材级领取表或唯一约束兜底。
-- **解析与配置/恢复口径补充**：解析器保留 Prompt/校验白名单认可的纯英文时尚词（`Lolita`/`CleanFit`/`Oversized` 等）；图片模型判定「无穿搭内容」的合法全空 payload 会清掉旧 AI 标签（解析失败/全被合规规则过滤仍保留旧标签）；组合分析的已完成项按 `AIAnalysisLog.task_id` 隔离（旧 NULL 日志才回退时间窗口），并发任务只有分析上下文重叠时才互相让位；零标签成功组合不参与推荐；提示词库使用原子替换写入并保留隐藏内容快照（旧 `prompt_configs.json` / `prompt_versions.json` 兼容迁移）。
+- **解析与配置/恢复口径补充**：标签名必须包含中文（允许 `JK制服`/`V领`/`A字`/`H型` 等中英数字混写）；纯英文/纯数字单位标签在解析与名校验两端都会被拒绝，旧英文时尚词（`Lolita`/`Y2K`/`CleanFit`/`Oversized`）在标准化时汉化到 `洛丽塔`/`千禧风`/`清爽简约`/`宽松`；图片模型判定「无穿搭内容」的合法全空 payload 会清掉旧 AI 标签（解析失败/全被合规规则过滤仍保留旧标签）；组合分析的已完成项按 `AIAnalysisLog.task_id` 隔离（旧 NULL 日志才回退时间窗口），并发任务只有分析上下文重叠时才互相让位；零标签成功组合不参与推荐；提示词库使用原子替换写入并保留隐藏内容快照（旧 `prompt_configs.json` / `prompt_versions.json` 兼容迁移）。
+- **标签全中文治理与存量汉化（2026-12-21）**：Prompt（默认与运行时三套模板）、预设标签、解析器与标签名校验统一执行「必须包含中文、允许中英混写」；校验不再保留纯英文白名单。存量迁移把 `Oversized`/`Oversized版型`/`oversized版型` 合并到 `宽松`/`宽松版型`，`CleanFit` 更名 `清爽简约`，`Lolita` 合并到 `洛丽塔`，`Y2K` 更名 `千禧风`，`40cm`/`55cm`/`70cm` 更名 `40厘米`/`55厘米`/`70厘米`；素材关联与 `ai_extracted_tags` 历史快照一并迁移并去重（5 个原地改名、4 个合并，影响 160 个素材），迁移前已备份。
 
 ---
 

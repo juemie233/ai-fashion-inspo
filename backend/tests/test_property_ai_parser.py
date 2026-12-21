@@ -24,7 +24,6 @@ from app.services.ai_parser import (
     repair_truncated_json,
 )
 from app.utils.style_rules import enforce_jk_style_rule
-from app.utils.tag_normalizer import ALLOWED_ENGLISH_TAGS
 from property_strategies import (
     json_object,
     json_value,
@@ -235,8 +234,7 @@ def test_extract_tag_names_returns_filtered_strings(value: object):
         assert not tag.startswith("#")
         assert not tag.isdigit()
         assert not (len(tag) == 6 and all(c in "0123456789ABCDEFabcdef" for c in tag))
-        if tag.isascii() and not any(c.isdigit() for c in tag):
-            assert tag.lower() in ALLOWED_ENGLISH_TAGS
+        assert any("一" <= c <= "鿿" for c in tag)
 
 
 @given(json_object)

@@ -65,7 +65,20 @@ def test_is_similar_category_tag():
 def test_validate_tag_name_ok():
     assert validate_tag_name("法式") == (True, None)
     assert validate_tag_name(" V领 ") == (True, None)
-    assert validate_tag_name("y2k") == (True, None)  # 允许的英文专有名词
+    assert validate_tag_name("JK制服") == (True, None)
+    assert validate_tag_name("A字") == (True, None)
+
+
+def test_english_terms_localize_to_chinese():
+    """旧英文时尚词统一汉化到中文标签，避免历史 Prompt/模型输出继续生成英文标签。"""
+    assert normalize_tag_name("y2k") == "千禧风"
+    assert normalize_tag_name("Y2K") == "千禧风"
+    assert normalize_tag_name("lolita") == "洛丽塔"
+    assert normalize_tag_name("CleanFit") == "清爽简约"
+    assert normalize_tag_name("Oversized") == "宽松"
+    assert normalize_tag_name("oversize") == "宽松"
+    assert normalize_tag_name("Oversized版型") == "宽松版型"
+    assert normalize_tag_name("oversized版型") == "宽松版型"
 
 
 def test_validate_tag_name_rejects():
@@ -76,8 +89,12 @@ def test_validate_tag_name_rejects():
     assert validate_tag_name("图片中的人物穿着")[0] is False
     assert validate_tag_name("带标点！")[0] is False
     assert validate_tag_name("#FFFFFF")[0] is False
-    # 纯英文普通词
+    # 纯英文 / 纯数字单位等不含中文的标签名一律拒绝
     assert validate_tag_name("hello")[0] is False
+    assert validate_tag_name("Y2K")[0] is False
+    assert validate_tag_name("CleanFit")[0] is False
+    assert validate_tag_name("Oversized")[0] is False
+    assert validate_tag_name("40cm")[0] is False
 
 
 def test_validate_tag_name_length_boundary():

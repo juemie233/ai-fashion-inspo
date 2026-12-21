@@ -373,14 +373,10 @@ def _extract_str_tag(s: str, max_length: int | None = None) -> list[str]:
     # 拆分后再检查长度
     if len(s) > max_length:
         return []
-    if s.isascii() and not any(c.isdigit() for c in s):
-        # 纯英文标签默认过滤（避免模型输出英文描述碎片），但 Prompt 明确要求且
-        # 校验规则认可的时尚专有名词（Lolita/CleanFit/Oversized/JK…）必须保留；
-        # 白名单与 tag_normalizer 共用，防止两处规则再次漂移。
-        from app.utils.tag_normalizer import ALLOWED_ENGLISH_TAGS
-
-        if s.lower() not in ALLOWED_ENGLISH_TAGS:
-            return []
+    if not any('一' <= c <= '鿿' for c in s):
+        # 标签名必须包含中文；允许中英/数字混写（如 JK制服、V领、A字、H型），
+        # 纯英文/纯数字片段直接丢弃，避免模型输出英文描述碎片。
+        return []
     if s.startswith("#") or (len(s) == 6 and all(c in "0123456789ABCDEFabcdef" for c in s)):
         return []
     if s.isdigit():

@@ -92,9 +92,9 @@ class ConfigConstants:
             [
                 "JK制服",
                 "汉服",
-                "Lolita",
-                "Y2K",
-                "CleanFit",
+                "洛丽塔",
+                "千禧风",
+                "清爽简约",
                 "法式",
                 "日系",
                 "韩系",

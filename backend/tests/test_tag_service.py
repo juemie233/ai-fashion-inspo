@@ -27,9 +27,9 @@ async def test_seed_tags_skips_when_tags_exist(client):
         added = await seed_tags(db)
         assert added == 0
 
-        # 预设标签未被创建（如 Lolita）
+        # 预设标签未被创建（如 洛丽塔）
         count = (
-            await db.execute(select(func.count(Tag.id)).where(Tag.name == "Lolita"))
+            await db.execute(select(func.count(Tag.id)).where(Tag.name == "洛丽塔"))
         ).scalar()
         assert count == 0
 
@@ -55,7 +55,7 @@ async def test_seed_tags_imports_on_empty_db(client):
         added = await seed_tags(db)
         assert added > 0
         # 预设标签已创建（抽查）
-        for name in ("Lolita", "白衬衫", "街拍"):
+        for name in ("洛丽塔", "千禧风", "清爽简约", "白衬衫", "街拍"):
             count = (
                 await db.execute(select(func.count(Tag.id)).where(Tag.name == name))
             ).scalar()

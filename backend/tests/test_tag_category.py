@@ -107,6 +107,14 @@ def test_default_prompt_contains_new_dimensions():
     assert "features" in _DEFAULT_AI_ANALYSIS_PROMPT
 
 
+def test_default_prompt_contains_no_pure_english_tag_candidates():
+    """默认 Prompt 不再列出纯英文时尚标签，只保留中文或含中文混写。"""
+    from app.config import _DEFAULT_AI_ANALYSIS_PROMPT
+
+    for term in ("Lolita", "Y2K", "CleanFit", "Oversized", "Gorpcore"):
+        assert term not in _DEFAULT_AI_ANALYSIS_PROMPT
+
+
 # ============ 迁移重分类规则 ============
 
 

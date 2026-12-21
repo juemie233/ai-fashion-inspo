@@ -37,26 +37,26 @@ SYNONYM_MAP: dict[str, str] = {
     "宽松款": "宽松",
     "修身款": "修身",
     "紧身款": "紧身",
-    "oversize": "Oversized",
+    "oversize": "宽松",
+    "oversized": "宽松",
+    "Oversized": "宽松",
+    "oversized版型": "宽松版型",
+    "Oversized版型": "宽松版型",
+    "cleanfit": "清爽简约",
+    "CleanFit": "清爽简约",
+    "y2k": "千禧风",
+    "Y2K": "千禧风",
+    "lolita": "洛丽塔",
+    "Lolita": "洛丽塔",
+    "gorpcore": "山系户外",
+    "Gorpcore": "山系户外",
+    "GORPCORE": "山系户外",
     "叠搭": "叠穿",
     "春天": "春季",
     "夏天": "夏季",
     "秋天": "秋季",
     "冬天": "冬季",
 }
-
-# 允许的纯英文时尚专有名词（大小写不敏感）；解析器与标签名校验共用同一份白名单，
-# 避免 Prompt 要求输出 Lolita/CleanFit 等标签、解析阶段却被“纯英文”规则静默丢弃。
-ALLOWED_ENGLISH_TAGS: frozenset[str] = frozenset({
-    "y2k",
-    "lolita",
-    "jk",
-    "cleanfit",
-    "gorpcore",
-    "oversized",
-    "oversize",
-})
-
 
 def normalize_tag_name(name: str) -> str:
     """通过同义词映射标准化标签名称。"""
@@ -169,18 +169,10 @@ def validate_tag_name(
     if not s or len(s) < 1:
         return False, "标签名为空"
 
-    # 允许的纯英文时尚专有名词（大小写不敏感）；h型/a字 等含中文的标签由下面的
-    # 「中文+英文混合」规则放行，不依赖英文白名单。
-    if s.lower() in ALLOWED_ENGLISH_TAGS:
-        return True, None
-
-    # 允许中文+英文/数字的混合标签（如 V领, A字裙, H型）
-    has_chinese = any('一' <= c <= '鿿' for c in s)
-
-    # 纯 ASCII 且无中文 → 检查是否为允许的混合型
-    if not has_chinese:
-        if s.isascii() and s.replace(' ', '').isalpha() and len(s) > 2:
-            return False, f"标签名是英文: {s!r}"
+    # 标签名必须包含中文；允许中英/数字混写（如 JK制服、V领、A字裙、H型），
+    # 禁止纯英文、纯数字/单位等不含中文的标签名。
+    if not any('一' <= c <= '鿿' for c in s):
+        return False, f"标签名必须包含中文: {s!r}"
 
     if len(s) > max_length:
         return False, f"标签名过长 ({len(s)} 字): {s[:20]}..."

@@ -10,7 +10,6 @@ import pytest
 from hypothesis import example, given, strategies as st
 
 from app.utils.tag_normalizer import (
-    ALLOWED_ENGLISH_TAGS,
     SYNONYM_MAP,
     _strip_category_suffix,
     is_similar_category_tag,
@@ -112,19 +111,12 @@ def test_safe_chinese_tag_is_valid(text: str):
 def test_hex_color_like_tag_is_rejected(prefix: str, body: str):
     ok, reason = validate_tag_name(prefix + body, max_length=12)
     assert ok is False
-    assert reason and ("hex 颜色" in reason or "英文" in reason)
-
-
-def test_allowed_english_tags_are_valid():
-    for tag in ALLOWED_ENGLISH_TAGS:
-        assert validate_tag_name(tag, max_length=12) == (True, None)
+    assert reason and ("hex 颜色" in reason or "中文" in reason)
 
 
 @given(st.text(alphabet="abcdefg", min_size=3, max_size=8))
 @example("abcdef")
 def test_plain_english_word_is_rejected(word: str):
-    if word.lower() in ALLOWED_ENGLISH_TAGS:
-        return
     ok, reason = validate_tag_name(word, max_length=12)
     assert ok is False
-    assert reason and "英文" in reason
+    assert reason and "中文" in reason

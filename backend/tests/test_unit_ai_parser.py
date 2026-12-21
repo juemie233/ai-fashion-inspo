@@ -230,13 +230,13 @@ def test_extract_tag_names_chinese_context_key():
     assert extract_tag_names({"穿着方式": "塞衣角"}) == ["塞衣角"]
 
 
-def test_extract_tag_names_keeps_prompt_allowed_english_terms():
-    """Prompt 要求/标签校验允许的纯英文专有名词不能被「纯英文」规则丢掉。"""
-    for name in ("Lolita", "CleanFit", "Oversized", "oversize", "JK", "Y2K"):
+def test_extract_tag_names_requires_chinese():
+    """标签名必须包含中文；纯英文/纯数字/单位片段一律过滤，含中文混写保留。"""
+    for name in ("Lolita", "CleanFit", "Oversized", "oversize", "JK", "Y2K", "hello", "abc123", "40cm"):
+        assert extract_tag_names(name) == []
+    # 含中文的混写是允许目标（如 JK制服、V领、A字、H型）
+    for name in ("JK制服", "V领", "A字", "H型"):
         assert extract_tag_names(name) == [name]
-    # 普通英文碎片仍然过滤
-    assert extract_tag_names("hello") == []
-    assert extract_tag_names("abc123") == []
 
 
 def test_extract_tag_names_fallback_skips_english_booleans():
