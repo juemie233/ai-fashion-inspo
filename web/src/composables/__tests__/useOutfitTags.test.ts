@@ -30,7 +30,7 @@ vi.mock('@/api/inspirations', () => ({
 vi.mock('@/api/tags', () => ({ fetchTagsGrouped: mocks.fetchTagsGrouped }))
 
 vi.mock('@/constants/tag', () => ({
-  CATEGORY_LABELS: { outfit: '穿搭大标签', body_part: '身体部位' },
+  CATEGORY_LABELS: { outfit: '穿搭大标签', attribute: '属性' },
 }))
 
 vi.mock('@arco-design/web-vue', async () => {
@@ -90,7 +90,7 @@ describe('useOutfitTags', () => {
           { id: 2, name: 'JK' },
         ],
       },
-      { category: 'body_part', tags: [{ id: 3, name: '手' }] },
+      { category: 'attribute', tags: [{ id: 3, name: '手' }] },
     ])
   })
 
@@ -101,7 +101,7 @@ describe('useOutfitTags', () => {
   describe('大标签展示与选项加载', () => {
     it('outfitTags 只返回 category=outfit 的标签；详情为空时返回空数组', () => {
       const { outfit, detail } = setup(
-        makeDetail('i1', [tag(1, '裸足穿搭', 'outfit'), tag(2, '手', 'body_part')]),
+        makeDetail('i1', [tag(1, '裸足穿搭', 'outfit'), tag(2, '手', 'attribute')]),
       )
 
       expect(outfit.outfitTags().map((t) => t.tag.name)).toEqual(['裸足穿搭'])
@@ -124,7 +124,7 @@ describe('useOutfitTags', () => {
 
     it('没有 outfit 分组时选项为空', async () => {
       mocks.fetchTagsGrouped.mockResolvedValue([
-        { category: 'body_part', tags: [{ id: 3, name: '手' }] },
+        { category: 'attribute', tags: [{ id: 3, name: '手' }] },
       ])
       const { outfit } = setup()
 
@@ -183,7 +183,7 @@ describe('useOutfitTags', () => {
             {
               id: 7,
               name: 'JK',
-              category: 'body_part',
+              category: 'attribute',
               requested: 'outfit',
               already_linked: false,
             },
@@ -196,7 +196,7 @@ describe('useOutfitTags', () => {
       await outfit.addOutfitTags()
 
       const warning = mocks.message.warning.mock.calls[0]?.[0] as string
-      expect(warning).toContain('「JK」（现为身体部位）')
+      expect(warning).toContain('「JK」（现为属性）')
       expect(warning).toContain('本次未添加')
       expect(warning).toContain('请换个名字')
       expect(mocks.message.success).not.toHaveBeenCalled()

@@ -315,7 +315,6 @@ async function reanalyzeAiTagged() {
               { label: '属性', value: 'attribute' },
               { label: '自定义', value: 'free' },
               { label: '穿搭大标签', value: 'outfit' },
-              { label: '身体部位/穿着方式', value: 'body_part' },
             ]"
           />
         </a-form-item>

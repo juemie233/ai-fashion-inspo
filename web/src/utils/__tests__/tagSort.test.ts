@@ -14,7 +14,7 @@ describe('sortAnalysisTags', () => {
       t('法式', 'style'), // 风格
       t('连衣裙', 'item_type'), // 单品
       t('纯欲氛围', 'atmosphere'), // 氛围
-      t('过膝白袜', 'body_part'), // 袜
+      t('过膝白袜', 'item_feature'), // 袜（按名称优先于类别）
     ]
     const names = sortAnalysisTags(tags).map((x) => x.name)
     expect(names).toEqual(['法式', '纯欲氛围', '过膝白袜', '尖头高跟鞋', '微笑', '连衣裙'])

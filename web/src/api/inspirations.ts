@@ -101,7 +101,7 @@ export function getFileUrl(relativePath: string): string {
 export interface TagCategoryMismatch {
   id: number
   name: string
-  /** 库里实际的类别（如 body_part） */
+  /** 库里实际的类别（如 item_feature） */
   category: string
   /** 本次请求想要的类别（如 outfit） */
   requested: string

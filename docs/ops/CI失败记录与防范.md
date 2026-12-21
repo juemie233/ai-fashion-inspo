@@ -66,6 +66,35 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-21｜本地门禁：移除 body_part 类别后移动端测试 tsc 失败
+
+- **运行**：本地 `bash scripts/ci/test.sh`（分析详情标签展示修复批次；无远端 run 链接）。
+- **失败 job/step**：第 13 项移动端（tsc + jest）；`mobile/__tests__/TagEditor.test.tsx(139,38) error TS2352`。
+- **报错原文**：`Conversion of type '{ category: "body_part"; ... }[]' to type 'TagCategoryGroup[]' may be a mistake ... Type '"body_part"' is not comparable to type '"style" | ... | "free"'`。
+- **根因**：`shared/types/inspiration.ts` 移除 `body_part` 类别后，`TagCategory` 联合类型不再包含该值；移动端 TagEditor 的 5000 标签性能用例仍用 `body_part` 作为测试分组。
+- **修复**：移动端用例 fixture 改为合法类别 `attribute`（同批修复）。
+- **验证**：`cd mobile && npx tsc --noEmit` 通过、`npx jest __tests__/TagEditor.test.tsx --runInBand` 11 例通过；修复后最终 `bash scripts/ci/test.sh --no-cache` 16/16 通过（后端 6015 passed、前端 309 文件/3036 条、移动端 863 条，后端覆盖率 93.93%）。
+- **防复发**：改共享类别契约时同步 grep Web/Mobile 测试 fixture 与硬编码类别；提交前至少跑移动端 tsc，全量门禁会兜底。
+
+### 2026-12-21｜本地门禁（并发/基础设施）：并行 pytest 擦除覆盖率数据导致 37.90% 假红
+
+- **运行**：本地 `bash scripts/ci/test.sh`（分析详情标签展示修复批次；无远端 run 链接）。
+- **失败 job/step**：第 1 项后端测试 + 覆盖率棘轮；`6011 passed`，但 `TOTAL 37.90% < 82.9%`。
+- **根因**：同时段另一个会话正在执行 `bash scripts/ci/test.sh --staged --no-cache`，其 pytest 进程与本批门禁并发跑同一个 `backend/.coverage`，覆盖数据互相擦除；测试断言全部通过、此前同批次覆盖率正常，属并发/基础设施抖动，非本批代码回归。
+- **修复**：无需代码修改；等待并发门禁结束后在无其他 pytest 的干净时段重跑门禁。
+- **验证**：等待并发进程退出后重跑 `bash scripts/ci/test.sh --no-cache` 16/16 通过（后端 6015 passed，覆盖率 93.93%；前端 309 文件/3036 条；移动端 863 条）。
+- **防复发**：全量门禁/pytest 不要与其他会话并行；本机门禁锁在 Windows 上可能误判陈旧锁，发现 `ps` 中有其他 pytest/门禁进程时先等其退出再启动。
+
+### 2026-12-21｜本地门禁：分析详情弹窗未通过 Prettier 格式检查
+
+- **运行**：本地 `bash scripts/ci/test.sh`（分析详情标签展示修复批次；无远端 run 链接）。
+- **失败 job/step**：第 9 项前端格式检查；`scripts/ci/check-web-format.mjs`。
+- **报错原文**：`[warn] web/src/components/model/AnalysisDetailModal.vue`、`[warn] Code style issues found in the above file. Run Prettier with --write to fix.`
+- **根因**：新增 `AnalysisDetailModal.vue` 的模板/脚本改动手工换行后未跑 Prettier；提交前只跑了定向 vitest/eslint，未跑格式检查。
+- **修复**：仅对该文件执行 `npx prettier --write src/components/model/AnalysisDetailModal.vue`，并复查换行为 LF（同批修复）。
+- **验证**：`npx prettier --check src/components/model/AnalysisDetailModal.vue` 通过；修复后最终 `bash scripts/ci/test.sh --no-cache` 16/16 通过（后端 6015 passed，前端 309 文件/3036 条，移动端 863 条）。
+- **防复发**：前端改动提交前统一执行 `npm run format:check`（或对本次改动文件运行 Prettier 检查），不仅依赖 eslint。
+
 ### 2026-12-21｜本地门禁：向量回填防循环重试 helper 新增静默 except
 
 - **运行**：本地 `bash scripts/ci/test.sh`（向量回填循环修复批次；无远端 run 链接）。

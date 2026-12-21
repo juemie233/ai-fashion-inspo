@@ -10,7 +10,6 @@ const LIVE_CATEGORIES = [
   'style',
   'item_type',
   'color',
-  'body_part',
   'fit',
   'attribute',
   'atmosphere',
@@ -35,10 +34,11 @@ describe('标签类别契约', () => {
     expect(Object.keys(CATEGORY_LABELS).sort()).toEqual([...TAG_CATEGORIES].sort())
   })
 
-  it('现网实际类别全部有中文名，且不含库里不存在的 season', () => {
+  it('现网实际类别全部有中文名，且不含已移除的 season 与 body_part', () => {
     for (const category of LIVE_CATEGORIES) {
       expect(CATEGORY_LABELS[category], `现网类别 ${category} 缺中文名`).toBeTruthy()
     }
     expect(TAG_CATEGORIES).not.toContain('season')
+    expect(TAG_CATEGORIES).not.toContain('body_part')
   })
 })

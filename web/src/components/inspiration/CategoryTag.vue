@@ -19,7 +19,6 @@ const CATEGORY_COLORS: Record<string, string> = {
   leg_posture: '#46606e',
   free: '#8c8f8a',
   outfit: '#a6402f',
-  body_part: '#5d6e52',
 }
 
 defineProps<{

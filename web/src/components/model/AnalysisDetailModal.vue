@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { formatMs, formatDate, formatVideoTimestamp } from '@/utils/format'
 import { CATEGORY_LABELS } from '@/constants/tag'
-import type { AnalysisDetail, VideoFrameDetail } from '@/types/analysis'
+import type { AnalysisDetail, TagDetail, VideoFrameDetail } from '@/types/analysis'
 
 const router = useRouter()
 
@@ -29,6 +29,28 @@ const displayTags = computed(() => {
 /** 视频帧级分析快照（旧日志/图片可能没有） */
 const frameDetails = computed(() => props.detail?.frame_details ?? null)
 
+/** 当前详情是否为视频：旧响应可能缺 media_type，带帧快照的也按视频处理 */
+const isVideoDetail = computed(
+  () => props.detail?.media_type === 'video' || (frameDetails.value?.frames.length ?? 0) > 0,
+)
+
+/** 已从标签体系移除的类别（历史快照若残留也不展示） */
+const HIDDEN_TAG_CATEGORIES = new Set(['body_part'])
+
+/** 仅视频分析输出的维度，图片详情不展示 */
+const VIDEO_ONLY_TAG_CATEGORIES = new Set(['action', 'shot_type', 'scene', 'outfit_change'])
+
+/** 旧 PascalCase 类别归一到 snake_case，避免同一维度分成两行 */
+const LEGACY_TAG_CATEGORY_ALIASES: Record<string, string> = {
+  Atmosphere: 'atmosphere',
+  Expression: 'expression',
+  Leg_Posture: 'leg_posture',
+}
+
+function canonicalTagCategory(category: string): string {
+  return LEGACY_TAG_CATEGORY_ALIASES[category] ?? category
+}
+
 /** 按置信度倒序展示单帧标签 */
 function sortedFrameTags(frame: VideoFrameDetail) {
   return [...frame.tags].sort((a, b) => b.confidence - a.confidence)
@@ -44,7 +66,7 @@ function locateVideo(timestamp: number | null) {
   })
 }
 
-/** 详情标签分类顺序（含历史 PascalCase 与穿搭大标签） */
+/** 详情标签分类顺序（视频专属维度对图片不展示；旧 PascalCase 已归一合并） */
 const baseTagCategories = [
   'style',
   'item_type',
@@ -53,7 +75,6 @@ const baseTagCategories = [
   'design_detail',
   'material',
   'item_feature',
-  'body_part',
   'attribute',
   'outfit',
   'atmosphere',
@@ -63,28 +84,41 @@ const baseTagCategories = [
   'shot_type',
   'scene',
   'outfit_change',
-  'Atmosphere',
-  'Expression',
-  'Leg_Posture',
 ]
 
-/** 当前标签实际出现的类别按基础顺序排列，未登记的新类别追加在末尾避免标签被静默隐藏 */
-const tagCategories = computed(() => {
-  const known = new Set(baseTagCategories)
-  const extra: string[] = []
+/** 归组后的可见标签：去掉已废弃类别，图片过滤视频专属类别，历史类别别名合并去重 */
+const tagsByCategory = computed(() => {
+  const grouped = new Map<string, TagDetail[]>()
+  const seen = new Set<string>()
   for (const tag of displayTags.value) {
-    if (!known.has(tag.category) && !extra.includes(tag.category)) {
-      extra.push(tag.category)
-    }
+    const category = canonicalTagCategory(tag.category)
+    if (HIDDEN_TAG_CATEGORIES.has(category)) continue
+    if (!isVideoDetail.value && VIDEO_ONLY_TAG_CATEGORIES.has(category)) continue
+    const key = `${category}\u0000${tag.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const list = grouped.get(category) ?? []
+    list.push(tag)
+    grouped.set(category, list)
   }
-  return [...baseTagCategories, ...extra]
+  return grouped
+})
+
+/** 详情标签分类顺序：基础类别稳定排序，未登记的新类别追加在末尾避免被静默隐藏 */
+const tagCategories = computed(() => {
+  const categories = isVideoDetail.value
+    ? baseTagCategories
+    : baseTagCategories.filter((category) => !VIDEO_ONLY_TAG_CATEGORIES.has(category))
+  const known = new Set(categories)
+  const extra = [...tagsByCategory.value.keys()].filter((category) => !known.has(category))
+  return [...categories, ...extra]
 })
 
 function categoryLabel(category: string): string {
   return tagCategoryLabel[category] || CATEGORY_LABELS[category] || category
 }
 
-/** 标签分类中文名（snake_case 新体系；旧 PascalCase 类别保留兜底历史快照） */
+/** 标签分类中文名（snake_case 新体系；历史 PascalCase 类别已归一） */
 const tagCategoryLabel: Record<string, string> = {
   style: '风格',
   item_type: '单品类型',
@@ -93,7 +127,6 @@ const tagCategoryLabel: Record<string, string> = {
   material: '面料',
   item_feature: '单品特征',
   fit: '版型',
-  body_part: '身体部位/穿着方式',
   attribute: '属性',
   outfit: '穿搭大标签',
   atmosphere: '氛围',
@@ -103,9 +136,6 @@ const tagCategoryLabel: Record<string, string> = {
   shot_type: '镜头类型/转场',
   scene: '场景',
   outfit_change: '穿搭变化',
-  Atmosphere: '氛围',
-  Expression: '表情',
-  Leg_Posture: '腿部姿态',
 }
 </script>
 
@@ -139,7 +169,10 @@ const tagCategoryLabel: Record<string, string> = {
           </a-descriptions-item>
         </a-descriptions>
 
-        <div v-if="frameDetails && frameDetails.frames.length > 0" class="video-frame-analysis">
+        <div
+          v-if="isVideoDetail && frameDetails && frameDetails.frames.length > 0"
+          class="video-frame-analysis"
+        >
           <h4 style="margin-bottom: 8px">
             视频帧级分析
             <span class="frame-analysis-hint">点击标签或时间点可定位视频</span>
@@ -187,7 +220,7 @@ const tagCategoryLabel: Record<string, string> = {
           </div>
         </div>
 
-        <div v-if="displayTags.length > 0">
+        <div v-if="tagsByCategory.size > 0">
           <h4 style="margin-bottom: 8px">提取的标签</h4>
           <a-space
             v-for="cat in tagCategories"
@@ -197,7 +230,7 @@ const tagCategoryLabel: Record<string, string> = {
             wrap
           >
             <a-tag color="arcoblue" size="small">{{ categoryLabel(cat) }}</a-tag>
-            <template v-for="tag in displayTags.filter((t) => t.category === cat)" :key="tag.name">
+            <template v-for="tag in tagsByCategory.get(cat) ?? []" :key="tag.name">
               <a-tag size="small" style="border-radius: 999px">
                 {{ tag.name }}
                 <span style="font-size: 11px; color: var(--ink-3); margin-left: 2px">{{
@@ -206,7 +239,7 @@ const tagCategoryLabel: Record<string, string> = {
               </a-tag>
             </template>
             <span
-              v-if="!displayTags.some((t) => t.category === cat)"
+              v-if="!tagsByCategory.get(cat)?.length"
               style="color: var(--ink-3); font-size: 12px"
               >—</span
             >

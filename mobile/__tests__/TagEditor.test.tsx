@@ -138,11 +138,11 @@ describe('TagEditor', () => {
     // 真实库里有 22751 个标签，全量渲染 chip 墙会让 JS 线程卡死（2026-10-24 真机 ANR）
     const huge: TagCategoryGroup[] = [
       {
-        category: 'body_part',
+        category: 'attribute',
         tags: Array.from({ length: 5000 }, (_, i) => ({
           id: i + 100,
           name: `标签${i}`,
-          category: 'body_part',
+          category: 'attribute',
         })),
       },
     ] as TagCategoryGroup[]

@@ -42,7 +42,6 @@ _CATEGORY_LABELS: dict[str, str] = {
     "style": "风格",
     "item_type": "单品",
     "color": "颜色",
-    "body_part": "身体部位/穿着方式",
     "fit": "版型",
     "attribute": "属性",
     "atmosphere": "氛围",

@@ -15,7 +15,7 @@ const tagArb = fc.record({
     'item_type',
     'item_feature',
     'action',
-    'body_part',
+    'design_detail',
     'attribute',
     'free',
     'unknown_category',

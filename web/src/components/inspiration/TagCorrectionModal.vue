@@ -50,7 +50,6 @@ const CATEGORY_OPTIONS = [
   { value: 'material', label: '面料材质' },
   { value: 'item_feature', label: '单品特征' },
   { value: 'fit', label: '版型' },
-  { value: 'body_part', label: '身体部位/穿着方式' },
   { value: 'attribute', label: '图片属性' },
   { value: 'atmosphere', label: '环境氛围' },
   { value: 'expression', label: '模特表情' },

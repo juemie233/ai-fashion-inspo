@@ -34,7 +34,6 @@ const CATEGORY_RANK: Record<string, number> = {
   shot_type: 10, // 镜头类型/转场
   scene: 10, // 场景
   outfit_change: 10, // 穿搭变化
-  body_part: 11, // 身体部位/穿着方式（人工维护）
   leg_posture: 12, // 腿部姿态
   Leg_Posture: 12, // 腿部姿态（旧类别名，历史数据兜底）
   attribute: 13, // 属性（露脸/全身/站姿等杂项）
