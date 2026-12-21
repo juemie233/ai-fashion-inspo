@@ -384,7 +384,13 @@ class TestWorkerMain:
 class TestRetryOllamaVectorBackfills:
     """Ollama 上线后，失败的回填任务应自动创建重试任务。"""
 
-    async def _make_failed_task(self, upload, *, reason: str = "ollama_unavailable"):
+    async def _make_failed_task(
+        self,
+        upload,
+        *,
+        reason: str = "ollama_unavailable",
+        extra_result: dict | None = None,
+    ):
         inspiration_id = upload().json()["id"]
         async with async_session() as db:
             # 上传本身已通过 enqueue_vector_backfills 写入 pending 行；不要重复插入。
@@ -400,6 +406,7 @@ class TestRetryOllamaVectorBackfills:
                     "inspiration_ids": [inspiration_id],
                     "failure_reason": reason,
                     "ollama_retry_pending": True,
+                    **(extra_result or {}),
                 },
             )
             db.add(old)
@@ -410,10 +417,13 @@ class TestRetryOllamaVectorBackfills:
     async def test_creates_retry_task_when_ollama_online(self, client, upload, monkeypatch):
         inspiration_id, old_id = await self._make_failed_task(upload)
 
-        async def _online() -> bool:
+        async def _embedding_online() -> bool:
             return True
 
-        monkeypatch.setattr("app.services.ollama_utils.is_ollama_running", _online)
+        monkeypatch.setattr(
+            "app.services.vector.embedding.probe_text_embedding",
+            _embedding_online,
+        )
         await wk._retry_ollama_vector_backfills()
 
         async with async_session() as db:
@@ -430,6 +440,7 @@ class TestRetryOllamaVectorBackfills:
             assert rows, "Ollama 上线后应创建新的回填任务"
             retry = rows[0]
             assert retry.result["inspiration_ids"] == [inspiration_id]
+            assert retry.result["auto_retry_count"] == 1
 
             old = await db.get(TaskQueue, old_id)
             assert old is not None
@@ -450,10 +461,13 @@ class TestRetryOllamaVectorBackfills:
     ):
         _inspiration_id, old_id = await self._make_failed_task(upload)
 
-        async def _offline() -> bool:
+        async def _embedding_offline() -> bool:
             return False
 
-        monkeypatch.setattr("app.services.ollama_utils.is_ollama_running", _offline)
+        monkeypatch.setattr(
+            "app.services.vector.embedding.probe_text_embedding",
+            _embedding_offline,
+        )
         await wk._retry_ollama_vector_backfills()
 
         async with async_session() as db:
@@ -469,3 +483,95 @@ class TestRetryOllamaVectorBackfills:
             old = await db.get(TaskQueue, old_id)
             assert old is not None
             assert "ollama_retry_task_id" not in (old.result or {})
+
+    async def test_does_not_create_duplicate_retry_when_active_task_exists(
+        self, client, upload, monkeypatch
+    ):
+        inspiration_id, old_id = await self._make_failed_task(upload)
+
+        async def _online() -> bool:
+            return True
+
+        monkeypatch.setattr(
+            "app.services.vector.embedding.probe_text_embedding", _online
+        )
+        async with async_session() as db:
+            active = TaskQueue(
+                type="vector_backfill",
+                status="pending",
+                total=1,
+                done=0,
+                result={"inspiration_ids": [inspiration_id], "mode": "all"},
+                max_retries=2,
+            )
+            db.add(active)
+            await db.commit()
+        await wk._retry_ollama_vector_backfills()
+        async with async_session() as db:
+            pending_rows = (
+                await db.execute(
+                    select(TaskQueue).where(
+                        TaskQueue.type == "vector_backfill",
+                        TaskQueue.status == "pending",
+                    )
+                )
+            ).scalars().all()
+            assert len(pending_rows) == 1
+            old = await db.get(TaskQueue, old_id)
+            assert old is not None
+            assert "ollama_retry_task_id" not in (old.result or {})
+
+    async def test_stops_auto_retry_after_limit(self, client, upload, monkeypatch):
+        _inspiration_id, old_id = await self._make_failed_task(
+            upload,
+            extra_result={"auto_retry_count": wk._OLLAMA_AUTO_RETRY_LIMIT},
+        )
+
+        async def _online() -> bool:
+            return True
+
+        monkeypatch.setattr(
+            "app.services.vector.embedding.probe_text_embedding", _online
+        )
+        await wk._retry_ollama_vector_backfills()
+        async with async_session() as db:
+            pending_rows = (
+                await db.execute(
+                    select(TaskQueue).where(
+                        TaskQueue.type == "vector_backfill",
+                        TaskQueue.status == "pending",
+                    )
+                )
+            ).scalars().all()
+            assert pending_rows == []
+            old = await db.get(TaskQueue, old_id)
+            assert old is not None
+            assert old.result["auto_retry_count"] == wk._OLLAMA_AUTO_RETRY_LIMIT
+            assert "ollama_retry_task_id" not in old.result
+
+    async def test_retry_increments_auto_retry_count(self, client, upload, monkeypatch):
+        _inspiration_id, _old_id = await self._make_failed_task(
+            upload,
+            extra_result={"auto_retry_count": wk._OLLAMA_AUTO_RETRY_LIMIT - 1},
+        )
+
+        async def _online() -> bool:
+            return True
+
+        monkeypatch.setattr(
+            "app.services.vector.embedding.probe_text_embedding", _online
+        )
+        await wk._retry_ollama_vector_backfills()
+        async with async_session() as db:
+            retry = (
+                await db.execute(
+                    select(TaskQueue)
+                    .where(
+                        TaskQueue.type == "vector_backfill",
+                        TaskQueue.status == "pending",
+                    )
+                    .order_by(TaskQueue.id.desc())
+                )
+            ).scalars().first()
+            assert retry is not None
+            assert retry.result["auto_retry_count"] == wk._OLLAMA_AUTO_RETRY_LIMIT

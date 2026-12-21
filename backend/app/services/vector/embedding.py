@@ -281,6 +281,48 @@ async def generate_text_embedding(text: str) -> list[float] | None:
     return None
 
 
+async def probe_text_embedding(timeout: float = 5.0) -> bool:
+    """真实探测 Ollama 文本嵌入链路是否可用。
+
+    仅检查 ``/api/version`` 只能回答「Ollama 进程在跑」，无法发现嵌入模型未安装、
+    模型加载卡死或被 VLM 任务长时间抢占：此时 worker 若据此每分钟创建回填重试
+    任务，会形成「失败 → 重新登记 → 建任务 → 再失败」的无限循环。本函数发一条
+    最小嵌入请求验证模型可实际响应，探测失败时不改熔断状态（由后续执行器按原
+    规则处理），避免在 worker 主循环里产生额外副作用。
+    """
+    if _ollama_in_cooldown():
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(
+                f"{settings.ollama_base_url}/api/embeddings",
+                json={
+                    "model": settings.ollama_embedding_model,
+                    "prompt": "ping",
+                },
+            )
+    except Exception as exc:
+        logger.debug("Ollama 嵌入探测失败：%s: %s", type(exc).__name__, exc)
+        return False
+    if resp.status_code != 200:
+        logger.debug(
+            "Ollama 嵌入探测返回 HTTP %s：%s",
+            resp.status_code,
+            (resp.text or "")[:200],
+        )
+        return False
+    try:
+        embedding = resp.json().get("embedding")
+    except Exception as exc:
+        logger.debug("Ollama 嵌入探测响应解析失败：%s", exc)
+        return False
+    if not embedding:
+        logger.debug("Ollama 嵌入探测返回空向量")
+        return False
+    reset_ollama_cooldown()
+    return True
+
+
 def get_text_embedding_status() -> dict:
     """返回文本向量能力状态（供 /api/search/vector/status 使用）。"""
     return {

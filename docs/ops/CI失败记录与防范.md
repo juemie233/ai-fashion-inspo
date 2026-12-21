@@ -66,6 +66,16 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 
 ## 5. 失败档案（按时间倒序，只追加）
 
+### 2026-12-21｜本地门禁：向量回填防循环重试 helper 新增静默 except
+
+- **运行**：本地 `bash scripts/ci/test.sh`（向量回填循环修复批次；无远端 run 链接）。
+- **失败 job/step**：第 1 项后端 pytest；`tests/test_logging_conventions.py::test_静默except必须分类记录`。
+- **报错原文**：`以下 except 处理器静默吞掉异常（加 logger.debug 分类或 logger.exception）： - app/worker.py:915`。
+- **根因**：`_retry_ollama_vector_backfills` 新增的 `_auto_retry_count` helper 捕获非法重试次数时仅 `except (TypeError, ValueError): return 0`，未按日志规范记分类日志；本批提交前只跑了定向测试，未跑 `test_logging_conventions.py`。
+- **修复**：补 `logger.debug("向量回填自动重试次数非法，按 0 处理: %s", exc)`（同批修复）。
+- **验证**：`pytest tests/test_logging_conventions.py -q` 通过；修复后最终 `bash scripts/ci/test.sh` 16/16 通过（后端 6007 passed，前端 309 文件/3033 条，移动端 863 条）。
+- **防复发**：§4 已有「新增 except 只有 pass/continue/return」行；新增解析/重试 helper 的异常分支也必须带分类日志并传异常对象，提交前跑日志规范用例与默认门禁。
+
 ### 2026-12-21｜本地门禁：提示词库跨进程文件锁实现新增静默 except（并发提交 ea0c8f4）
 
 - **运行**：本地 `bash scripts/ci/test.sh`（标签中文化批次；无远端 run 链接；失败代码来自并发会话已提交 `ea0c8f4`）。
@@ -75,6 +85,7 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 - **修复**：三处补 `logger.debug` 分类日志并传入异常对象（获取锁失败、释放锁失败、关闭句柄失败）；与标签中文化批次分开提交。
 - **验证**：`pytest tests/test_logging_conventions.py -q` 通过；修复后最终 `bash scripts/ci/test.sh` 16/16 通过（后端 6002 passed，前端 309 文件/3033 条，移动端 863 条）。
 - **防复发**：涉及锁、文件句柄、解析降级的新增 `except` 一律带 `logger.debug` 分类说明；提交前跑 `tests/test_logging_conventions.py`。并发会话的已提交代码也可能让本批门禁变红，失败日志先看失败文件是否属于本批改动。
+- **复发记录**：2026-12-21「向量回填防循环重试 helper」再次触发同一日志规范用例（`app/worker.py:915`），见 §5 顶部条目；同一类问题连续第三次出现，提交前必须直接执行 `tests/test_logging_conventions.py`。
 
 ### 2026-12-21｜本地门禁：袜类验证置信度解析新增静默 except（并发提交 8efce2a）
 

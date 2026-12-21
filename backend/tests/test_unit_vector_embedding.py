@@ -100,6 +100,19 @@ def ollama(monkeypatch):
 # ── 文本向量 ──
 
 
+async def test_probe_text_embedding_requires_actual_vector(ollama):
+    """真实嵌入探测：有向量才返回 True，模型缺失/连接异常返回 False。"""
+    ollama["client"] = _FakeOllama([_Resp(payload={"embedding": [0.1, 0.2]})])
+    assert await emb.probe_text_embedding() is True
+    assert ollama["client"].requests[-1]["prompt"] == "ping"
+
+    ollama["client"] = _FakeOllama([_Resp(status=404, text="model not found")])
+    assert await emb.probe_text_embedding() is False
+
+    ollama["client"] = _FakeOllama([httpx.ConnectError("connection refused")])
+    assert await emb.probe_text_embedding() is False
+
+
 async def test_text_embedding_returns_vector(ollama):
     out = await emb.generate_text_embedding("白色亚麻衬衫")
     assert out == [0.1, 0.2]

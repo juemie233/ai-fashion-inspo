@@ -108,6 +108,9 @@ _STALE_SWEEP_INTERVAL = 30.0
 # Ollama 恢复重试检查间隔（秒）：向量回填因 Ollama 未启动而失败后，周期探测
 # Ollama 是否已上线；上线即把待回填素材重新建成批量任务。低频探测避免占主循环。
 _OLLAMA_RETRY_INTERVAL = 60.0
+# Ollama 嵌入不可用时的自动重试上限：达到上限后只保留待回填素材，
+# 不再每分钟创建新任务；用户可手动一键回填或重启 worker 兜底重试。
+_OLLAMA_AUTO_RETRY_LIMIT = 3
 
 
 # 重负载任务互斥组由 app.services.task_runner.TASK_REGISTRY 的
@@ -890,14 +893,28 @@ async def _retry_ollama_vector_backfills() -> None:
 
     失败执行器会把 ``task.result["failure_reason"]`` 记为 ``ollama_unavailable``
     并把素材重新登记到 pending_vector_backfills；本函数周期检查 failed 任务，
-    只有确认 Ollama 已能响应 ``/api/version`` 时才 force flush 出新的回填任务。
-    旧失败任务写入 ``ollama_retry_task_id``，避免同一任务每轮重复触发。
+    只有确认嵌入模型实际可用（最小嵌入请求成功）时才 force flush 出新的回填任务。
+    旧失败任务写入 ``ollama_retry_task_id``，避免同一任务每轮重复触发；新任务
+    继承递增的 ``auto_retry_count``，达到上限后停止自动重试，避免「失败 → 重建
+    → 再失败」的无限循环。已有 pending/running 回填任务时也不重复创建。
 
     只在有明确 Ollama 失败标记时动作，普通 pending 仍保持攒批语义（不因 Ollama
     在线就把每一条未满 100 的素材单独建成小任务）。
     """
-    from app.services.ollama_utils import is_ollama_running
     from app.services.task_runners.vector_backfill import flush_pending_vector_backfills
+    from app.services.vector.embedding import probe_text_embedding
+
+    def _auto_retry_count(result: object) -> int:
+        if not isinstance(result, dict):
+            return 0
+        raw = result.get("auto_retry_count")
+        if isinstance(raw, bool):
+            return 0
+        try:
+            return max(0, int(raw or 0))
+        except (TypeError, ValueError) as exc:
+            logger.debug("向量回填自动重试次数非法，按 0 处理: %s", exc)
+            return 0
 
     async with async_session() as db:
         rows = (
@@ -920,16 +937,42 @@ async def _retry_ollama_vector_backfills() -> None:
             if isinstance(row.result, dict)
             and row.result.get("failure_reason") == "ollama_unavailable"
             and not row.result.get("ollama_retry_task_id")
+            and _auto_retry_count(row.result) < _OLLAMA_AUTO_RETRY_LIMIT
         ]
         if not candidates:
             return
         pending = (await db.execute(select(PendingVectorBackfill.inspiration_id).limit(1))).first()
         if pending is None:
             return
-        if not await is_ollama_running():
-            logger.debug("Ollama 仍未上线，等待下一轮重试检查")
+        # 已有待执行/执行中的回填任务时不要叠加新任务，否则会与当前任务重复
+        # 处理同一批素材；等它失败重新登记后下一轮再决策。
+        active_task_id = (
+            await db.execute(
+                select(TaskQueue.id)
+                .where(
+                    TaskQueue.type == "vector_backfill",
+                    TaskQueue.status.in_(("pending", "running")),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if active_task_id is not None:
+            logger.debug(
+                "已有待执行/执行中的向量回填任务 #%s，暂不创建重试任务",
+                active_task_id,
+            )
             return
-        task = await flush_pending_vector_backfills(db, force=True)
+        if not await probe_text_embedding():
+            logger.debug("Ollama 嵌入模型仍不可用，等待下一轮重试检查")
+            return
+        next_retry_count = (
+            max(_auto_retry_count(row.result) for row in candidates) + 1
+        )
+        task = await flush_pending_vector_backfills(
+            db,
+            force=True,
+            extra_result={"auto_retry_count": next_retry_count},
+        )
         if task is None:
             return
         # flush 内部 commit 会 expire 对象；异步会话下未刷新就访问 total 会触发
@@ -942,15 +985,16 @@ async def _retry_ollama_vector_backfills() -> None:
                 "ollama_retry_task_id": task.id,
             }
             old.error = (
-                f"{old.error or 'Ollama 未启动，已登记待回填'}；Ollama 已上线，已自动创建重试任务 #{task.id}"
+                f"{old.error or 'Ollama 未启动，已登记待回填'}；Ollama 嵌入已恢复，已自动创建重试任务 #{task.id}"
             )
             old.updated_at = utcnow()
         await db.commit()
         logger.info(
-            "Ollama 已上线：已为 %s 个失败回填任务创建重试任务 #%s（%s 个素材）",
+            "Ollama 嵌入已恢复：已为 %s 个失败回填任务创建重试任务 #%s（%s 个素材，第 %s 次自动重试）",
             len(candidates),
             task.id,
             task.total,
+            next_retry_count,
         )
 
 

@@ -69,7 +69,10 @@ async def _filter_existing_ids(
 
 
 async def create_vector_backfill_task(
-    db: AsyncSession, inspiration_ids: list[str], mode: str = "all"
+    db: AsyncSession,
+    inspiration_ids: list[str],
+    mode: str = "all",
+    extra_result: dict | None = None,
 ) -> TaskQueue | None:
     """创建「向量回填」任务记录（去重、过滤已不存在的素材），返回任务对象。
 
@@ -78,6 +81,7 @@ async def create_vector_backfill_task(
         inspiration_ids: 待回填向量的素材 ID 列表
         mode: "all"（文本+图像）| "text"（仅文本全量重建）| "image"（仅图像向量全量重建，
             用于视频多帧聚合公式升级后刷新存量视频向量）
+        extra_result: 附加写入任务 result 的元数据（如自动重试次数）
 
     返回:
         新建的任务记录；无有效素材时返回 None（调用方无需入队）。
@@ -86,13 +90,16 @@ async def create_vector_backfill_task(
     if not existing_ids:
         return None
 
+    result_payload = {"inspiration_ids": existing_ids, "mode": mode}
+    if extra_result:
+        result_payload.update(extra_result)
     task = TaskQueue(
         type="vector_backfill",
         status="pending",
         progress=0,
         total=len(existing_ids),
         done=0,
-        result={"inspiration_ids": existing_ids, "mode": mode},
+        result=result_payload,
         max_retries=2,
     )
     db.add(task)
@@ -164,6 +171,7 @@ async def flush_pending_vector_backfills(
     db: AsyncSession,
     force: bool = False,
     extra_ids: list[str] | None = None,
+    extra_result: dict | None = None,
 ) -> TaskQueue | None:
     """把攒批队列中的待回填素材（可合并 extra_ids）创建为一个批量任务。
 
@@ -180,6 +188,7 @@ async def flush_pending_vector_backfills(
         db: 数据库会话
         force: 是否忽略阈值强制创建任务
         extra_ids: 额外合并的素材 ID（如手动回填时算出的缺失向量素材）
+        extra_result: 附加写入新任务 result 的元数据（如自动重试次数）
 
     返回:
         新建的任务记录；无素材可回填时返回 None。
@@ -192,7 +201,7 @@ async def flush_pending_vector_backfills(
     if not force and len(merged) < VECTOR_BACKFILL_BATCH_SIZE:
         return None
 
-    task = await create_vector_backfill_task(db, merged)
+    task = await create_vector_backfill_task(db, merged, extra_result=extra_result)
     if task is not None:
         await db.execute(
             delete(PendingVectorBackfill).where(
