@@ -1004,6 +1004,33 @@ async def test_comparison_includes_prompt_text_for_current_and_versions(client):
     assert [item["prompt_text"] for item in batch["analyses"]] == [current, old]
 
 
+async def test_comparison_caches_prompt_text_per_version(client, monkeypatch):
+    """一次对比请求中相同 prompt_version 只解析一次，避免重复查提示词库。"""
+    await _insp("cmpsame")
+    l1 = await _log("cmpsame", model="m", prompt_hash="samehash")
+    l2 = await _log("cmpsame", model="m", prompt_hash="samehash")
+
+    from app.services import analysis_history_service as history_svc
+
+    calls: list[str | None] = []
+    original = history_svc._resolve_prompt_text
+
+    def spy(version: str | None) -> str | None:
+        calls.append(version)
+        return original(version)
+
+    monkeypatch.setattr(history_svc, "_resolve_prompt_text", spy)
+
+    async with async_session() as db:
+        single = await svc.get_analysis_comparison(db, "cmpsame")
+        assert [item["prompt_text"] for item in single["analyses"]] == [None, None]
+        assert calls == ["samehash"]
+        calls.clear()
+        batch = await svc.compare_logs_batch(db, [l1, l2])
+        assert [item["prompt_text"] for item in batch["analyses"]] == [None, None]
+        assert calls == ["samehash"]
+
+
 async def test_compare_batch_dedupes_and_rejects_bool_deleted(client):
     """compare-batch 去重 log_ids、拒绝 bool，并拒绝已删除素材。"""
     await _insp("cmb1")

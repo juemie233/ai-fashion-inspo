@@ -49,11 +49,26 @@ function resetSelection(): void {
 
 watch(() => props.data, resetSelection, { immediate: true })
 
+function promptPickerLabel(item: CompareAnalysis): string {
+  const name = item.prompt_name?.trim()
+  if (name && item.prompt_version) return `${name}（${item.prompt_version}）`
+  if (name) return name
+  if (item.prompt_version) return `Prompt ${item.prompt_version}`
+  return '无 Prompt 记录'
+}
+
 const pickerOptions = computed(() =>
   analyses.value.map((item, idx) => ({
-    label: `#${idx + 1} ${item.model_name} · ${item.prompt_version ? `Prompt ${item.prompt_version}` : '无 Prompt 记录'} · ${item.status === 'success' ? '成功' : '失败'}`,
+    label: `#${idx + 1} ${item.model_name} · ${promptPickerLabel(item)} · ${item.status === 'success' ? '成功' : '失败'}`,
     value: item.id,
   })),
+)
+
+/** 默认选择策略提示（成功记录不足两条时默认取前两条，避免文案与实际不符） */
+const defaultSelectionHint = computed(() =>
+  analyses.value.filter((item) => item.status === 'success').length >= 2
+    ? '默认选中首末两次成功分析'
+    : '成功记录不足两次，默认选中前两条',
 )
 
 // 左右各排除对方当前值，保证始终是两条不同记录；需要互换时点「交换左右」
@@ -97,7 +112,8 @@ function swapSelection(): void {
 }
 
 function tagNames(analysis: CompareAnalysis | null): string[] {
-  return analysis?.structured_tags ?? []
+  const raw = analysis?.structured_tags ?? []
+  return [...new Set(raw)]
 }
 
 const leftTags = computed(() => tagNames(selectedLeft.value))
@@ -125,7 +141,7 @@ function tagColor(side: 'left' | 'right', name: string): string {
 
 function tagCount(analysis: CompareAnalysis | null): number {
   if (!analysis) return 0
-  if (analysis.structured_tags) return analysis.structured_tags.length
+  if (analysis.structured_tags?.length) return new Set(analysis.structured_tags).size
   return Object.values(analysis.tags_count ?? {}).reduce(
     (sum, count) => sum + (typeof count === 'number' ? count : 0),
     0,
@@ -159,13 +175,24 @@ const promptRelation = computed(() => {
   return '提示词信息不完整'
 })
 
+const promptRelationColor = computed(() => {
+  if (promptRelation.value === '提示词相同') return 'green'
+  if (promptRelation.value === '提示词不同') return 'orangered'
+  return 'gray'
+})
+
 const categoryKeys = computed(() => {
   const keys = new Set<string>()
   for (const analysis of [selectedLeft.value, selectedRight.value]) {
     if (!analysis) continue
     for (const key of Object.keys(analysis.tags_count ?? {})) keys.add(key)
   }
-  return [...keys]
+  // 后端 tags_count 固定带全部类别键（无该类时为 0）：只展示任一侧非零的类别
+  return [...keys].filter(
+    (category) =>
+      categoryCount(selectedLeft.value, category) > 0 ||
+      categoryCount(selectedRight.value, category) > 0,
+  )
 })
 
 function categoryCount(analysis: CompareAnalysis | null, category: string): number {
@@ -239,6 +266,7 @@ function prettyJson(value: unknown): string {
                 :options="leftOptions"
                 :disabled="!canCompare"
                 size="small"
+                aria-label="左侧分析结果"
                 placeholder="选择一条分析结果"
                 @change="onLeftChange"
               />
@@ -253,6 +281,7 @@ function prettyJson(value: unknown): string {
                 :options="rightOptions"
                 :disabled="!canCompare"
                 size="small"
+                aria-label="右侧分析结果"
                 placeholder="选择一条分析结果"
                 @change="onRightChange"
               />
@@ -260,7 +289,7 @@ function prettyJson(value: unknown): string {
           </div>
           <div class="picker-hint">
             <template v-if="canCompare">
-              共 {{ analyses.length }} 条分析记录，默认选中首末两次成功分析；可切换为任意两条对比
+              共 {{ analyses.length }} 条分析记录，{{ defaultSelectionHint }}；可切换为任意两条对比
             </template>
             <template v-else>
               当前只有 {{ analyses.length }} 条分析记录，至少需要两条才能对比
@@ -321,7 +350,7 @@ function prettyJson(value: unknown): string {
               <a-tag size="small" color="arcoblue"
                 >标签数量差异：{{ formatTagCountDelta(tagCountDelta) }}</a-tag
               >
-              <a-tag size="small" :color="promptRelation === '提示词不同' ? 'orangered' : 'green'">
+              <a-tag size="small" :color="promptRelationColor">
                 {{ promptRelation }}
               </a-tag>
             </div>

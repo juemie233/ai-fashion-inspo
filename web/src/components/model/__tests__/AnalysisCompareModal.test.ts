@@ -164,6 +164,9 @@ describe('AnalysisCompareModal · 选择两条结果并对比', () => {
     const selects = wrapper.findAll('.select-stub')
     expect((selects[0]!.element as HTMLSelectElement).value).toBe('1')
     expect((selects[1]!.element as HTMLSelectElement).value).toBe('3')
+    expect(selects[0]!.attributes('aria-label')).toBe('左侧分析结果')
+    expect(selects[1]!.attributes('aria-label')).toBe('右侧分析结果')
+    expect(selects[0]!.text()).toContain('模板1')
     expect(wrapper.findAll('.prompt-code').map((node) => node.text())).toEqual([
       '提示词 1',
       '提示词 3',
@@ -220,5 +223,66 @@ describe('AnalysisCompareModal · 选择两条结果并对比', () => {
 
     expect(wrapper.text()).toContain('未找到该提示词的原文（可能提示词快照缺失或来自更早版本）')
     expect(wrapper.findAll('.prompt-code')).toHaveLength(0)
+  })
+
+  it('任选左右记录：切换后对比内容更新，且左右选项互斥', async () => {
+    const wrapper = mountModal(makeData([analysis(1), analysis(2), analysis(3)]))
+    const selects = wrapper.findAll('.select-stub')
+
+    await selects[0]!.setValue('2')
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.findAll('.prompt-code').map((node) => node.text())).toEqual([
+      '提示词 2',
+      '提示词 3',
+    ])
+    const rightValues = wrapper
+      .findAll('.select-stub')[1]!
+      .findAll('option')
+      .map((option) => option.attributes('value'))
+    expect(rightValues).not.toContain('2')
+  })
+
+  it('成功记录不足两条时提示默认取前两条', () => {
+    const wrapper = mountModal(
+      makeData([
+        analysis(1),
+        analysis(2, { status: 'error', error: '模型超时', structured_tags: [] }),
+      ]),
+    )
+
+    expect(wrapper.text()).toContain('成功记录不足两次，默认选中前两条')
+    const selects = wrapper.findAll('.select-stub')
+    expect((selects[0]!.element as HTMLSelectElement).value).toBe('1')
+    expect((selects[1]!.element as HTMLSelectElement).value).toBe('2')
+  })
+
+  it('不完整提示词关系标灰；全零类别隐藏；空 structured_tags 回退 tags_count 计数', () => {
+    const wrapper = mountModal(
+      makeData([
+        analysis(1, {
+          prompt_version: null,
+          prompt_name: null,
+          prompt_text: null,
+          structured_tags: [],
+          tags_count: { style: 3, material: 0, colors: 0 },
+        }),
+        analysis(2, {
+          prompt_version: null,
+          prompt_name: null,
+          prompt_text: null,
+          structured_tags: [],
+          tags_count: { style: 0, material: 3, colors: 0 },
+        }),
+      ]),
+    )
+
+    const incomplete = wrapper.findAll('.tag-stub').find((tag) => tag.text() === '提示词信息不完整')
+    expect(incomplete?.attributes('data-color')).toBe('gray')
+    expect(wrapper.text()).toContain('标签数量：3')
+    const rows = wrapper.findAll('.category-row').map((row) => row.text())
+    expect(rows.some((text) => text.includes('风格'))).toBe(true)
+    expect(rows.some((text) => text.includes('面料'))).toBe(true)
+    expect(rows.some((text) => text.includes('主色'))).toBe(false)
   })
 })

@@ -39,9 +39,10 @@ function differingWhere(name: string): string {
     .join('、')
 }
 
-/** 记录列头副标题：模型 + 提示词版本 */
+/** 记录列头副标题：模型 + 提示词名称/版本 */
 function recordSubtitle(record: CompareBatchRecord): string {
   const parts = [record.model_name]
+  if (record.prompt_name) parts.push(record.prompt_name)
   if (record.prompt_version) parts.push(`Prompt ${record.prompt_version}`)
   return parts.join(' · ')
 }
@@ -62,6 +63,7 @@ function recordSubtitle(record: CompareBatchRecord): string {
         <div v-if="data.thumbnail_path" style="text-align: center; margin-bottom: 16px">
           <img
             :src="getFileUrl(data.thumbnail_path)"
+            alt="素材缩略图"
             style="max-height: 180px; border-radius: var(--radius-md)"
           />
         </div>
@@ -75,7 +77,9 @@ function recordSubtitle(record: CompareBatchRecord): string {
             >
               <div style="font-weight: 600; margin-bottom: 2px">记录 {{ idx + 1 }}</div>
               <div>{{ recordSubtitle(a) }}</div>
-              <div style="color: var(--ink-3)">{{ formatDate(a.created_at) }}</div>
+              <div style="color: var(--ink-3); white-space: nowrap">
+                {{ formatDate(a.created_at) }}
+              </div>
               <div style="margin-top: 4px">
                 耗时
                 <a-tag :color="a.processing_time_ms ? 'green' : 'gray'" size="small">

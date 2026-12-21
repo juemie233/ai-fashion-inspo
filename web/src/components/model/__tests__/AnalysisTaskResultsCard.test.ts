@@ -135,6 +135,16 @@ describe('AnalysisTaskResultsCard · 列表展示与交互', () => {
     expect(btn.attributes('disabled')).toBeUndefined()
   })
 
+  it('操作列「查看对比 / 推荐」按钮使用 medium 尺寸', async () => {
+    const wrapper = mountCard()
+    await settle()
+    const buttons = compareButtons(wrapper)
+    expect(buttons.length).toBeGreaterThan(0)
+    for (const button of buttons) {
+      expect(button.classes()).toContain('arco-btn-size-medium')
+    }
+  })
+
   it('终态可点、运行中/暂停/排队禁用；仅终态点击能打开弹窗', async () => {
     mocks.fetchRecentMultiTasks.mockResolvedValue([
       task({ id: 1, status: 'success' }),

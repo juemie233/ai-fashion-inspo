@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -725,7 +726,11 @@ async def get_inspiration_preview_map(db: AsyncSession, inspiration_ids: list[st
     return {r[0]: {"thumbnail_path": r[1], "file_path": r[2]} for r in result}
 
 
-def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) -> dict:
+def _build_analysis_item(
+    log: AIAnalysisLog,
+    structured_tags: list[str] | None,
+    resolve_prompt_text: Callable[[str | None], str | None] | None = None,
+) -> dict:
     """将单条分析日志转换为对比视图条目（结构化快照优先，否则实时解析）。"""
     from app.services.ai_parser import parse_analysis_response
 
@@ -734,13 +739,14 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
     tags = structured_tags
     if tags is None:
         tags = sorted({tag_name for tag_name, _cat, _conf in iter_extracted_tags(parsed)})
+    text_resolver = resolve_prompt_text or _resolve_prompt_text
     return {
         "id": log.id,
         "model_name": log.model_name,
         "prompt_version": log.prompt_version,
         "prompt_id": log.prompt_id,
         "prompt_name": _resolve_prompt_name(log.prompt_name, log.prompt_version),
-        "prompt_text": _resolve_prompt_text(log.prompt_version),
+        "prompt_text": text_resolver(log.prompt_version),
         "apply_tags": _normalize_apply_tags(log.apply_tags),
         "model_version": log.model_version,
         "processing_time_ms": log.processing_time_ms,
@@ -776,6 +782,18 @@ def _resolve_prompt_text(prompt_version_value: str | None) -> str | None:
     from app.services.model_prompt import resolve_prompt_text_by_hash
 
     return resolve_prompt_text_by_hash(prompt_version_value)
+
+
+def _make_prompt_text_resolver() -> Callable[[str | None], str | None]:
+    """一次对比请求内按内容哈希缓存提示词原文，避免同版本日志重复查库。"""
+    cache: dict[str | None, str | None] = {}
+
+    def resolve(prompt_version_value: str | None) -> str | None:
+        if prompt_version_value not in cache:
+            cache[prompt_version_value] = _resolve_prompt_text(prompt_version_value)
+        return cache[prompt_version_value]
+
+    return resolve
 
 
 async def get_analysis_comparison(db: AsyncSession, inspiration_id: str) -> dict:
@@ -819,7 +837,11 @@ async def get_analysis_comparison(db: AsyncSession, inspiration_id: str) -> dict
         for snap_log_id, tag_name in snap_result:
             snapshot_map.setdefault(snap_log_id, []).append(tag_name)
 
-    analyses = [_build_analysis_item(log, snapshot_map.get(log.id)) for log in logs]
+    resolve_prompt_text = _make_prompt_text_resolver()
+    analyses = [
+        _build_analysis_item(log, snapshot_map.get(log.id), resolve_prompt_text)
+        for log in logs
+    ]
 
     # 标签差异对比：只取**成功**日志（error 为空），且至少 2 条才计算。
     # 失败日志没有可信标签，混进 first/last 会把「历史失败」误算成标签差异。
@@ -971,6 +993,7 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
         )
 
     analyses: list[dict] = []
+    resolve_prompt_text = _make_prompt_text_resolver()
     for log in logs:
         tags = snap_map.get(log.id)
         if not tags and not log.error and log.raw_response:
@@ -990,7 +1013,7 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
                 "prompt_version": log.prompt_version,
                 "prompt_id": log.prompt_id,
                 "prompt_name": _resolve_prompt_name(log.prompt_name, log.prompt_version),
-                "prompt_text": _resolve_prompt_text(log.prompt_version),
+                "prompt_text": resolve_prompt_text(log.prompt_version),
                 "apply_tags": _normalize_apply_tags(log.apply_tags),
                 "processing_time_ms": log.processing_time_ms,
                 "error": log.error,

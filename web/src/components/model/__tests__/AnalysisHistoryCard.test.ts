@@ -178,6 +178,17 @@ describe('AnalysisHistoryCard 可访问性与全选口径', () => {
     for (const button of buttons) {
       expect(button.classes()).toContain('arco-btn-size-medium')
     }
+    const labels = buttons.map((button) => button.attributes('aria-label'))
+    expect(labels).toEqual(
+      expect.arrayContaining([
+        '查看详情',
+        '重新标签分析',
+        '应用本次分析标签',
+        '对比分析结果',
+        '删除分析记录',
+        '删除素材（移入垃圾桶）',
+      ]),
+    )
   })
 
   it('展示提示词名称列并提供按名称筛选', async () => {
