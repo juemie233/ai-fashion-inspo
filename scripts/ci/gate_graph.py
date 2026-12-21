@@ -39,11 +39,24 @@ BACKEND_FULL_SUITE_FILES: frozenset[str] = frozenset(
         "backend/app/main.py",
         "backend/app/config.py",
         "backend/app/config_constants.py",
+        "backend/app/background_tasks.py",
+        "backend/app/logging_config.py",
         "backend/app/database.py",
         "backend/app/db_migrations.py",
+        "backend/app/exceptions.py",
+        "backend/app/utils/auth.py",
         "backend/app/worker.py",
         "backend/app/worker_claim.py",
         "backend/app/worker_heartbeat.py",
+        "backend/app/routers/__init__.py",
+        "backend/app/services/__init__.py",
+        "backend/app/services/model_prompt.py",
+        "backend/app/services/inspiration_query.py",
+        "backend/app/services/person/base.py",
+        "backend/app/services/vector/store.py",
+        "backend/app/services/vector/embedding.py",
+        "backend/app/services/f2/common.py",
+        "backend/app/services/scraper/cookie_verify.py",
         "backend/app/services/task_runner.py",
         "backend/app/routers/ai.py",
         "backend/tests/conftest.py",
@@ -196,6 +209,16 @@ def _extract_python_import_names(tree: ast.AST, module: str, is_package: bool) -
                     continue
                 child = f"{base}.{alias.name}" if base else alias.name
                 names.add(child)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # monkeypatch.setattr("app.services.x.attr", ...) / __import__("app.mod")
+            # 这类字符串形式的模块引用无法被 Import 节点捕获，按模块前缀补依赖。
+            text = node.value.strip()
+            if text.startswith(("app.", "scripts.")) and not any(
+                ch.isspace() for ch in text
+            ):
+                parts = text.split(".")
+                for idx in range(2, len(parts) + 1):
+                    names.add(".".join(parts[:idx]))
     return names
 
 
@@ -633,6 +656,9 @@ def _iter_web_files(root: Path) -> list[Path]:
 
 def _resolve_web_import(current: str, specifier: str, known: set[str]) -> str | None:
     """把 import 说明符解析成仓库相对 .ts/.vue 路径。"""
+    specifier = specifier.split("?", 1)[0].split("#", 1)[0]
+    if not specifier:
+        return None
     if specifier.startswith("@shared/"):
         raw = "shared/" + specifier[len("@shared/") :]
     elif specifier.startswith("@/"):
@@ -656,6 +682,7 @@ def _resolve_web_import(current: str, specifier: str, known: set[str]) -> str | 
             normalized + ".vue",
             normalized + "/index.ts",
             normalized + "/index.tsx",
+            normalized + "/index.vue",
         ]
     )
     for candidate in candidates:

@@ -237,7 +237,7 @@ class Plan:
     web_test_selected: int = 0
     web_test_total: int = 0
 
-    def github_outputs(self) -> dict[str, bool]:
+    def github_outputs(self) -> dict[str, bool | str]:
         """映射成 CI 的 job 开关（与本地 16 步分开，避免脚本改动拉起整个后端依赖安装）。"""
         tags = set(self.tags)
         if self.full or self.conservative or "gate_impl" in tags:

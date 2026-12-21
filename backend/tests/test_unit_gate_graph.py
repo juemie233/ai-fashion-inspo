@@ -70,6 +70,14 @@ def test_backend_test_helper_propagates_reverse_imports():
     assert "backend/tests/test_f2_import_auto.py" in selection.files
 
 
+def test_backend_monkeypatch_string_module_reference_is_tracked():
+    selection = gate_graph.select_backend_tests(["backend/app/services/blogger_face.py"])
+
+    assert selection.mode == "targeted"
+    # test_face_match 没有直接 import blogger_face，只通过 monkeypatch 字符串引用
+    assert "backend/tests/test_face_match.py" in selection.files
+
+
 def test_backend_test_only_change_runs_itself():
     path = "backend/tests/test_unit_gate_graph.py"
     selection = gate_graph.select_backend_tests([path])
@@ -85,6 +93,21 @@ def test_backend_core_files_force_full_suite():
         "backend/app/models/inspiration.py",
         "backend/tests/conftest.py",
         "backend/pytest.ini",
+    ):
+        selection = gate_graph.select_backend_tests([path])
+        assert selection.mode == "full", path
+        assert selection.reason
+
+
+def test_backend_fixture_and_conftest_dependencies_force_full_suite():
+    """conftest 自动 fixture / app.main 直接依赖变更必须跑全量。"""
+    for path in (
+        "backend/app/background_tasks.py",
+        "backend/app/logging_config.py",
+        "backend/app/services/model_prompt.py",
+        "backend/app/services/vector/embedding.py",
+        "backend/app/services/f2/common.py",
+        "backend/app/services/scraper/cookie_verify.py",
     ):
         selection = gate_graph.select_backend_tests([path])
         assert selection.mode == "full", path

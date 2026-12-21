@@ -275,13 +275,21 @@ else
 fi
 
 if step_enabled 1; then
-  run_header 1 "后端测试 + 覆盖率棘轮（≥82.9%）+ 关键模块地板"
+  if [[ "${GATE_BACKEND_TEST_MODE:-full}" == "targeted" && ${#BACKEND_TEST_ARGS[@]} -gt 0 ]]; then
+    run_header 1 "后端测试（依赖图精确模式）"
+  else
+    run_header 1 "后端测试 + 覆盖率棘轮（≥82.9%）+ 关键模块地板"
+  fi
   cd "$ROOT/backend"
   if [[ "${GATE_BACKEND_TEST_MODE:-full}" == "targeted" && ${#BACKEND_TEST_ARGS[@]} -gt 0 ]]; then
     echo "⚡ 后端精确测试：依赖图选中 ${GATE_BACKEND_TEST_COUNT:-0}/${GATE_BACKEND_TEST_TOTAL:-0} 个测试文件"
     echo "   原因：${GATE_BACKEND_TEST_REASON:-未知}"
     echo "   本次不执行全量覆盖率棘轮与关键模块地板；发版前或改核心文件请用 bash scripts/ci/test.sh --all"
-    TZ=UTC "$PY" -m pytest -m "$MARKER" --no-cov "${BACKEND_TEST_ARGS[@]}"
+    if [[ "$COV" == "--cov" ]]; then
+      TZ=UTC "$PY" -m pytest -m "$MARKER" --cov --cov-report=term-missing "${BACKEND_TEST_ARGS[@]}"
+    else
+      TZ=UTC "$PY" -m pytest -m "$MARKER" --no-cov "${BACKEND_TEST_ARGS[@]}"
+    fi
   else
     # 覆盖率底线是**棘轮**：只能往上调。
     # 注意 backend/.coveragerc 的 precision=2：不设它时覆盖率按整数四舍五入比较，
@@ -360,7 +368,11 @@ else
 fi
 
 if step_enabled 9; then
-  run_header 9 "前端测试（vitest + 覆盖率）"
+  if [[ "${GATE_WEB_TEST_MODE:-full}" == "targeted" && ${#WEB_TEST_ARGS[@]} -gt 0 ]]; then
+    run_header 9 "前端测试（导入图精确模式）"
+  else
+    run_header 9 "前端测试（vitest + 覆盖率）"
+  fi
   cd "$ROOT/web"
   if [[ "${GATE_WEB_TEST_MODE:-full}" == "targeted" && ${#WEB_TEST_ARGS[@]} -gt 0 ]]; then
     echo "⚡ 前端精确测试：导入图选中 ${GATE_WEB_TEST_COUNT:-0}/${GATE_WEB_TEST_TOTAL:-0} 个测试文件"
