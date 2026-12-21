@@ -706,6 +706,7 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
         "id": log.id,
         "model_name": log.model_name,
         "prompt_version": log.prompt_version,
+        "prompt_text": _resolve_prompt_text(log.model_name, log.prompt_version),
         "apply_tags": _normalize_apply_tags(log.apply_tags),
         "model_version": log.model_version,
         "processing_time_ms": log.processing_time_ms,
@@ -728,6 +729,34 @@ def _build_analysis_item(log: AIAnalysisLog, structured_tags: list[str] | None) 
             "colors": len(parsed.get("dominant_colors") or []),
         },
     }
+
+
+def _resolve_prompt_text(model_name: str, prompt_version_value: str | None) -> str | None:
+    """按模型与日志中的提示词版本还原当时提示词原文。
+
+    分析日志只存内容哈希（prompt_version）。对比界面需要展示当时实际使用的
+    提示词时，先比对模型当前 Prompt；未命中再查该模型的版本历史。旧日志或
+    版本历史已被清理时返回 None，由前端提示「原文未找到」，不能把当前
+    Prompt 冒充历史 Prompt。
+    """
+    if not prompt_version_value:
+        return None
+    from app.services.model_prompt import (
+        get_model_prompt,
+        get_prompt_versions,
+        prompt_version as compute_prompt_version,
+    )
+
+    current = get_model_prompt(model_name)
+    if compute_prompt_version(current) == prompt_version_value:
+        return current
+    for version in get_prompt_versions(model_name):
+        if not isinstance(version, dict):
+            continue
+        text = version.get("prompt")
+        if isinstance(text, str) and compute_prompt_version(text) == prompt_version_value:
+            return text
+    return None
 
 
 async def get_analysis_comparison(db: AsyncSession, inspiration_id: str) -> dict:
@@ -907,6 +936,7 @@ async def compare_logs_batch(db: AsyncSession, log_ids: list[int]) -> dict:
                 "inspiration_id": log.inspiration_id,
                 "model_name": log.model_name,
                 "prompt_version": log.prompt_version,
+                "prompt_text": _resolve_prompt_text(log.model_name, log.prompt_version),
                 "apply_tags": _normalize_apply_tags(log.apply_tags),
                 "processing_time_ms": log.processing_time_ms,
                 "error": log.error,

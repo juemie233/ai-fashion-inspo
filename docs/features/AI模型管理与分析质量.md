@@ -50,12 +50,15 @@
 | `AnalysisPanel` | 选素材/范围发起批量分析，展示当前批次 |
 | `AnalysisQueueOverview` | 队列概览：排队/运行/完成数，运行中可暂停/取消 |
 | `AnalysisHistoryCard` | 历史列表（772 行）：按时间/状态筛，点开看单条结果 |
-| `AnalysisDetailModal` / `AnalysisCompareModal` / `AnalysisCompareBatchModal` | 单条结果、两条对比、两批对比 |
+| `AnalysisDetailModal` / `AnalysisCompareModal` / `AnalysisCompareBatchModal` | 单条结果、任选两条对比、两批对比 |
 | `MultiModelAnalyzeCard` | 同一批素材用不同模型跑，横向比标签质量 |
 | `AnalysisTaskResultsCard` | 最近完成的组合分析任务列表，点击进入任务级对比/推荐 |
 | `AnalysisTaskCompareModal` | 组合指标汇总、推荐组合、应用前预览、批量应用与回滚 |
 
 分析任务本身跑在 worker 上（任务类型 `batch_analyze` / `multi_analyze`；应用/回滚为 `apply_analysis`），本页负责触发、查看以及把推荐组合应用到素材。
+
+- **分析历史操作列**：所有行级按钮统一使用 `medium` 尺寸，避免图标按钮过小难点击。
+- **分析结果对比弹窗**：可在弹窗内任选两条记录（默认首末两次成功分析，可左右交换）并排对比；按日志的 `prompt_version` 从模型当前 Prompt / 历史版本还原当时提示词原文（找不到时明确提示，不冒充当前 Prompt），同时展示耗时差、标签数量差、共同/独有标签、类别计数差与解析结果。
 
 ## 5. 分析配置与调优（改哪里、何时生效）
 

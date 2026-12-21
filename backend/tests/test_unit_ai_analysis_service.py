@@ -836,6 +836,32 @@ async def test_analysis_comparison_needs_two_success_logs(client):
     assert result["tag_diff"] is None
 
 
+async def test_comparison_includes_prompt_text_for_current_and_versions(client, monkeypatch):
+    """对比接口按 prompt_version 还原提示词原文；找不到时返回 None，不冒充当前 Prompt。"""
+    from app.services import model_prompt
+    from app.services.model_prompt import prompt_version as pv
+
+    current = "当前分析的提示词"
+    old = "历史保存的提示词"
+    monkeypatch.setattr(model_prompt, "get_model_prompt", lambda _name: current)
+    monkeypatch.setattr(model_prompt, "get_prompt_versions", lambda _name: [{"prompt": old}])
+
+    await _insp("cmpp")
+    l1 = await _log("cmpp", model="m", prompt_hash=pv(current))
+    l2 = await _log("cmpp", model="m", prompt_hash=pv(old))
+    l3 = await _log("cmpp", model="m", prompt_hash="deadbeef", error="失败")
+
+    async with async_session() as db:
+        single = await svc.get_analysis_comparison(db, "cmpp")
+        batch = await svc.compare_logs_batch(db, [l1, l2])
+
+    texts = {item["id"]: item["prompt_text"] for item in single["analyses"]}
+    assert texts[l1] == current
+    assert texts[l2] == old
+    assert texts[l3] is None
+    assert [item["prompt_text"] for item in batch["analyses"]] == [current, old]
+
+
 async def test_compare_batch_dedupes_and_rejects_bool_deleted(client):
     """compare-batch 去重 log_ids、拒绝 bool，并拒绝已删除素材。"""
     await _insp("cmb1")

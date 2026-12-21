@@ -166,4 +166,15 @@ describe('AnalysisHistoryCard 可访问性与全选口径', () => {
     expect(wrapper.emitted('previewImage')?.[0]).toEqual(['file-1.jpg'])
     expect(mocks.openInspiration).not.toHaveBeenCalled()
   })
+
+  it('操作列所有按钮统一使用 medium 尺寸', async () => {
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const buttons = wrapper.find('.history-action-cell').findAll('button')
+    expect(buttons.length).toBeGreaterThanOrEqual(5)
+    for (const button of buttons) {
+      expect(button.classes()).toContain('arco-btn-size-medium')
+    }
+  })
 })

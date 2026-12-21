@@ -122,11 +122,18 @@ export interface CompareData {
   analyses: Array<{
     id: number
     model_name: string
+    prompt_version?: string | null
+    /** 该次分析实际使用的提示词原文；旧日志/版本已清理时为 null */
+    prompt_text?: string | null
+    apply_tags?: boolean
+    model_version?: string | null
     processing_time_ms: number | null
     error: string | null
     status: string
     created_at: string | null
     parsed_response: Record<string, any> | null
+    /** 该次分析提取到的标签名（结构化快照优先） */
+    structured_tags?: string[]
     tags_count: Record<string, number>
   }>
   analyses_count: number
@@ -145,6 +152,8 @@ export interface CompareBatchRecord {
   inspiration_id: string
   model_name: string
   prompt_version: string | null
+  /** 该次分析实际使用的提示词原文；旧日志/版本已清理时为 null */
+  prompt_text?: string | null
   processing_time_ms: number | null
   error: string | null
   status: string

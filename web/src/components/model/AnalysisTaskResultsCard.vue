@@ -258,14 +258,14 @@ const columns = computed<TableColumnData[]>(() => [
   {
     title: '操作',
     dataIndex: 'actions',
-    width: 150,
+    width: 170,
     render: ({ record }) => {
       const row = record as unknown as MultiAnalyzeTaskItem
       const terminal = isTaskTerminalStatus(row.status)
       return h(
         Button,
         {
-          size: 'small',
+          size: 'medium',
           type: terminal ? 'outline' : 'text',
           disabled: !terminal,
           title: terminal ? '查看组合对比与推荐并批量应用' : '任务结束后可查看对比与推荐',

@@ -458,77 +458,87 @@ const columns = computed<TableColumnData[]>(() => [
   {
     title: '操作',
     dataIndex: 'actions',
-    width: 288,
+    width: 330,
     render: ({ record }) => {
       const row = record as HistoryItem
-      return h('span', { style: 'display:flex;gap:4px;align-items:center' }, [
-        h(Button, { size: 'mini', onClick: () => emit('viewDetail', row.id) }, () =>
-          row.status === 'success' ? '详情' : '原始输出',
-        ),
-        // 重新标签分析：成功/失败记录都可重跑 AI 打标签（后端 force_retry）
-        h(
-          Button,
-          {
-            size: 'mini',
-            type: 'secondary',
-            title: '重新标签分析（重新对这张素材跑 AI 打标签）',
-            onClick: () => emit('retryAnalysis', row.inspiration_id),
-          },
-          { icon: () => h(IconRefresh) },
-        ),
-        row.status === 'success'
-          ? h(
-              Button,
-              {
-                size: 'mini',
-                type: 'secondary',
-                title: '把本次分析提取的标签应用到素材（覆盖 AI 标签，保留手动标签）',
-                onClick: () => emit('applyLog', row.id),
-              },
-              () => '应用',
-            )
-          : null,
-        h(
-          Button,
-          {
-            size: 'mini',
-            type: 'secondary',
-            title: '对比分析结果',
-            onClick: () => emit('viewCompare', row.inspiration_id),
-          },
-          { icon: () => h(IconSync) },
-        ),
-        h(
-          Popconfirm,
-          {
-            content: '确定删除此分析记录？此操作不可恢复。',
-            onOk: () => emit('deleteLog', row.id),
-          },
-          {
-            default: () =>
-              h(
+      return h(
+        'span',
+        { class: 'history-action-cell', style: 'display:flex;gap:6px;align-items:center' },
+        [
+          h(
+            Button,
+            {
+              size: 'medium',
+              title: '查看分析详情 / 原始输出',
+              onClick: () => emit('viewDetail', row.id),
+            },
+            () => (row.status === 'success' ? '详情' : '原始输出'),
+          ),
+          // 重新标签分析：成功/失败记录都可重跑 AI 打标签（后端 force_retry）
+          h(
+            Button,
+            {
+              size: 'medium',
+              type: 'secondary',
+              title: '重新标签分析（重新对这张素材跑 AI 打标签）',
+              onClick: () => emit('retryAnalysis', row.inspiration_id),
+            },
+            { icon: () => h(IconRefresh) },
+          ),
+          row.status === 'success'
+            ? h(
                 Button,
                 {
-                  size: 'mini',
+                  size: 'medium',
                   type: 'secondary',
-                  status: 'warning',
-                  title: '删除分析记录',
+                  title: '把本次分析提取的标签应用到素材（覆盖 AI 标签，保留手动标签）',
+                  onClick: () => emit('applyLog', row.id),
                 },
-                { icon: () => h(IconDelete) },
-              ),
-          },
-        ),
-        h(
-          Button,
-          {
-            size: 'mini',
-            status: 'danger',
-            title: '删除素材（移入垃圾桶，可选择原因）',
-            onClick: () => openTrashModal(row.inspiration_id),
-          },
-          { icon: () => h(IconDelete) },
-        ),
-      ])
+                () => '应用',
+              )
+            : null,
+          h(
+            Button,
+            {
+              size: 'medium',
+              type: 'secondary',
+              title: '对比分析结果',
+              onClick: () => emit('viewCompare', row.inspiration_id),
+            },
+            { icon: () => h(IconSync) },
+          ),
+          h(
+            Popconfirm,
+            {
+              content: '确定删除此分析记录？此操作不可恢复。',
+              onOk: () => emit('deleteLog', row.id),
+            },
+            {
+              default: () =>
+                h(
+                  Button,
+                  {
+                    size: 'medium',
+                    type: 'secondary',
+                    status: 'warning',
+                    title: '删除分析记录',
+                  },
+                  { icon: () => h(IconDelete) },
+                ),
+            },
+          ),
+          h(
+            Button,
+            {
+              size: 'medium',
+              status: 'danger',
+              title: '删除素材（移入垃圾桶，可选择原因）',
+              onClick: () => openTrashModal(row.inspiration_id),
+            },
+            { icon: () => h(IconDelete) },
+          ),
+        ],
+      )
     },
   },
 ])

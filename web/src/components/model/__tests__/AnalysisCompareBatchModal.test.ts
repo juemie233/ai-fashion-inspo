@@ -193,3 +193,22 @@ describe('AnalysisCompareBatchModal · 窄屏布局', () => {
     expect(width).toContain('100vw')
   })
 })
+
+describe('AnalysisCompareBatchModal · 提示词展示', () => {
+  it('有原文时并排展示提示词；版本原文缺失时给出说明', () => {
+    const wrapper = mountModal(
+      makeData({
+        analyses: [
+          record(1, {
+            prompt_version: 'v1',
+            prompt_text: '请分析这张穿搭图并只输出 JSON',
+          }),
+          record(2, { prompt_version: 'v2', prompt_text: null }),
+        ],
+      }),
+    )
+
+    expect(wrapper.find('.prompt-text').text()).toBe('请分析这张穿搭图并只输出 JSON')
+    expect(wrapper.text()).toContain('未找到 Prompt v2 的原文')
+  })
+})

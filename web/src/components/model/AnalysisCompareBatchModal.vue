@@ -91,6 +91,16 @@ function recordSubtitle(record: CompareBatchRecord): string {
               >
                 {{ a.error }}
               </div>
+              <div v-if="a.prompt_text" class="prompt-block">
+                <div class="prompt-title">
+                  提示词
+                  <span v-if="a.prompt_version">Prompt {{ a.prompt_version }}</span>
+                </div>
+                <pre class="prompt-text">{{ a.prompt_text }}</pre>
+              </div>
+              <div v-else-if="a.prompt_version" class="prompt-missing">
+                未找到 Prompt {{ a.prompt_version }} 的原文（可能未保存为历史版本或已被清理）
+              </div>
             </div>
           </div>
         </a-card>
@@ -198,5 +208,39 @@ function recordSubtitle(record: CompareBatchRecord): string {
   font-weight: 600;
   color: var(--ink-2);
   margin-bottom: 6px;
+}
+.prompt-block {
+  margin-top: 8px;
+}
+.prompt-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.prompt-text {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 160px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.prompt-missing {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--sheet);
+  color: var(--ink-3);
+  font-size: 11px;
 }
 </style>
