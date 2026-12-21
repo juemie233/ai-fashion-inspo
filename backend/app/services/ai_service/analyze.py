@@ -904,8 +904,9 @@ async def _verify_video_frame_tags(
     - 袜类：按帧内「高风险袜类集合」签名分组（如黑色过膝袜 vs 白色大腿袜分开），
       每组只挑首个帧作为代表调用一次定向验证，再把同一判定应用到组内所有帧，
       避免逐帧重复调用与同一视频内结论不一致；
-    - 腿部姿态：所有满足高风险门控（归一化后只剩 双腿并拢）的帧共享一次代表帧
-      判定；判定缺失（裁剪/调用/解析失败）按保守口径统一丢弃并拢标签；
+    - 腿部姿态：按预测姿态风险签名分组（如二郎腿 vs 单膝交错侧蹲分开），每组选
+      代表帧验证一次并共享判定；判定缺失（裁剪/调用/解析失败）按保守口径清空该组
+      腿部姿态标签；
     - 无高风险帧不产生额外模型调用；任一验证器出现未预期异常时沿用该组第一轮
       结果，不阻断整段视频分析。
     """
@@ -967,24 +968,26 @@ async def _verify_video_frame_tags(
     try:
         from app.services.ai_service.leg_posture_verify import (
             apply_leg_posture_verdict,
+            leg_posture_risk_signature,
             needs_leg_posture_verification,
             request_leg_posture_verdict,
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("加载腿部姿态验证器失败，沿用第一轮结果: %s", exc)
     else:
-        leg_positions: list[int] = []
+        leg_groups: dict[tuple[str, ...], list[int]] = {}
         for position, (_idx, _path, tags_data) in enumerate(verified):
             try:
                 if needs_leg_posture_verification(tags_data):
-                    leg_positions.append(position)
+                    signature = leg_posture_risk_signature(tags_data)
+                    leg_groups.setdefault(signature, []).append(position)
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "视频腿部姿态风险识别异常（沿用第一轮结果）%s: %s",
                     inspiration_id,
                     exc,
                 )
-        if leg_positions:
+        for signature, leg_positions in leg_groups.items():
             rep_idx, rep_path, _rep_data = verified[leg_positions[0]]
             try:
                 verdict = await request_leg_posture_verdict(
@@ -996,20 +999,21 @@ async def _verify_video_frame_tags(
                     inspiration_id,
                     exc,
                 )
-            else:
-                logger.info(
-                    "视频腿部姿态二次验证: 代表帧=%s 命中=%s 帧 → 判定=%s",
-                    rep_idx,
-                    len(leg_positions),
-                    "valid" if verdict is not None else "fallback-drop",
+                continue
+            logger.info(
+                "视频腿部姿态二次验证: 代表帧=%s 组=%s 命中=%s 帧 → 判定=%s",
+                rep_idx,
+                signature,
+                len(leg_positions),
+                verdict,
+            )
+            for position in leg_positions:
+                idx, path, data = verified[position]
+                verified[position] = (
+                    idx,
+                    path,
+                    apply_leg_posture_verdict(data, verdict),
                 )
-                for position in leg_positions:
-                    idx, path, data = verified[position]
-                    verified[position] = (
-                        idx,
-                        path,
-                        apply_leg_posture_verdict(data, verdict),
-                    )
     return verified
 
 

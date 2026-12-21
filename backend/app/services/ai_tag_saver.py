@@ -340,7 +340,16 @@ def _iter_extracted_tags_raw(
             for norm in (normalize_tag_name(n) for n in extract_tag_names(value))
             if norm
         )
-    normalized_leg_tags = normalize_leg_posture(leg_names, attr_names)
+    body_values = _as_list(data.get("body_posture")) + _as_list(data.get("Body_Posture"))
+    body_posture_names: list[str] = []
+    for value in body_values:
+        if isinstance(value, str):
+            body_posture_names.append(value)
+        else:
+            body_posture_names.extend(extract_tag_names(value))
+    normalized_leg_tags = normalize_leg_posture(
+        leg_names, attr_names, body_posture_names
+    )
     for name in normalized_leg_tags:
         yield name, LEG_POSTURE_CATEGORY, 0.8
 

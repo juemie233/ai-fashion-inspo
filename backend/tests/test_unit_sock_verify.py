@@ -2,17 +2,19 @@
 
 覆盖：
 - 风险识别（过膝/大腿/长筒袜命中；连裤袜/中筒/短袜/堆堆袜跳过）
-- 验证判定解析
-- 各判定下的改写语义（连裤袜降级/无袜子删除/过膝袜保持/不确定保持）
-- 验证调用失败时保守保持原样
+- 证据清单解析与代码侧判定（袜口/裸露大腿/连续到腰/裆部相连/靴筒）
+- 各判定下的改写语义（连裤袜降级/无袜子删除/过膝袜保持）
+- 不确定 / 校验失败：深色/肤色保守降级为连裤袜，其它颜色丢弃过膝袜
 - 无风险袜类时不触发裁剪
 """
 
 from app.services.ai_service import sock_verify
 from app.services.ai_service.sock_verify import (
     _parse_verdict,
+    derive_sock_verdict,
     find_risky_sock_types,
     maybe_verify_socks,
+    parse_sock_evidence,
 )
 
 MODEL_CFG = {"timeout": 30, "num_predict": 512, "num_ctx": 8192}
@@ -89,14 +91,27 @@ async def test_verdict_knee_keeps_original(monkeypatch):
     assert [it["type"] for it in out["items"]] == ["黑色过膝袜", "百褶短裙"]
 
 
-async def test_verdict_uncertain_keeps_original(monkeypatch):
-    """判定不确定 → 保守保持原样。"""
+async def test_verdict_uncertain_downgrades_black_to_tights(monkeypatch):
+    """判定不确定 → 深色高风险过膝袜保守降级为连裤袜，不保留错误细分。"""
     out = await _verify(monkeypatch, "不确定")
-    assert [it["type"] for it in out["items"]] == ["黑色过膝袜", "百褶短裙"]
+    assert [it["type"] for it in out["items"]] == ["黑色连裤袜", "百褶短裙"]
 
 
-async def test_verify_call_failure_keeps_original(monkeypatch):
-    """定向调用抛错 → 静默按原结果保存（不阻断分析）。"""
+def test_verdict_uncertain_drops_white_overknee():
+    """非深色/肤色的过膝袜证据不足时丢弃袜类单品（不乱归类）。"""
+    data = {
+        "items": [
+            {"type": "白色过膝袜", "color": "白色"},
+            {"type": "百褶短裙", "color": "白色"},
+        ]
+    }
+    out = sock_verify.apply_sock_verdict(data, "不确定", "insp")
+    assert [it["type"] for it in out["items"]] == ["百褶短裙"]
+
+
+async def test_verify_call_failure_downgrades_black(monkeypatch):
+    """定向调用抛错 → 不阻断分析，深色过膝袜按保守规则降级为连裤袜。"""
+
     async def _fake_crop(_file, *_a, **_k):
         return "crop-base64"
 
@@ -110,7 +125,7 @@ async def test_verify_call_failure_keeps_original(monkeypatch):
     out = await maybe_verify_socks(
         "images/x.jpg", TAGS_BLACK_KNEE, MODEL_CFG, "m", "insp-1"
     )
-    assert [it["type"] for it in out["items"]] == ["黑色过膝袜", "百褶短裙"]
+    assert [it["type"] for it in out["items"]] == ["黑色连裤袜", "百褶短裙"]
 
 
 async def test_no_risky_socks_skips_crop(monkeypatch):
@@ -128,3 +143,111 @@ async def test_no_risky_socks_skips_crop(monkeypatch):
     )
     assert out is TAGS_SAFE_ONLY
     assert called is False
+
+
+def test_evidence_overknee_requires_cuff_and_bare_thigh():
+    """只有明确膝上袜口 + 袜口上方裸露大腿证据才判过膝袜。"""
+    payload = parse_sock_evidence(
+        '{"sock":"过膝袜","boot_shaft_cover":false,"cuff_visible":true,'
+        '"cuff_position":"above_knee","bare_thigh_above_cuff":true,'
+        '"continuous_to_waist":false,"crotch_connected":false,"confidence":0.9}'
+    )
+    assert payload is not None
+    assert derive_sock_verdict(payload) == "过膝袜"
+
+    # 模型口头说 overknee，但证据显示无袜口且连续到腰 → 连裤袜
+    payload = parse_sock_evidence(
+        '{"sock":"过膝袜","boot_shaft_cover":false,"cuff_visible":false,'
+        '"cuff_position":"unknown","bare_thigh_above_cuff":false,'
+        '"continuous_to_waist":true,"crotch_connected":true,"confidence":0.9}'
+    )
+    assert payload is not None
+    assert derive_sock_verdict(payload) == "连裤袜"
+
+
+def test_evidence_no_cuff_no_continuity_is_uncertain():
+    """声称过膝袜但既无袜口证据也无连体证据 → 不确定（触发保守降级）。"""
+    payload = parse_sock_evidence(
+        '{"sock":"过膝袜","cuff_visible":false,"cuff_position":"unknown",'
+        '"bare_thigh_above_cuff":false,"continuous_to_waist":false,'
+        '"crotch_connected":false,"confidence":0.8}'
+    )
+    assert payload is not None
+    assert derive_sock_verdict(payload) == "不确定"
+
+
+def test_evidence_fields_all_null_not_treated_as_legacy():
+    """新格式证据字段全为 null 时不能退化成旧格式直接相信 sock=过膝袜。"""
+    payload = parse_sock_evidence(
+        '{"sock":"过膝袜","cuff_visible":null,"cuff_position":null,'
+        '"bare_thigh_above_cuff":null,"continuous_to_waist":null,"confidence":null}'
+    )
+    assert payload is not None
+    assert derive_sock_verdict(payload) == "不确定"
+    assert _parse_verdict(
+        '{"sock":"过膝袜","cuff_visible":null,"cuff_position":null,'
+        '"bare_thigh_above_cuff":null,"continuous_to_waist":null,"confidence":null}'
+    ) == "不确定"
+
+
+def test_evidence_other_verdicts():
+    """膝下袜口→长筒袜；大腿根袜口→大腿袜；靴筒覆盖→无袜子；低置信→不确定。"""
+    assert (
+        derive_sock_verdict(
+            parse_sock_evidence(
+                '{"sock":"长筒袜","cuff_visible":true,"cuff_position":"below_knee",'
+                '"bare_thigh_above_cuff":false,"confidence":0.9}'
+            )
+        )
+        == "长筒袜"
+    )
+    assert (
+        derive_sock_verdict(
+            parse_sock_evidence(
+                '{"sock":"大腿袜","cuff_visible":true,"cuff_position":"near_hip",'
+                '"bare_thigh_above_cuff":true,"confidence":0.9}'
+            )
+        )
+        == "大腿袜"
+    )
+    assert (
+        derive_sock_verdict(
+            parse_sock_evidence(
+                '{"sock":"无袜子","boot_shaft_cover":true,"cuff_visible":false,'
+                '"continuous_to_waist":false,"confidence":0.9}'
+            )
+        )
+        == "无袜子"
+    )
+    assert (
+        derive_sock_verdict(
+            parse_sock_evidence(
+                '{"sock":"过膝袜","cuff_visible":true,"cuff_position":"above_knee",'
+                '"bare_thigh_above_cuff":true,"confidence":0.2}'
+            )
+        )
+        == "不确定"
+    )
+
+
+async def test_evidence_uncertain_payload_downgrades(monkeypatch):
+    """证据字段存在但证据不足：不保留过膝袜，深色降级为连裤袜。"""
+
+    async def _fake_crop(_file, *_a, **_k):
+        return "crop"
+
+    async def _fake_call(*_a, **_k) -> str:
+        return (
+            '{"sock":"过膝袜","boot_shaft_cover":false,"cuff_visible":false,'
+            '"cuff_position":"unknown","bare_thigh_above_cuff":false,'
+            '"continuous_to_waist":false,"crotch_connected":false,"confidence":0.8}'
+        )
+
+    monkeypatch.setattr(sock_verify, "_crop_lower_body", _fake_crop)
+    monkeypatch.setattr(
+        "app.services.ai_service.analyze._call_ollama_vision", _fake_call
+    )
+    out = await maybe_verify_socks(
+        "images/x.jpg", TAGS_BLACK_KNEE, MODEL_CFG, "m", "insp-1"
+    )
+    assert [it["type"] for it in out["items"]] == ["黑色连裤袜", "百褶短裙"]

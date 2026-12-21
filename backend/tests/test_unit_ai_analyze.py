@@ -1129,6 +1129,31 @@ async def test_video_leg_verification_failure_drops_together_for_all_group_frame
     assert [data["leg_posture"] for _idx, _path, data in verified] == [[], []]
 
 
+async def test_video_leg_verification_groups_by_pose_signature(monkeypatch):
+    """不同预测姿态（二郎腿 vs 单膝交错侧蹲）分组选代表帧，不能共享错误判定。"""
+    from app.services.ai_service import leg_posture_verify
+
+    frames = [
+        (1, "kf/1.jpg", {"attributes": ["全身", "坐姿"], "leg_posture": ["二郎腿"]}),
+        (2, "kf/2.jpg", {"attributes": ["全身", "蹲姿"], "leg_posture": ["单膝交错侧蹲"]}),
+        (3, "kf/3.jpg", {"attributes": ["全身", "坐姿"], "leg_posture": ["二郎腿"]}),
+    ]
+    calls: list[str] = []
+
+    async def _none_verdict(file_path, model_cfg, model_name, inspiration_id):
+        calls.append(file_path)
+        return None
+
+    monkeypatch.setattr(
+        leg_posture_verify, "request_leg_posture_verdict", _none_verdict
+    )
+    verified = await az._verify_video_frame_tags(frames, {}, "m", "insp")
+
+    # 两组姿态签名各调用一次代表帧（frame1 二郎腿组、frame2 单膝组）
+    assert calls == ["kf/1.jpg", "kf/2.jpg"]
+    assert [data["leg_posture"] for _idx, _path, data in verified] == [[], [], []]
+
+
 async def test_analyze_video_persists_frame_details_with_timestamps_and_failures(
     _fake_http, monkeypatch
 ):

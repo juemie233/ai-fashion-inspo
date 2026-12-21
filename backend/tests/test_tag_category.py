@@ -94,6 +94,10 @@ def test_default_prompt_contains_new_dimensions():
     assert "禁止输出“并拢”/“双腿并拢”" in _DEFAULT_AI_ANALYSIS_PROMPT
     assert "二郎腿" in _DEFAULT_AI_ANALYSIS_PROMPT
     assert "半身/七分取景" in _DEFAULT_AI_ANALYSIS_PROMPT
+    # 2026-12-21：新增身体姿态门控与蹲跪姿态细分，避免单膝交错侧蹲被判成二郎腿
+    assert '"body_posture"' in _DEFAULT_AI_ANALYSIS_PROMPT
+    assert "单膝交错侧蹲" in _DEFAULT_AI_ANALYSIS_PROMPT
+    assert "body_posture 为蹲姿/跪姿时不得输出二郎腿" in _DEFAULT_AI_ANALYSIS_PROMPT
     # 颜色约束：新口径要求颜色写在 type 开头（替代旧"颜色一律写入 color 字段"）；
     # 保留原断言「color 字段也写主色」的兼容要求
     assert "颜色必须写在开头" in _DEFAULT_AI_ANALYSIS_PROMPT

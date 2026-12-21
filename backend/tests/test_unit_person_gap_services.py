@@ -127,7 +127,7 @@ async def test_maybe_verify_invalid_verdict_removes_together(monkeypatch):
     async def _vision(*_args, **_kwargs) -> str:
         return "模型没按格式回答"
 
-    monkeypatch.setattr(leg_posture_verify, "_crop_lower_body", _crop)
+    monkeypatch.setattr(leg_posture_verify, "_crop_posture_context", _crop)
     monkeypatch.setattr(leg_posture_verify, "_call_ollama_vision", _vision)
     data = {"attributes": ["全身"], "leg_posture": ["并拢"]}
 
@@ -178,8 +178,8 @@ def test_parse_verdict_bad_json_inside_braces_returns_none():
     assert sock_verify._parse_verdict('{"sock": "连裤袜"}') == "连裤袜"
 
 
-async def test_maybe_verify_crop_failure_keeps_original(monkeypatch):
-    """下半身裁剪失败：按原结果保存（不阻断分析）。"""
+async def test_maybe_verify_crop_failure_downgrades_black(monkeypatch):
+    """下半身裁剪失败：不阻断分析，深色高风险过膝袜保守降级为连裤袜。"""
     data = {"items": [{"type": "黑色过膝袜"}]}
 
     async def _boom(_file_path: str) -> str:
@@ -187,11 +187,11 @@ async def test_maybe_verify_crop_failure_keeps_original(monkeypatch):
 
     monkeypatch.setattr(sock_verify, "_crop_lower_body", _boom)
     out = await sock_verify.maybe_verify_socks("x.jpg", data, {}, "m", "i")
-    assert out is data
+    assert [it["type"] for it in out["items"]] == ["黑色连裤袜"]
 
 
-async def test_maybe_verify_invalid_verdict_keeps_original(monkeypatch):
-    """模型输出不是合法判定：不改写 items（保守）。"""
+async def test_maybe_verify_invalid_verdict_downgrades_black(monkeypatch):
+    """模型输出不是合法判定：不保留高风险过膝袜，深色降级为连裤袜。"""
 
     async def _crop(_file_path: str) -> str:
         return "crop"
@@ -204,7 +204,7 @@ async def test_maybe_verify_invalid_verdict_keeps_original(monkeypatch):
     data = {"items": [{"type": "黑色过膝袜"}]}
 
     out = await sock_verify.maybe_verify_socks("x.jpg", data, {}, "m", "i")
-    assert out is data
+    assert [it["type"] for it in out["items"]] == ["黑色连裤袜"]
 
 
 async def test_maybe_verify_keeps_non_dict_items_and_rewrites_long_sock(monkeypatch):
