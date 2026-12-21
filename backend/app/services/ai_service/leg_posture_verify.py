@@ -100,6 +100,7 @@ _LEGACY_POSE_ALIASES = {
 }
 # 所有规范姿态都进入二次验证；无姿态标签的帧不触发额外模型调用
 VERIFY_TRIGGER_TAGS = frozenset(CANONICAL_POSTURES)
+_VERIFY_LEG_POSE_CANDIDATES = "|".join(sorted(CANONICAL_POSTURES))
 
 VERIFY_PROMPT = (
     "这是同一套穿搭的全身或腿部验证图。先判断身体姿态与支撑，再判断腿部关系；"
@@ -110,12 +111,7 @@ VERIFY_PROMPT = (
     '"front_knee_raised":false,'
     '"rear_knee_ground":false,'
     '"lower_leg_over_thigh":false,'
-    '"leg_pose":"none|不确定|单膝交错侧蹲|前后错位蹲|并腿全蹲|分腿宽蹲|'
-    '单膝点地半跪|双膝正跪|双膝侧跪|W坐|抱膝蹲|弓步蹲|二郎腿|脚踝叠腿|斜叠腿|'
-    '4字腿|全盘腿|半盘腿|日式正坐|双腿并拢正坐|双腿并拢侧坐|抱膝坐|长坐|'
-    '一屈一伸坐|高脚凳悬空坐|开腿坐|前交叉腿|后交叉腿|并腿直立|自然重心站|'
-    '丁字步|小八字|大八字|内八字|外八字|双腿交叉|双腿分开|单腿抬起|踮脚|'
-    '屈膝|单腿后勾|一字马|悬空坐姿",'
+    f'"leg_pose":"none|不确定|{_VERIFY_LEG_POSE_CANDIDATES}",'
     '"confidence":0.0}\n'
     "判定规则（严格按可见证据，不要按常见搭配联想）：\n"
     "- 可见性：半身/腰部以上或看不到腿→none；只见大腿/膝盖以上→partial；"
@@ -330,13 +326,16 @@ def derive_verdict_posture(verdict: dict | None) -> str | None:
 
         # 错误把蹲/跪姿交错腿标成二郎腿时，优先用蹲跪证据纠正为单膝交错侧蹲
         if pose == "二郎腿":
-            if body in ("squatting", "kneeling") and front_raised is True and rear_ground is True:
+            if (
+                body in ("squatting", "kneeling")
+                and hip != "seat"
+                and front_raised is True
+                and rear_ground is True
+            ):
                 return "单膝交错侧蹲"
-            if body != "sitting":
+            if body != "sitting" or hip != "seat":
                 return None
-            if hip == "none":
-                return None
-            if lower_over_thigh is False:
+            if lower_over_thigh is not True:
                 return None
             return "二郎腿"
 
@@ -344,8 +343,11 @@ def derive_verdict_posture(verdict: dict | None) -> str | None:
             if pose == "单膝交错侧蹲":
                 if body == "sitting":
                     return None
-                if body in ("squatting", "kneeling") or (
-                    front_raised is True and rear_ground is True
+                if (
+                    body in ("squatting", "kneeling")
+                    and hip != "seat"
+                    and front_raised is True
+                    and rear_ground is True
                 ):
                     return pose
                 return None
@@ -354,9 +356,14 @@ def derive_verdict_posture(verdict: dict | None) -> str | None:
             return pose
 
         # leg_pose 为 none/不确定：尝试用结构化证据兜底推导
-        if body in ("squatting", "kneeling") and front_raised is True and rear_ground is True:
+        if (
+            body in ("squatting", "kneeling")
+            and hip != "seat"
+            and front_raised is True
+            and rear_ground is True
+        ):
             return "单膝交错侧蹲"
-        if body == "sitting" and lower_over_thigh is True and hip != "none":
+        if body == "sitting" and hip == "seat" and lower_over_thigh is True:
             return "二郎腿"
         return None
 
@@ -421,11 +428,10 @@ def _set_leg_posture(
         )
         result[target_key] = [final_pose]
 
-    if body_posture_zh:
+    if body_posture_zh and final_pose:
         result["body_posture"] = body_posture_zh
         attrs = _as_leg_list(result.get("attributes"))
         new_attrs: list[str] = []
-        has_posture_attr = False
         for attr in attrs:
             if not isinstance(attr, str):
                 new_attrs.append(attr)
@@ -435,13 +441,9 @@ def _set_leg_posture(
                 continue
             if map_body_posture(name):
                 # 旧的第一轮身体姿态属性可能已被验证推翻，统一替换为验证结论
-                has_posture_attr = True
                 continue
             new_attrs.append(attr)
-        if final_pose and not has_posture_attr:
-            new_attrs.append(body_posture_zh)
-        elif final_pose:
-            new_attrs.append(body_posture_zh)
+        new_attrs.append(body_posture_zh)
         result["attributes"] = new_attrs
     if full_body_visible and final_pose:
         attrs = _as_leg_list(result.get("attributes"))

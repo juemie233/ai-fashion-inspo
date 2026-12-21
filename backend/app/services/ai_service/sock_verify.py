@@ -343,10 +343,10 @@ def derive_sock_verdict(payload: dict) -> str | None:
     # cuff_visible 为 false / 缺失：没有独立袜口证据，不能被 sock 的过膝袜带入歧途
     if cont is True or crotch is True:
         return "连裤袜"
-    if sock == "连裤袜" and cuff is not True:
-        return "连裤袜"
-    if sock == "长筒袜" and cuff is not True:
-        return "长筒袜"
+    # 新证据格式下，连裤袜/长筒袜同样必须有对应证据（连续到腰/裆部相连
+    # 或膝下独立袜口）；仅凭 sock 字段不能直接保留高风险袜类细分。
+    if sock in {"连裤袜", "长筒袜"} and cuff is not True:
+        return "不确定"
     if sock == "无袜子":
         return "无袜子"
     return "不确定"

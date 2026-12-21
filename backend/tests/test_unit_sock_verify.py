@@ -190,6 +190,23 @@ def test_evidence_fields_all_null_not_treated_as_legacy():
     ) == "不确定"
 
 
+def test_evidence_format_requires_support_for_long_sock_and_tights():
+    """新证据格式下，长筒袜必须有膝下袜口、连裤袜必须有连续/裆部证据。"""
+    payload = parse_sock_evidence(
+        '{"sock":"长筒袜","cuff_visible":false,"cuff_position":"unknown",'
+        '"continuous_to_waist":false,"crotch_connected":false,"confidence":0.9}'
+    )
+    assert payload is not None
+    assert derive_sock_verdict(payload) == "不确定"
+
+    payload = parse_sock_evidence(
+        '{"sock":"连裤袜","cuff_visible":false,"cuff_position":"unknown",'
+        '"continuous_to_waist":false,"crotch_connected":false,"confidence":0.9}'
+    )
+    assert payload is not None
+    assert derive_sock_verdict(payload) == "不确定"
+
+
 def test_evidence_other_verdicts():
     """膝下袜口→长筒袜；大腿根袜口→大腿袜；靴筒覆盖→无袜子；低置信→不确定。"""
     assert (

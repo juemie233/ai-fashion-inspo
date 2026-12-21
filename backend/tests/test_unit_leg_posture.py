@@ -4,6 +4,7 @@ import pytest
 
 from app.services.ai_service import leg_posture_verify
 from app.services.ai_service.leg_posture_verify import (
+    VERIFY_PROMPT,
     _parse_verdict,
     derive_verdict_posture,
     filter_leg_posture_by_verdict,
@@ -13,6 +14,7 @@ from app.services.ai_service.leg_posture_verify import (
 )
 from app.services.ai_tag_saver import iter_extracted_tags
 from app.utils.leg_posture import (
+    CANONICAL_POSTURES,
     infer_body_posture,
     normalize_leg_posture,
     pose_allowed_for_body,
@@ -282,6 +284,41 @@ def test_parse_evidence_squat_corrects_erlangtui():
     assert derive_verdict_posture(evidence_only) == "单膝交错侧蹲"
 
 
+def test_evidence_hard_conditions_match_prompt():
+    """二郎腿必须有坐具支撑；单膝交错侧蹲必须有蹲/跪 + 前膝抬起/后膝着地且非坐具。"""
+    hip_ground = _parse_verdict(
+        '{"legs_visible":"full","body_posture":"sitting","hip_supported":"ground",'
+        '"front_knee_raised":false,"rear_knee_ground":false,'
+        '"lower_leg_over_thigh":true,"leg_pose":"二郎腿","confidence":0.9}'
+    )
+    assert hip_ground is not None
+    assert derive_verdict_posture(hip_ground) is None
+
+    missing_over_thigh = _parse_verdict(
+        '{"legs_visible":"full","body_posture":"sitting","hip_supported":"seat",'
+        '"front_knee_raised":false,"rear_knee_ground":false,'
+        '"leg_pose":"二郎腿","confidence":0.9}'
+    )
+    assert missing_over_thigh is not None
+    assert derive_verdict_posture(missing_over_thigh) is None
+
+    weak_squat = _parse_verdict(
+        '{"legs_visible":"full","body_posture":"squatting","hip_supported":"none",'
+        '"front_knee_raised":false,"rear_knee_ground":false,'
+        '"lower_leg_over_thigh":false,"leg_pose":"单膝交错侧蹲","confidence":0.9}'
+    )
+    assert weak_squat is not None
+    assert derive_verdict_posture(weak_squat) is None
+
+    seat_squat = _parse_verdict(
+        '{"legs_visible":"full","body_posture":"squatting","hip_supported":"seat",'
+        '"front_knee_raised":true,"rear_knee_ground":true,'
+        '"lower_leg_over_thigh":false,"leg_pose":"单膝交错侧蹲","confidence":0.9}'
+    )
+    assert seat_squat is not None
+    assert derive_verdict_posture(seat_squat) is None
+
+
 def test_filter_replaces_erlangtui_with_single_knee_squat():
     data = {"attributes": ["全身", "蹲姿"], "leg_posture": ["二郎腿"]}
     verdict = _parse_verdict(
@@ -309,6 +346,26 @@ def test_verification_updates_stale_posture_attr_so_corrected_tag_survives():
     assert _names(result) == ["单膝交错侧蹲"]
     # 原数据不被修改
     assert data["attributes"] == ["全身", "坐姿"]
+
+
+def test_uncertain_verdict_clears_leg_posture_without_dropping_body_attr():
+    """验证不确认姿态时只清空腿部姿态，保留第一轮可用的身体姿态属性。"""
+    data = {"attributes": ["全身", "坐姿"], "leg_posture": ["二郎腿"]}
+    verdict = _parse_verdict(
+        '{"legs_visible":"full","body_posture":"sitting","hip_supported":"seat",'
+        '"front_knee_raised":false,"rear_knee_ground":false,'
+        '"lower_leg_over_thigh":false,"leg_pose":"不确定","confidence":0.9}'
+    )
+    assert verdict is not None
+    result = filter_leg_posture_by_verdict(data, verdict)
+    assert result["leg_posture"] == []
+    assert "坐姿" in result["attributes"]
+
+
+def test_verify_prompt_lists_all_canonical_poses():
+    """二次验证提示词必须覆盖全部规范腿姿，避免新增词表后验证端无法选择。"""
+    missing = sorted(pose for pose in CANONICAL_POSTURES if pose not in VERIFY_PROMPT)
+    assert missing == []
 
 
 def test_needs_verification_covers_erlangtui_and_squat_pose():
