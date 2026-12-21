@@ -103,15 +103,16 @@ def test_resolve_item_type_output_contract(
     color: str,
 ):
     out = _resolve_item_type_output(item_type, base_type, hits, color)
-    if not is_color_carry_item_type(base_type) and not is_color_carry_item_type(item_type):
-        assert out == (base_type, item_type)
-    elif not base_type:
+    if not base_type:
         assert out == ("", "")
-    elif hits:
-        assert out == (item_type, item_type)
+        return
+    carry = is_color_carry_item_type(base_type) or is_color_carry_item_type(item_type)
+    if hits:
+        expected_display = item_type
     else:
-        expected = compose_colored_item_type(item_type, color)
-        assert out == (expected, expected)
+        expected_display = compose_colored_item_type(item_type, color)
+    expected_validation = expected_display if carry else item_type
+    assert out == (expected_display, expected_validation)
 
 
 @given(json_value)

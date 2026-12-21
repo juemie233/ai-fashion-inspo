@@ -5,7 +5,11 @@ from sqlalchemy import select
 from app.database import async_session
 from app.models.inspiration import Inspiration
 from app.models.tag import InspirationTag
-from app.services.ai_tag_saver import iter_extracted_tags, save_tags
+from app.services.ai_tag_saver import (
+    base_item_type_for_compare,
+    iter_extracted_tags,
+    save_tags,
+)
 
 
 def _names_by_category(data: dict) -> dict[str, list[str]]:
@@ -170,8 +174,9 @@ def test_bare_skirt_length_word_dropped():
         ]
     }
     by_cat = _names_by_category(data)
-    # 裸裙词丢弃；带颜色/款式/图案修饰的正常保留（颜色拆成独立 color）
-    assert by_cat.get("item_type") == ["百褶短裙", "格纹百褶短裙", "高腰包臀短裙"]
+    # 裸裙词丢弃；带颜色/款式/图案修饰的正常保留，item_type 保留颜色完整名
+    # （同时仍产出独立 color 标签）
+    assert by_cat.get("item_type") == ["黑色百褶短裙", "格纹百褶短裙", "高腰包臀短裙"]
     assert by_cat.get("color") == ["黑色"]
 
 
@@ -424,7 +429,7 @@ def test_placeholder_color_ignored_for_hosiery_and_shoes():
 
 
 def test_multiple_leading_color_prefixes_are_split():
-    """叠加颜色前缀（粉色 + 豹纹）逐个剥离，避免残留「豹纹连衣裙」."""
+    """叠加颜色前缀（粉色 + 豹纹）逐个识别：保留完整 item_type，颜色仍拆成独立 color。"""
     data = {
         "items": [{"type": "粉色豹纹连衣裙", "color": "粉色", "features": []}]
     }
@@ -434,5 +439,36 @@ def test_multiple_leading_color_prefixes_are_split():
     by_cat: dict[str, list[str]] = {}
     for name, category, _conf in tags:
         by_cat.setdefault(category, []).append(name)
-    assert by_cat.get("item_type") == ["连衣裙"]
+    assert by_cat.get("item_type") == ["粉色豹纹连衣裙"]
     assert set(by_cat.get("color") or []) == {"粉色", "豹纹"}
+
+
+def test_all_item_types_keep_color_prefix_not_bare_names():
+    """回归：模型输出彩色完整单品名时，不能落成「衬衫/风衣/条纹领带/格纹短裙」。"""
+    data = {
+        "items": [
+            {"type": "酒红条纹领带", "color": "酒红", "features": ["条纹"]},
+            {"type": "深灰格纹短裙", "color": "深灰", "features": ["格纹"]},
+            {"type": "白色衬衫", "color": "白色", "features": ["V领"]},
+            {"type": "米白风衣", "color": "米白", "features": ["双排扣"]},
+            {"type": "衬衫", "color": "蓝色", "features": []},
+        ]
+    }
+    by_cat = _names_by_category(data)
+    assert by_cat.get("item_type") == [
+        "酒红条纹领带",
+        "深灰格纹短裙",
+        "白色衬衫",
+        "米白风衣",
+        "蓝色衬衫",
+    ]
+    for bare in ("条纹领带", "格纹短裙", "衬衫", "风衣"):
+        assert bare not in (by_cat.get("item_type") or [])
+    assert {"酒红", "深灰", "白色", "米色", "蓝色"} <= set(by_cat.get("color") or [])
+
+
+def test_base_item_type_for_compare_strips_colors_for_all_item_types():
+    """视频换装对比：所有品类 item_type 都先剥离颜色前缀再比较基础单品名。"""
+    assert base_item_type_for_compare("白色衬衫") == "衬衫"
+    assert base_item_type_for_compare("酒红条纹领带", ["酒红"]) == "条纹领带"
+    assert base_item_type_for_compare("深灰格纹短裙", ["深灰"]) == "格纹短裙"

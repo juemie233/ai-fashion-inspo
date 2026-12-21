@@ -62,7 +62,7 @@ def test_legacy_keys_keep_backward_compat():
 
 
 def test_features_map_to_item_feature_and_item_color_split():
-    """features→item_feature；图案三词→material；袜类保留颜色完整名，其它拆 color。"""
+    """features→item_feature；图案三词→material；所有 item_type 保留颜色完整名并产出 color。"""
     data = {
         "items": [
             {
@@ -75,7 +75,7 @@ def test_features_map_to_item_feature_and_item_color_split():
         "wear_style": ["高腰"],
     }
     by_cat = _names_by_category(data)
-    assert by_cat.get("item_type") == ["黑色过膝袜", "百褶短裙"]
+    assert by_cat.get("item_type") == ["黑色过膝袜", "白色百褶短裙"]
     assert by_cat.get("color") == ["黑色", "白色"]
     assert by_cat.get("item_feature") == ["高腰", "纯色"]
     assert by_cat.get("material") == ["格纹", "条纹", "碎花"]
@@ -102,6 +102,8 @@ def test_default_prompt_contains_new_dimensions():
     # 保留原断言「color 字段也写主色」的兼容要求
     assert "颜色必须写在开头" in _DEFAULT_AI_ANALYSIS_PROMPT
     assert "color 再写一次主色" in _DEFAULT_AI_ANALYSIS_PROMPT
+    # 2026-12-21：明确禁止输出剥离颜色后的泛称（条纹领带/格纹短裙/衬衫/风衣）
+    assert "禁止输出「条纹领带」「格纹短裙」「衬衫」「风衣」" in _DEFAULT_AI_ANALYSIS_PROMPT
     # 长度约束与向后兼容说明
     assert "12 字以内" in _DEFAULT_AI_ANALYSIS_PROMPT
     assert "features" in _DEFAULT_AI_ANALYSIS_PROMPT

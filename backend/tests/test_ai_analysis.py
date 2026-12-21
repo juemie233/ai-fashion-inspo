@@ -703,14 +703,14 @@ async def test_sock_verification_downgrades_overknee_to_pantyhose(
         assert await analyze_image(db, insp["id"], insp["file_path"]) is True
 
     tags = await _inspiration_tags(insp["id"])
-    # 袜类最终 item_type 保留颜色完整名（二次验证改写后仍带颜色）；
-    # 裙类仍拆成基础单品 + 独立 color 关联
+    # 所有品类最终 item_type 保留颜色完整名（袜类二次验证改写后仍带颜色）；
+    # 独立 color 关联照常产出，不再出现剥离颜色后的基础名
     assert "黑色连裤袜" in tags
     assert "黑色" in tags
     assert "连裤袜" not in tags
     assert "黑色过膝袜" not in tags
-    assert "百褶短裙" in tags
-    assert "黑色百褶短裙" not in tags
+    assert "黑色百褶短裙" in tags
+    assert "百褶短裙" not in tags
 
     # 日志保留模型原始输出（可追溯「整图判了过膝袜、验证纠正为连裤袜」）
     async with async_session() as db:

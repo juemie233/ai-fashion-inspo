@@ -133,11 +133,12 @@ def iter_extracted_tags(
     快照和关联都依赖这个迭代器；同一标签被多个单品/多个键重复输出时只能落一次，
     否则标签统计翻倍、快照表还会撞 (log_id, tag_id) 唯一约束。
 
-    color_prefixes 提供「颜色词 → 独立 color 关联」的拆分词表；不传时使用内置
-    常用颜色词兜底。其它品类的 item_type 匹配到颜色前缀时拆成基础单品名 +
-    color 标签；袜类/丝袜与鞋靴（如「白色连裤袜」「红色细跟高跟鞋」）保留
-    「颜色+单品」完整名（原 type 无颜色时用 items.color 合成），同时照常
-    产出独立 color 标签。
+    color_prefixes 提供颜色前缀识别词表（最长前缀优先）；不传时使用内置常用色
+    兜底。2026-12-21 起所有品类的 item_type 统一保留「颜色+单品/关键款式」完整名
+    （如「白色衬衫」「卡其色风衣」「酒红条纹领带」「深灰格纹百褶短裙」）：
+    原 type 已带颜色前缀时保留原 type，缺颜色时用 items.color 合成；同时照常
+    产出独立 color 标签。只有裸词/缺长度丝袜（如「短裙」「丝袜」「黑色丝袜」）
+    会被过滤。
     """
     data = enforce_jk_style_rule(data)
     prefixes = tuple(color_prefixes) if color_prefixes else DEFAULT_COLOR_PREFIXES
@@ -218,24 +219,26 @@ def _resolve_item_type_output(
 ) -> tuple[str, str]:
     """计算最终 item_type 名称与用于裸词校验的名称。
 
-    - 非袜类/鞋靴（服装、裙装、配饰等）：沿用颜色拆分，输出 ``base_type``，
-      裸词校验仍看模型原始 type（颜色拆分发生在校验之后）；
-    - 袜类/丝袜与鞋靴：最终 item_type 保留「颜色+单品」完整名——原 type 已带
-      颜色前缀时直接保留；原 type 只有基础名（如「连裤袜」「细跟高跟鞋」）但
-      color 字段有颜色时合成「白色连裤袜」「红色细跟高跟鞋」；原 type 自带颜色
-      单字（如「黑丝」「小白鞋」）不重复叠加；裸词校验看最终名称。
+    2026-12-21 起所有品类统一输出「颜色+单品/关键款式」完整名，避免落库出现
+    「衬衫」「风衣」「条纹领带」「格纹短裙」这类剥离颜色后的泛化标签：
+    - 原 type 已带颜色前缀时保留原 type（如「深灰格纹百褶短裙」）；
+    - 原 type 只有基础名/款式但 color 字段有颜色时合成「颜色+单品」
+      （如「衬衫」+白色 → 「白色衬衫」；「尖头细跟高跟鞋」+红色 → 「红色尖头细跟高跟鞋」）；
+    - 原 type 自带颜色语义（「小白鞋」「黑丝」）时不重复叠色。
+    裸词校验：袜类/丝袜与鞋靴按最终完整名校验（仍拦截裸鞋与缺长度丝袜）；
+    其它品类仍按原始 type 校验（「短裙」即使带 color 字段也按裸裙词丢弃）。
     """
-    if not is_color_carry_item_type(base_type) and not is_color_carry_item_type(
-        item_type
-    ):
-        return base_type, item_type
     if not base_type:
         return "", ""
     if prefix_hits:
         display_type = item_type
     else:
         display_type = compose_colored_item_type(item_type, color_out)
-    return display_type, display_type
+    color_carry = is_color_carry_item_type(base_type) or is_color_carry_item_type(
+        item_type
+    )
+    validation_name = display_type if color_carry else item_type
+    return display_type, validation_name
 
 
 def parse_color_carry_item(
@@ -266,15 +269,13 @@ def parse_color_carry_item(
 def base_item_type_for_compare(
     name: str, color_prefixes: Sequence[str] | None = None
 ) -> str:
-    """穿搭对比用的基础单品名：剥离袜类/鞋靴 item_type 的颜色前缀。
+    """穿搭对比用的基础单品名：剥离 item_type 的颜色前缀。
 
-    视频换装推断按 item_type 集合比较；袜类/鞋靴恢复颜色完整名后，先剥掉
-    开头颜色前缀（如「白色连裤袜」「米白色连裤袜」→「连裤袜」），避免同款
-    不同色因光线色差被误判为换装。
+    视频换装推断按 item_type 集合比较；所有品类 item_type 保留颜色完整名后，
+    先剥掉开头颜色前缀（如「白色连裤袜」「白色衬衫」→「连裤袜」「衬衫」），
+    避免同款不同色因光线色差被误判为换装。
     """
     prefixes = tuple(color_prefixes) if color_prefixes else DEFAULT_COLOR_PREFIXES
-    if not is_color_carry_item_type(name):
-        return name
     base, _hits = _strip_color_prefixes(name, "", prefixes)
     return base or name
 
@@ -421,10 +422,8 @@ def _iter_extracted_tags_raw(
         ]
         color_out = color or (prefix_colors[0] if prefix_colors else "")
 
-        # 非袜/鞋品类：命名合规仍按模型原始 type 校验（Prompt 仍要求颜色写在
-        # type 开头）；颜色拆分发生在校验之后，避免把合法「黑色衬衫」拆出的
-        # 基础名「衬衫」再当成裸词丢掉。袜类/鞋靴保留颜色完整名，按最终名称校验，
-        # 既能用 color 字段补全「连裤袜/高跟鞋」的颜色，也仍拦截裸词与缺长度丝袜。
+        # 所有品类 item_type 都输出「颜色+单品/关键款式」完整名（见
+        # _resolve_item_type_output）；裸词校验仍拦截「短裙/丝袜/高跟鞋」等泛称。
         display_type, validation_name = _resolve_item_type_output(
             item_type, base_type, prefix_hits, color_out
         )
