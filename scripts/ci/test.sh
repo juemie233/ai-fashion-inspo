@@ -181,6 +181,15 @@ if ! PLAN_OUT="$("$PY" "$ROOT/scripts/ci/gate_scope.py" --format=bash ${PLANNER_
 fi
 eval "$PLAN_OUT"
 
+BACKEND_TEST_ARGS=()
+if [[ -n "${GATE_BACKEND_TEST_ARGS:-}" ]]; then
+  read -r -a BACKEND_TEST_ARGS <<< "$GATE_BACKEND_TEST_ARGS"
+fi
+WEB_TEST_ARGS=()
+if [[ -n "${GATE_WEB_TEST_ARGS:-}" ]]; then
+  read -r -a WEB_TEST_ARGS <<< "$GATE_WEB_TEST_ARGS"
+fi
+
 if [[ -n "${GATE_WARNINGS:-}" ]]; then
   echo "⚠️ 门禁范围提示："
   while IFS= read -r line; do [[ -n "$line" ]] && echo "   - $line"; done <<< "$GATE_WARNINGS"
@@ -234,6 +243,10 @@ if [[ "${GATE_FULL:-0}" != "1" && "$NO_CACHE" != "1" ]]; then
     PLAN_SIG+="${!v:-1}"
   done
   PLAN_SIG+="rust=${GATE_RUST:-0}"
+  PLAN_SIG+=" backend_test_mode=${GATE_BACKEND_TEST_MODE:-full}"
+  PLAN_SIG+=" backend_test_sig=${GATE_BACKEND_TEST_SIG:-}"
+  PLAN_SIG+=" web_test_mode=${GATE_WEB_TEST_MODE:-full}"
+  PLAN_SIG+=" web_test_sig=${GATE_WEB_TEST_SIG:-}"
   RAW_KEY="$("$PY" "$ROOT/scripts/ci/gate_scope.py" --cache-key 2>/dev/null || true)"
   if [[ -n "$RAW_KEY" ]]; then
     CACHE_KEY="$(printf '%s|slow=%s|e2e=%s|plan=%s' "$RAW_KEY" "$SLOW" "$RUN_E2E" "$PLAN_SIG" | sha256sum | cut -d' ' -f1)"
@@ -264,17 +277,24 @@ fi
 if step_enabled 1; then
   run_header 1 "后端测试 + 覆盖率棘轮（≥82.9%）+ 关键模块地板"
   cd "$ROOT/backend"
-  # 覆盖率底线是**棘轮**：只能往上调。
-  # 注意 backend/.coveragerc 的 precision=2：不设它时覆盖率按整数四舍五入比较，
-  # 门槛会「看起来没过、退出码却是 0」（门禁放水）。
-  # --cov 参数只影响报告详略（不传则只看被跳过的文件），阈值始终生效。
-  if [[ "$COV" == "--cov" ]]; then
-    TZ=UTC "$PY" -m pytest -m "$MARKER" --cov --cov-fail-under=82.9 --cov-report=term-missing
+  if [[ "${GATE_BACKEND_TEST_MODE:-full}" == "targeted" && ${#BACKEND_TEST_ARGS[@]} -gt 0 ]]; then
+    echo "⚡ 后端精确测试：依赖图选中 ${GATE_BACKEND_TEST_COUNT:-0}/${GATE_BACKEND_TEST_TOTAL:-0} 个测试文件"
+    echo "   原因：${GATE_BACKEND_TEST_REASON:-未知}"
+    echo "   本次不执行全量覆盖率棘轮与关键模块地板；发版前或改核心文件请用 bash scripts/ci/test.sh --all"
+    TZ=UTC "$PY" -m pytest -m "$MARKER" --no-cov "${BACKEND_TEST_ARGS[@]}"
   else
-    TZ=UTC "$PY" -m pytest -m "$MARKER" --cov --cov-fail-under=82.9 --cov-report=term:skip-covered
+    # 覆盖率底线是**棘轮**：只能往上调。
+    # 注意 backend/.coveragerc 的 precision=2：不设它时覆盖率按整数四舍五入比较，
+    # 门槛会「看起来没过、退出码却是 0」（门禁放水）。
+    # --cov 参数只影响报告详略（不传则只看被跳过的文件），阈值始终生效。
+    if [[ "$COV" == "--cov" ]]; then
+      TZ=UTC "$PY" -m pytest -m "$MARKER" --cov --cov-fail-under=82.9 --cov-report=term-missing
+    else
+      TZ=UTC "$PY" -m pytest -m "$MARKER" --cov --cov-fail-under=82.9 --cov-report=term:skip-covered
+    fi
+    # 全局覆盖率会掩盖关键模块的薄弱：worker/出图/搜索/AI 设置单独设地板
+    "$PY" scripts/check_module_coverage.py
   fi
-  # 全局覆盖率会掩盖关键模块的薄弱：worker/出图/搜索/AI 设置单独设地板
-  "$PY" scripts/check_module_coverage.py
 else
   skip_step 1
 fi
@@ -342,7 +362,14 @@ fi
 if step_enabled 9; then
   run_header 9 "前端测试（vitest + 覆盖率）"
   cd "$ROOT/web"
-  node node_modules/vitest/vitest.mjs run --coverage
+  if [[ "${GATE_WEB_TEST_MODE:-full}" == "targeted" && ${#WEB_TEST_ARGS[@]} -gt 0 ]]; then
+    echo "⚡ 前端精确测试：导入图选中 ${GATE_WEB_TEST_COUNT:-0}/${GATE_WEB_TEST_TOTAL:-0} 个测试文件"
+    echo "   原因：${GATE_WEB_TEST_REASON:-未知}"
+    echo "   本次不执行全量 vitest 覆盖率门槛；发版前或改 utils/composables/stores/api 请用 bash scripts/ci/test.sh --all"
+    node node_modules/vitest/vitest.mjs run "${WEB_TEST_ARGS[@]}"
+  else
+    node node_modules/vitest/vitest.mjs run --coverage
+  fi
 else
   skip_step 9
 fi

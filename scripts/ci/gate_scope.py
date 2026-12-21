@@ -42,6 +42,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+_CI_DIR = Path(__file__).resolve().parent
+if str(_CI_DIR) not in sys.path:
+    sys.path.insert(0, str(_CI_DIR))
+import gate_graph  # noqa: E402
 
 STEP_NAMES: dict[int, str] = {
     1: "后端 pytest 日常集 + 覆盖率棘轮 + 关键模块地板",
@@ -130,6 +134,7 @@ _GATE_IMPL_FILES = frozenset(
         "scripts/ci/test.sh",
         "scripts/ci/test.bat",
         "scripts/ci/gate_scope.py",
+        "scripts/ci/gate_graph.py",
         "scripts/ci/check_scripts.py",
         "scripts/ci/check_docs_drift.py",
         "scripts/ci/docs_drift_allowlist.txt",
@@ -221,6 +226,16 @@ class Plan:
     conservative: bool = False
     full: bool = False
     empty: bool = False
+    backend_test_mode: str = "full"
+    backend_tests: list[str] = field(default_factory=list)
+    backend_test_reason: str = ""
+    backend_test_selected: int = 0
+    backend_test_total: int = 0
+    web_test_mode: str = "full"
+    web_tests: list[str] = field(default_factory=list)
+    web_test_reason: str = ""
+    web_test_selected: int = 0
+    web_test_total: int = 0
 
     def github_outputs(self) -> dict[str, bool]:
         """映射成 CI 的 job 开关（与本地 16 步分开，避免脚本改动拉起整个后端依赖安装）。"""
@@ -238,6 +253,10 @@ class Plan:
                 "docs": False,
                 "full": True,
                 "empty": False,
+                "backend_targeted": False,
+                "web_targeted": False,
+                "backend_tests": "",
+                "web_tests": "",
             }
         has_backend = bool(tags & _BACKEND_GROUPS)
         has_scripts = bool(tags & _SCRIPT_GROUPS)
@@ -259,6 +278,14 @@ class Plan:
             "docs": has_docs and not has_backend,
             "full": False,
             "empty": self.empty,
+            "backend_targeted": self.backend_test_mode == "targeted",
+            "web_targeted": self.web_test_mode == "targeted",
+            "backend_tests": "|".join(
+                path.removeprefix("backend/") for path in self.backend_tests
+            ),
+            "web_tests": "|".join(
+                path.removeprefix("web/") for path in self.web_tests
+            ),
         }
 
 
@@ -312,7 +339,60 @@ def build_plan(paths: list[str], *, force_all: bool = False) -> Plan:
             "backend 其它文件（如 .env.example / model_configs.json）没有自动门禁："
             "请人工确认是否需要同步文档或配置项参考"
         )
+    _apply_impact_graph(plan)
     return plan
+
+
+def _apply_impact_graph(plan: Plan) -> None:
+    """对启用了后端/前端测试步骤的计划，用静态影响图选精确测试文件。
+
+    强制全量/保守回退/门禁实现改动保持 full（含覆盖率棘轮）。精确模式只在
+    依赖图能证明影响范围足够小、且改动不在覆盖率敏感目录时启用；任何失败都
+    回退 full，绝不放行。
+    """
+    forced_full = plan.full or plan.conservative or "gate_impl" in plan.tags
+    if "unknown" in plan.tags:
+        forced_full = True
+    if 1 in plan.steps:
+        if forced_full:
+            plan.backend_test_reason = "全量/保守模式"
+        else:
+            try:
+                selection = gate_graph.select_backend_tests(plan.changed_files)
+            except Exception as exc:  # 图分析失败：退回全量，不阻断门禁
+                plan.backend_test_reason = f"影响图分析失败，回退全量：{exc}"
+                plan.warnings.append(plan.backend_test_reason)
+            else:
+                plan.backend_test_mode = selection.mode
+                plan.backend_tests = list(selection.files)
+                plan.backend_test_reason = selection.reason
+                plan.backend_test_selected = selection.selected
+                plan.backend_test_total = selection.total
+                if selection.mode == "targeted":
+                    plan.warnings.append(
+                        "后端测试使用依赖图精确模式：仅运行受影响测试文件，"
+                        "未执行全量覆盖率棘轮与关键模块地板；发版或改核心文件前请用 --all"
+                    )
+    if 9 in plan.steps:
+        if forced_full:
+            plan.web_test_reason = "全量/保守模式"
+        else:
+            try:
+                selection = gate_graph.select_web_tests(plan.changed_files)
+            except Exception as exc:
+                plan.web_test_reason = f"前端影响图分析失败，回退全量：{exc}"
+                plan.warnings.append(plan.web_test_reason)
+            else:
+                plan.web_test_mode = selection.mode
+                plan.web_tests = list(selection.files)
+                plan.web_test_reason = selection.reason
+                plan.web_test_selected = selection.selected
+                plan.web_test_total = selection.total
+                if selection.mode == "targeted":
+                    plan.warnings.append(
+                        "前端测试使用导入图精确模式：只运行相关组件/视图测试，"
+                        "未执行全量 vitest 覆盖率门槛；发版或改覆盖率目录前请用 --all"
+                    )
 
 
 def _human_scope(tags: set[str]) -> str:
@@ -486,7 +566,11 @@ def compute_cache_key(
 def _impl_hash() -> str:
     """门禁实现自身的指纹：改了 test.sh / gate_scope.py 就让旧缓存失效。"""
     digest = hashlib.sha256()
-    for rel in ("scripts/ci/test.sh", "scripts/ci/gate_scope.py"):
+    for rel in (
+        "scripts/ci/test.sh",
+        "scripts/ci/gate_scope.py",
+        "scripts/ci/gate_graph.py",
+    ):
         try:
             digest.update((ROOT / rel).read_bytes())
         except OSError:
@@ -552,6 +636,26 @@ def render_bash(plan: Plan) -> str:
             or "rust" in plan.tags
         )
         else "GATE_RUST=0",
+        f"GATE_BACKEND_TEST_MODE={_bash_quote(plan.backend_test_mode)}",
+        f"GATE_BACKEND_TEST_REASON={_bash_quote(plan.backend_test_reason)}",
+        f"GATE_BACKEND_TEST_COUNT={plan.backend_test_selected}",
+        f"GATE_BACKEND_TEST_TOTAL={plan.backend_test_total}",
+        "GATE_BACKEND_TEST_SIG="
+        + _bash_quote(_selection_signature(plan.backend_test_mode, plan.backend_tests)),
+        "GATE_BACKEND_TEST_ARGS="
+        + _bash_quote(
+            " ".join(path.removeprefix("backend/") for path in plan.backend_tests)
+        ),
+        f"GATE_WEB_TEST_MODE={_bash_quote(plan.web_test_mode)}",
+        f"GATE_WEB_TEST_REASON={_bash_quote(plan.web_test_reason)}",
+        f"GATE_WEB_TEST_COUNT={plan.web_test_selected}",
+        f"GATE_WEB_TEST_TOTAL={plan.web_test_total}",
+        "GATE_WEB_TEST_SIG="
+        + _bash_quote(_selection_signature(plan.web_test_mode, plan.web_tests)),
+        "GATE_WEB_TEST_ARGS="
+        + _bash_quote(
+            " ".join(path.removeprefix("web/") for path in plan.web_tests)
+        ),
     ]
     for step, name in STEP_NAMES.items():
         run = step in plan.steps
@@ -562,6 +666,12 @@ def render_bash(plan: Plan) -> str:
     warnings = "\n".join(plan.warnings)
     lines.append(f"GATE_WARNINGS={_bash_quote(warnings)}")
     return "\n".join(lines)
+
+
+def _selection_signature(mode: str, files: list[str]) -> str:
+    """精确测试列表指纹：纳入缓存键，避免同一 diff 下目标集合变化被缓存误跳过。"""
+    payload = "\0".join([mode, *files])
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:32]
 
 
 def render_text(plan: Plan) -> str:
@@ -581,6 +691,18 @@ def render_text(plan: Plan) -> str:
     lines.append(f"执行 {len(plan.steps)}/{len(STEP_NAMES)} 项门禁：")
     for step in sorted(plan.steps):
         lines.append(f"  [√] {step:>2} {STEP_NAMES[step]}")
+    if plan.backend_test_mode == "targeted":
+        lines.append(
+            f"    后端精确测试：{len(plan.backend_tests)} 个文件（{plan.backend_test_reason}）"
+        )
+    elif 1 in plan.steps:
+        lines.append(f"    后端测试：全量（{plan.backend_test_reason or '全量/保守模式'}）")
+    if plan.web_test_mode == "targeted":
+        lines.append(
+            f"    前端精确测试：{len(plan.web_tests)} 个文件（{plan.web_test_reason}）"
+        )
+    elif 9 in plan.steps:
+        lines.append(f"    前端测试：全量（{plan.web_test_reason or '全量/保守模式'}）")
     skipped = set(STEP_NAMES) - plan.steps
     if skipped:
         lines.append(f"跳过 {len(skipped)} 项：")
@@ -613,6 +735,16 @@ def render_json(plan: Plan) -> str:
             "conservative": plan.conservative,
             "full": plan.full,
             "empty": plan.empty,
+            "backend_test_mode": plan.backend_test_mode,
+            "backend_tests": plan.backend_tests,
+            "backend_test_reason": plan.backend_test_reason,
+            "backend_test_selected": plan.backend_test_selected,
+            "backend_test_total": plan.backend_test_total,
+            "web_test_mode": plan.web_test_mode,
+            "web_tests": plan.web_tests,
+            "web_test_reason": plan.web_test_reason,
+            "web_test_selected": plan.web_test_selected,
+            "web_test_total": plan.web_test_total,
             "github_outputs": plan.github_outputs(),
         },
         ensure_ascii=False,
@@ -622,7 +754,14 @@ def render_json(plan: Plan) -> str:
 
 def render_github_output(plan: Plan) -> str:
     """GitHub Actions outputs（追加到 $GITHUB_OUTPUT）。"""
-    return "\n".join(f"{key}={str(value).lower()}" for key, value in plan.github_outputs().items())
+    def _value(value: object) -> str:
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return str(value)
+
+    return "\n".join(
+        f"{key}={_value(value)}" for key, value in plan.github_outputs().items()
+    )
 
 
 # ── 自检 ────────────────────────────────────────────────────────────────
