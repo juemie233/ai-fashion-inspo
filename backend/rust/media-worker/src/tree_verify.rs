@@ -19,8 +19,21 @@ use rayon::prelude::*;
 use serde::Serialize;
 use walkdir::WalkDir;
 
+/// 形如 `C:` / `C:/abs` 的 Windows 盘符路径（Linux 上 `Path::is_absolute`
+/// 不会识别它们，但备份校验的安全口径必须跨平台一致）。
+fn looks_like_windows_drive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// 目录项类型前缀（`logs` 等）；相对路径按 `Normal` 组件重新拼接，统一用 `/`。
 fn normalize_relative(raw: &str) -> Option<String> {
+    // 跨平台拒绝绝对路径：Windows 盘符（C:/、C:\、C:foo）在 Linux 上会被
+    // Path::is_absolute 判为相对路径，但备份校验的口径必须两端一致（CI
+    // ubuntu 曾因此漏过 C:/abs 用例）。同时拒绝 Unix/Windows 根前缀。
+    if raw.starts_with('/') || raw.starts_with('\\') || looks_like_windows_drive_path(raw) {
+        return None;
+    }
     let path = Path::new(raw);
     if path.is_absolute() {
         return None;
@@ -535,7 +548,11 @@ mod tests {
     #[test]
     fn rejects_unsafe_dirs_and_excludes() {
         assert!(parse_dirs(Some("../etc")).is_err());
+        assert!(parse_dirs(Some("/abs")).is_err());
+        assert!(parse_dirs(Some("\\abs")).is_err());
         assert!(parse_dirs(Some("C:/abs")).is_err());
+        assert!(parse_dirs(Some("C:\\abs")).is_err());
+        assert!(parse_dirs(Some("C:relative")).is_err());
         assert!(parse_dirs(Some("")).is_err());
         assert!(parse_excludes(Some("a/b")).is_err());
         assert!(parse_excludes(Some("*")).is_err());

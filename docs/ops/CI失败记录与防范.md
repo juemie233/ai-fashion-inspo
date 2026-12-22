@@ -60,11 +60,22 @@ CI 失败按「单次事故」处理，修完就忘，结果同一个坑（平�
 | 换行/编码差异 | 文本 diff、读取失败 | 显式 `encoding="utf-8"`，换行归一化后再比较 |
 | 文档引用被 gitignore 的本地私有文件 | 本机文档漂移绿、CI 报断链或路径不存在 | 私有文档只写《标题》纯文本、不建 `.md` 相对链接；检查器按干净 checkout 口径判断存在性；提交前用干净 clone 跑 `check_docs_drift.py` |
 | 跨平台分支测试的平台盲区 | Windows 本机绿、CI ubuntu 报 `AttributeError: 'ManagedService' object has no attribute 'terminated'` | 跨平台逻辑用 `monkeypatch.setattr(mod.os, "name", ...)` 同时跑两条分支并断言 stop 前保存的对象（不要在宿主 OS 才走的分支里写错断言对象） |
+| 跨平台路径/绝对路径语义差异 | Windows 本机绿、CI ubuntu 报 `assertion failed: parse_dirs(Some("C:/abs")).is_err()` | 路径安全判定不要只依赖宿主平台的 `Path::is_absolute()`；显式同时拒绝 Unix 根前缀（`/`、`\`）与 Windows 盘符（`C:`、`C:/`、`C:\`），测试覆盖两端写法 |
 | 脚本依赖外部虚拟环境才有的包 | 后端 pytest 报 `ModuleNotFoundError: No module named 'requests'` | 外部 Spider_XHS venv 专属依赖（如 `requests`）延迟到真正下载时再 import；存在性判断/跳过路径不依赖后端未声明的包 |
 | 仅本模块使用的常量/类型被 `export` | `前端新增死代码 2 条：src/utils/browseQuery.ts - BROWSE_SORT_VALUES / BrowseSort (used in module)` | 仅文件内部使用的常量/类型不要 `export`；新增导出前先想清楚消费者；提交前直接跑 `node scripts/ci/check-web-dead-code.mjs`（2026-12-21 提示词库类型导出再次复发） |
 | 新增 `except` 只有 `pass`/`continue`/`return` | `test_logging_conventions.py` 报「静默吞掉异常」并指出 `file:line` | 预期降级分支必须 `logger.debug` 带分类说明与异常对象，非预期用 `logger.exception`；涉及 AI 校验/解析改动先跑 `tests/test_logging_conventions.py` |
 
 ## 5. 失败档案（按时间倒序，只追加）
+
+### 2026-12-22｜run #50834916420｜rust：parse_dirs 未跨平台识别 Windows 盘符导致 Linux 测试失败
+
+- **运行**：https://github.com/juemie233/ai-fashion-inspo/actions/runs/50834916420 ；失败 job：https://github.com/juemie233/ai-fashion-inspo/actions/runs/50834916420/job/156891707982 ；head `dcfecd2`。
+- **失败 job/step**：`Rust sidecar（fmt / clippy / cargo test）` → `单元测试（cargo test --locked）`；其余 job（后端 / Web / 移动端 / 子项目 / 文档漂移 / 范围识别）均 success。
+- **报错原文关键行**：`test tree_verify::tests::rejects_unsafe_dirs_and_excludes ... FAILED`；`thread ... panicked at src/tree_verify.rs:538:9: assertion failed: parse_dirs(Some("C:/abs")).is_err()`；`test result: FAILED. 9 passed; 1 failed`。
+- **根因**：`tree_verify::normalize_relative` 只用 `Path::is_absolute()` 判绝对路径；Linux 上 `Path::new("C:/abs")` 被当作相对路径（`C:` 只是普通路径组件），而 Windows 本机识别为盘符绝对路径 → 同一安全用例 Windows 本地绿、CI ubuntu 红（平台路径语义差异）。
+- **修复**：同批提交（含本条目，提交信息引用本节条目）：`normalize_relative` 显式拒绝 `/`、`\` 开头路径与 Windows 盘符前缀（`C:`、`C:/abs`、`C:\abs`、`C:relative`），补对应断言，合法相对路径不变。
+- **验证**：本地使用项目约定的 D 盘 Rust 工具链（`RUSTUP_HOME=D:/tools/rustup`、`CARGO_HOME=D:/tools/cargo`）执行：`cargo fmt --check` 通过、`cargo clippy --all-targets --locked -- -D warnings` 通过、`cargo test --locked` 全部通过（10 单元 + 3 storage-audit 单元 + 66 集成 = 79 passed）；范围门禁第 14/15/16 项通过（执行 3/16，本地 Rust 检查已实际执行）；文档漂移通过（100 篇 / 876 路径 / 1122 端点）。
+- **防复发**：见 §4 新增行——跨平台路径校验不能只靠宿主平台 `Path::is_absolute()`；显式处理盘符/根前缀并在单测中同时覆盖 `/abs`、`\abs`、`C:/abs`、`C:\abs`、`C:relative`。
 
 ### 2026-12-21｜本地门禁：移除 body_part 类别后移动端测试 tsc 失败
 
